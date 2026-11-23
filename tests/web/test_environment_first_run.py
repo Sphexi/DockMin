@@ -21,7 +21,7 @@ PANEL = 'id="first-run"'
 CREATE_ACTION = 'action="/environments"'
 ADD_ANOTHER = 'href="/environments/new"'
 STANDARD_EMPTY = "No environment has been shared with you yet."
-DOCUMENT = 'documentation page <span class="mono">Environments</span>'
+DOCUMENT = 'documentation page <span class="mono">Usage-Environments-Local-Socket</span>'
 
 
 @pytest.fixture

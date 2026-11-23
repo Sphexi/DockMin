@@ -25,6 +25,7 @@ from scripts.wiki_contents import (
     slugs,
     split_fences,
 )
+from scripts.wiki_size import CELL_WORDS, PAGE_WORDS, SECTION_WORDS, measure_page
 from tests.conftest import (
     COMPOSE_BINARY_VAR,
     COMPOSE_STUB,
@@ -688,3 +689,23 @@ def test_published_page_still_exists(name: str) -> None:
 
     assert source is not None, f"{name} is not a wiki page"
     assert (ROOT / source).is_file(), f"{source} does not exist"
+
+
+def _size_problems(name: str) -> list[str]:
+    measure = measure_page(name, _page_text(name))
+    page = [f"{measure.words} words, limit {PAGE_WORDS}"] if measure.over_page_limit else []
+    sections = [
+        f"section '{section.heading}' (line {section.line}) has {section.words} words, "
+        f"limit {SECTION_WORDS}"
+        for section in measure.long_sections
+    ]
+    cells = [
+        f"table cell at line {cell.line} has {cell.words} words, limit {CELL_WORDS}"
+        for cell in measure.long_cells
+    ]
+    return [*page, *sections, *cells]
+
+
+@pytest.mark.parametrize("name", WIKI_PAGE_NAMES)
+def test_wiki_page_stays_within_the_page_section_and_table_cell_size_limits(name: str) -> None:
+    assert _size_problems(name) == [], name

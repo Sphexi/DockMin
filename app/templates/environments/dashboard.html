@@ -34,14 +34,14 @@
     <p><strong>The Docker socket is mounted, but dockmin cannot open it.</strong></p>
     <p>The account dockmin runs as must be in the socket's group. Recreate the container with the group added:</p>
     <pre class="code-block" tabindex="0">--group-add "$(stat -c %g {{ first_run.socket_path }})"</pre>
-    <p>With Compose, set <span class="mono">DOCKER_GID</span> to the socket's group id. The documentation page <span class="mono">Environments</span>, section "Add a local socket environment", has the details.</p>
+    <p>With Compose, set <span class="mono">DOCKER_GID</span> to the socket's group id. The documentation page <span class="mono">Usage-Environments-Local-Socket</span>, section "Add a local socket environment", has the details.</p>
   </div>
   {% else %}
   <div class="panel panel--notice" role="note">
     <p><strong>{{ "The Docker socket is not available to dockmin." if first_run.state == "absent" else "The path " ~ first_run.socket_path ~ " is not a socket." }}</strong></p>
     <p>To manage the host dockmin runs on, mount its Docker socket into the container and recreate it:</p>
     <pre class="code-block" tabindex="0">-v {{ first_run.socket_path }}:{{ first_run.socket_path }}</pre>
-    <p>The documentation page <span class="mono">Environments</span>, section "Add a local socket environment", has the details.</p>
+    <p>The documentation page <span class="mono">Usage-Environments-Local-Socket</span>, section "Add a local socket environment", has the details.</p>
   </div>
   {% endif %}
   <div class="row-actions">

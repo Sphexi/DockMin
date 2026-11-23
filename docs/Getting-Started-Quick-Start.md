@@ -1,5 +1,3 @@
-# Quick start
-
 Pulls the published image and starts dockmin on the local Docker host with HTTPS. The encryption key and the certificate are generated at the first start. Platforms: `linux/amd64` and `linux/arm64`.
 
 Before starting: the server meets the [Prerequisites](Getting-Started-Prerequisites). A server without Docker: [Install Docker](Getting-Started-Prerequisites#install-docker). Other deployments: [Installation](Getting-Started-Installation).
@@ -18,14 +16,14 @@ docker run -d --name dockmin --restart unless-stopped \
   ghcr.io/sphexi/dockmin:latest
 ```
 
-Success: Docker prints the container id. The first run pulls the image, which needs access to `ghcr.io`. Failure: `Conflict. The container name "/dockmin" is already in use` means a container of that name exists. Remove it ([Removing](Getting-Started-Installation#removing)) or choose another `--name` and use that name in every later command.
+Success: Docker prints the container id. The first run pulls the image, which needs access to `ghcr.io`. Failure: `Conflict. The container name "/dockmin" is already in use` means a container of that name exists. Remove it ([Remove a docker run installation](Getting-Started-Upgrading-and-Removing#remove-a-docker-run-installation)) or choose another `--name` and use that name in every later command.
 
 | Part | Effect |
 |---|---|
 | `--name dockmin` | The name every later command uses |
 | `--restart unless-stopped` | Restarts the container when it exits and when the Docker daemon starts, unless it was stopped with `docker stop`. A stopped container stays stopped across Docker daemon restarts |
 | `-p 8443:8443` | Publishes the HTTPS listener on every interface of the host. The listener that redirects to it runs inside the container and is not published |
-| `--group-add` | Adds the group that owns the Docker socket to the container user (uid 10001). Without it the container starts and the connection test of the local socket environment fails at the `Socket` stage ([Local socket](Troubleshooting#local-socket)) |
+| `--group-add` | Adds the group that owns the Docker socket to the container user (uid 10001). Without it the container starts and the connection test of the local socket environment fails at the `Socket` stage ([Environments troubleshooting](Troubleshooting-Environments)) |
 | `-v /var/run/docker.sock:/var/run/docker.sock` | The Docker socket of the server, to manage the server itself |
 | `-v dockmin-data:/data` | Named volume: database, stack files and the generated certificate. Without it the database is kept in the container's writable layer and is lost when the container is replaced |
 | `-v dockmin-key:/key` | Named volume: the generated encryption key. Separate from the data volume |
@@ -57,7 +55,9 @@ Failure: the container is `Exited` or restarts repeatedly. A failed start logs o
 docker logs dockmin
 ```
 
-Causes and actions: [Troubleshooting](Troubleshooting#startup-self-check-failures) and [A container that restarts repeatedly](Troubleshooting#a-container-that-restarts-repeatedly).
+Causes and actions: [Self-check failures](Troubleshooting-Startup#self-check-failures) and [Container exits or restarts](Troubleshooting-Startup#container-exits-or-restarts).
+
+## Complete setup
 
 3. Read the one-time setup value. Until an administrator exists, every request is redirected to `/setup`, which needs it.
 
@@ -92,20 +92,20 @@ Success: the browser shows the page `Set up dockmin`. Failure: the page does not
 | `Password` | At least `DOCKMIN_PASSWORD_MIN_LENGTH` characters (default 12, range 8 to 128). The page shows the rule in effect. Must not equal the username (case ignored) |
 | `Confirm password` | The same password |
 
-Success: the user is created as an administrator and the browser is sent to the `Sign in` page (`/login`). No variable or command creates an administrator. Once one exists, `/setup` answers `404` for good.
+Success: the user is created as an administrator and the browser is sent to the `Sign in` page (`/login`). No variable or command creates an administrator. Once an administrator exists, `/setup` is no longer available.
 
 Failures:
 
-| Message | Cause | Status |
-|---|---|---|
-| `The setup token is not correct.` under `Setup token` | The value differs from the one in the log. A restart issues a new value | 403 |
-| `Use 3 to 64 letters, digits, dots, hyphens, underscores or at signs, starting with a letter or digit.` | The username does not match the rule | 422 |
-| `The passwords do not match.` | `Password` and `Confirm password` differ | 422 |
-| `Use at least <n> characters.` | The password is shorter than `DOCKMIN_PASSWORD_MIN_LENGTH` | 422 |
-| `The password must not be the same as the username.` | The password equals the username, ignoring case | 422 |
-| `Mix at least <n> of: lower case, upper case, digits, symbols.` | `DOCKMIN_PASSWORD_REQUIRED_CLASSES` is set and the password spans fewer classes | 422 |
-| `That username is taken.` | The username exists | 422 |
-| Panel `Setup is paused`, with a wait time | Wrong setup values from one address reached `DOCKMIN_LOGIN_MAX_FAILURES` (default 5) within `DOCKMIN_LOGIN_LOCKOUT_WINDOW` (default 15 minutes). The address lock applies when dockmin serves HTTPS itself or `DOCKMIN_TRUSTED_PROXIES` is set. The `Retry-After` header carries the wait | 429 |
+| Message | Cause |
+|---|---|
+| `The setup token is not correct.` under `Setup token` | The value differs from the one in the log. A restart issues a new value |
+| `Use 3 to 64 letters, digits, dots, hyphens, underscores or at signs, starting with a letter or digit.` | The username does not match the rule |
+| `The passwords do not match.` | `Password` and `Confirm password` differ |
+| `Use at least <n> characters.` | The password is shorter than `DOCKMIN_PASSWORD_MIN_LENGTH` |
+| `The password must not be the same as the username.` | The password equals the username, ignoring case |
+| `Mix at least <n> of: lower case, upper case, digits, symbols.` | `DOCKMIN_PASSWORD_REQUIRED_CLASSES` is set and the password spans fewer classes |
+| `That username is taken.` | The username exists |
+| Panel `Setup is paused`, with a wait time | Wrong setup values from one address reached `DOCKMIN_LOGIN_MAX_FAILURES` (default 5) within `DOCKMIN_LOGIN_LOCKOUT_WINDOW` (default 15 minutes). The address lock applies when dockmin serves HTTPS itself or `DOCKMIN_TRUSTED_PROXIES` is set |
 
 A rejected setup value is recorded in the activity log as a failed `bootstrap` event with the reason `bad_setup_token` ([Activity](Administration-Activity)). Settings: [Configuration](Reference-Configuration#accounts-and-sessions).
 
@@ -115,7 +115,7 @@ Success: the environment list opens.
 
 7. Copy the key off this host ([Copy the key](#copy-the-key)).
 
-8. Add the Docker host as an environment ([Add a local socket environment](Usage-Environments#add-a-local-socket-environment)). While no environment exists, the environment list shows the panel `Add your first environment`. Its `Test and add` button adds the mounted socket, and the panel names the missing mount or group when the socket is not usable ([First-run panel](Usage-Environments#first-run-panel)).
+8. Add the Docker host as an environment ([Environments](Usage-Environments)). While no environment exists, the environment list shows the panel `Add your first environment`. Its `Test and add` button adds the mounted socket, and the panel names the missing mount or group when the socket is not usable ([Environments](Usage-Environments)).
 
 ## Certificate warning
 
@@ -142,7 +142,7 @@ Success: one line.
 | Renewal | A start replaces the pair when a file is missing, the pair is unusable, or the certificate is expiring (within 30 days), expired or not yet valid. The fingerprint changes and browsers warn again. Renew with `docker restart dockmin` |
 | HSTS | Not sent for the generated certificate |
 
-The `Certificate` page under `Administration` shows the source, the fingerprint and the expiry ([Certificate](Administration-Certificate)). Files, key and validity of the generated pair: [Self-signed certificate](Administration-Certificate#self-signed-certificate). To remove the warning, supply a certificate ([Own certificate](Getting-Started-Installation#own-certificate)) or terminate TLS at a reverse proxy ([Behind a reverse proxy](Getting-Started-Installation#behind-a-reverse-proxy)). Other symptoms: [Certificate warning](Troubleshooting#certificate-warning).
+The `Certificate` page under `Administration` shows the source, the fingerprint and the expiry ([Certificate](Administration-Certificate)). Files, key and validity of the generated pair: [Self-signed certificate](Administration-Certificate#self-signed-certificate). To remove the warning, supply a certificate ([Own certificate](Getting-Started-Installation#own-certificate)) or terminate TLS at a reverse proxy ([Reverse proxy](Getting-Started-Installation-Reverse-Proxy)). Other symptoms: [Certificate warning](Troubleshooting-Startup#certificate-warning).
 
 ## Copy the key
 
@@ -180,4 +180,12 @@ sudo chown "$USER" dockmin-secret.key
 | Fingerprint | Logged as `key_fingerprint` by `encryption_key_generated` at the first start, and shown on the Backups page |
 | Never replaced | An existing key file is never overwritten. A key is generated only for a new database |
 
-To put a copy back into a key volume: [Restoring the key volume](Administration-Backups#restoring-the-key-volume). Removing the volume `dockmin-key` deletes the only key on this host once the copy is moved off it ([Removing](Getting-Started-Installation#removing)). Key theory and re-key: [Encryption](Administration-Encryption).
+To put a copy back into a key volume: [Restoring the key volume](Administration-Backups#restoring-the-key-volume). Removing the volume `dockmin-key` deletes the only key on this host once the copy is moved off it ([Remove a docker run installation](Getting-Started-Upgrading-and-Removing#remove-a-docker-run-installation)). Key theory and re-key: [Encryption](Administration-Encryption).
+
+## See also
+
+- [Prerequisites](Getting-Started-Prerequisites)
+- [Installation](Getting-Started-Installation): own certificate, reverse proxy, hardened container, Docker Compose
+- [Environments](Usage-Environments)
+- [Administration: Backups](Administration-Backups)
+- [Encryption](Administration-Encryption)

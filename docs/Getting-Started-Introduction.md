@@ -1,11 +1,8 @@
-# Introduction
-
-| Item | Value |
-|---|---|
-| Licence | MIT |
-| Runs as | One container, one process, one SQLite database |
+dockmin is a web interface for managing Docker hosts. One container runs one process with one SQLite database.
 
 ## Scope
+
+dockmin manages these areas. Anything not listed under "Not managed" is out of scope.
 
 ### Managed
 
@@ -42,20 +39,21 @@
 
 Plain TCP to a daemon is refused. Connection setup: [Environments](Usage-Environments).
 
-## Stack
+## Components
 
-| Layer | Technology |
+| Item | Value |
 |---|---|
+| Licence | MIT |
+| Runs as | One container, one process, one SQLite database |
 | Backend | Python 3.12+, FastAPI |
 | Frontend | HTMX, Jinja2 templates, plain CSS and JavaScript |
 | Datastore | SQLite |
 | Compose | Docker Compose CLI |
 
-## Next
+## See also
 
-| Step | Page |
-|---|---|
-| Check the server and install Docker | [Prerequisites](Getting-Started-Prerequisites) |
-| Run dockmin with one command and create the first administrator | [Quick start](Getting-Started-Quick-Start) |
-| Own certificate, reverse proxy, hardened container, Docker Compose, build from source, upgrade, remove | [Installation](Getting-Started-Installation) |
-| Add the Docker host | [Environments](Usage-Environments) |
+- [Prerequisites](Getting-Started-Prerequisites): check the server and install Docker
+- [Quick start](Getting-Started-Quick-Start): run dockmin with one command and create the first administrator
+- [Installation](Getting-Started-Installation): own certificate, reverse proxy, hardened container, Docker Compose
+- [Upgrading and removing](Getting-Started-Upgrading-and-Removing)
+- [Environments](Usage-Environments): add the Docker host

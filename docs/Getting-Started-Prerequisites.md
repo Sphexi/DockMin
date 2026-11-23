@@ -1,4 +1,4 @@
-# Prerequisites
+Host requirements for dockmin and Docker Engine installation.
 
 ## Requirements
 
@@ -54,12 +54,12 @@ Success: `Docker Compose version v2.32.0` or later. Failure: `docker: 'compose' 
 
 ## Install Docker
 
-Skip this section when the server already runs a supported Docker Engine ([Requirements](#requirements)). The commands install Docker Engine, the Docker CLI, containerd, Buildx and the Docker Compose plugin from Docker's own repository. They run as an administrator with `sudo`.
+Skip this section when the server already runs a supported Docker Engine ([Requirements](#requirements)). The commands install Docker Engine, the Docker CLI, containerd, Buildx and the Docker Compose plugin from Docker's own repository. They run as an administrator with `sudo`. Steps per distribution: [Install Docker on Ubuntu, Debian, Fedora and Red Hat Enterprise Linux](Getting-Started-Prerequisites-Install-Docker).
 
 | Item | Detail |
 |---|---|
 | Confirmation prompts | `apt install` and `dnf install` ask for confirmation. Add `-y` to run them without a terminal |
-| `dnf install -y` | Imports Docker's GPG key without the fingerprint prompt described in step 3 of the Fedora and Red Hat Enterprise Linux sections |
+| `dnf install -y` | Imports Docker's GPG key without the fingerprint prompt |
 | Published ports | Ports Docker publishes bypass `ufw` and `firewalld` rules. Port 8443 of the quick start is reachable on every interface whatever those rules say |
 | Firewall backend | Docker supports `iptables-nft` and `iptables-legacy` only |
 
@@ -70,252 +70,21 @@ Skip this section when the server already runs a supported Docker Engine ([Requi
 | Fedora | 45, 44, 43 | Not listed |
 | Red Hat Enterprise Linux | 8, 9, 10 (maintained releases) | x86_64, aarch64, s390x |
 
-The dockmin image is published for `linux/amd64` and `linux/arm64` only. Docker does not officially support Ubuntu derivatives such as Linux Mint. Current lists: [Official pages](#official-pages).
-
-### Ubuntu
-
-1. Remove conflicting packages. The command removes only those that are installed, and prints `dpkg: no packages found matching <package>` for each one that is not. Removing an installed Docker package stops its daemon and the containers it runs. Images, containers, volumes and networks in `/var/lib/docker` are kept.
-
-```bash
-sudo apt remove $(dpkg --get-selections docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc | cut -f1)
-```
-
-2. Add Docker's signing key. This also installs the dependencies `ca-certificates` and `curl`.
-
-```bash
-sudo apt update
-sudo apt install ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-```
-
-3. Add Docker's repository.
-
-```bash
-sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
-Types: deb
-URIs: https://download.docker.com/linux/ubuntu
-Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
-Components: stable
-Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/docker.asc
-EOF
-
-sudo apt update
-```
-
-Success: `apt update` lists `download.docker.com` without an error. Failure: `The repository ... does not have a Release file` means the release is not in Docker's list above.
-
-4. Install the packages.
-
-```bash
-sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-```
-
-5. Start the service when it is not running.
-
-```bash
-sudo systemctl start docker
-```
-
-6. Check the versions.
-
-```bash
-sudo docker version
-sudo docker compose version
-```
-
-Success: `docker version` prints a `Client` section and a `Server` section, and `docker compose version` prints `Docker Compose version v<version>`. Failure: a `Server` section missing with `Cannot connect to the Docker daemon` means the service is not running. Run `sudo systemctl status docker`.
-
-Source: [docs.docker.com/engine/install/ubuntu](https://docs.docker.com/engine/install/ubuntu/).
-
-### Debian
-
-1. Remove conflicting packages. The command removes only those that are installed, and prints `dpkg: no packages found matching <package>` for each one that is not. Removing an installed Docker package stops its daemon and the containers it runs. Images, containers, volumes and networks in `/var/lib/docker` are kept.
-
-```bash
-sudo apt remove $(dpkg --get-selections docker.io docker-compose docker-doc docker-buildx podman-docker containerd runc | cut -f1)
-```
-
-2. Add Docker's signing key. This also installs the dependencies `ca-certificates` and `curl`.
-
-```bash
-sudo apt update
-sudo apt install ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-```
-
-3. Add Docker's repository.
-
-```bash
-sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
-Types: deb
-URIs: https://download.docker.com/linux/debian
-Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
-Components: stable
-Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/docker.asc
-EOF
-
-sudo apt update
-```
-
-Success: `apt update` lists `download.docker.com` without an error.
-
-4. Install the packages.
-
-```bash
-sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-```
-
-5. Start the service when it is not running.
-
-```bash
-sudo systemctl start docker
-```
-
-6. Check the versions.
-
-```bash
-sudo docker version
-sudo docker compose version
-```
-
-Success: `docker version` prints a `Client` section and a `Server` section, and `docker compose version` prints `Docker Compose version v<version>`. Failure: `Cannot connect to the Docker daemon` means the service is not running. Run `sudo systemctl status docker`.
-
-Source: [docs.docker.com/engine/install/debian](https://docs.docker.com/engine/install/debian/).
-
-### Fedora
-
-1. Remove conflicting packages. `dnf` prints `No packages to remove for argument: <package>` or `No match for argument: <package>` for each one that is not installed. Removing an installed Docker package stops its daemon and the containers it runs. Images, containers, volumes and networks in `/var/lib/docker` are kept.
-
-```bash
-sudo dnf remove docker \
-                docker-client \
-                docker-client-latest \
-                docker-common \
-                docker-latest \
-                docker-latest-logrotate \
-                docker-logrotate \
-                docker-selinux \
-                docker-engine-selinux \
-                docker-engine \
-                moby-engine \
-                docker-cli \
-                docker-compose
-```
-
-2. Add Docker's repository. Fedora's `dnf` provides `config-manager`, so no extra package is installed.
-
-```bash
-sudo dnf config-manager addrepo --from-repofile https://download.docker.com/linux/fedora/docker-ce.repo
-```
-
-3. Install the packages. When `dnf` prompts to accept the GPG key, accept it only if the fingerprint is `060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35`. `dnf` on Fedora prints it without spaces, and `dnf` on Red Hat Enterprise Linux in groups of four.
-
-```bash
-sudo dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-```
-
-4. Start the service and start it at boot. The install does not start Docker.
-
-```bash
-sudo systemctl enable --now docker
-```
-
-5. Check the versions.
-
-```bash
-sudo docker version
-sudo docker compose version
-```
-
-Success: `docker version` prints a `Client` section and a `Server` section, and `docker compose version` prints `Docker Compose version v<version>`. Failure: `Cannot connect to the Docker daemon` means the service is not running. Run `sudo systemctl status docker`.
-
-Source: [docs.docker.com/engine/install/fedora](https://docs.docker.com/engine/install/fedora/).
-
-### Red Hat Enterprise Linux
-
-The steps are for Red Hat Enterprise Linux. Docker's page does not cover CentOS.
-
-1. Remove conflicting packages. `dnf` prints `No packages to remove for argument: <package>` or `No match for argument: <package>` for each one that is not installed. Removing an installed Docker package stops its daemon and the containers it runs. Images, containers, volumes and networks in `/var/lib/docker` are kept. The command also removes `podman`.
-
-```bash
-sudo dnf remove docker \
-                docker-client \
-                docker-client-latest \
-                docker-common \
-                docker-latest \
-                docker-latest-logrotate \
-                docker-logrotate \
-                docker-engine \
-                podman \
-                runc
-```
-
-2. Install the dependency `dnf-plugins-core` and add Docker's repository.
-
-```bash
-sudo dnf -y install dnf-plugins-core
-sudo dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
-```
-
-3. Install the packages. When `dnf` prompts to accept the GPG key, accept it only if the fingerprint is `060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35`. `dnf` on Fedora prints it without spaces, and `dnf` on Red Hat Enterprise Linux in groups of four.
-
-```bash
-sudo dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-```
-
-4. Start the service and start it at boot.
-
-```bash
-sudo systemctl enable --now docker
-```
-
-5. Check the versions.
-
-```bash
-sudo docker version
-sudo docker compose version
-```
-
-Success: `docker version` prints a `Client` section and a `Server` section, and `docker compose version` prints `Docker Compose version v<version>`. Failure: `Cannot connect to the Docker daemon` means the service is not running. Run `sudo systemctl status docker`.
-
-Source: [docs.docker.com/engine/install/rhel](https://docs.docker.com/engine/install/rhel/).
-
-### After installing
-
-| Item | Detail |
-|---|---|
-| Versions dockmin needs | [Requirements](#requirements). The packages above install the current Engine and the Docker Compose plugin |
-| `sudo` | Every `docker` command in these pages also runs as `sudo docker`, including the [Quick start](Getting-Started-Quick-Start) command. A file that `sudo docker cp` writes belongs to root. Before a command reads it with `<` or `$(cat …)`, give it to the current user ([Copy the key](Getting-Started-Quick-Start#copy-the-key)) |
-| Running `docker` without `sudo` | Optional: add the user to the `docker` group, below |
-| `docker` group | Membership grants root-level privileges on the host. Docker's warning is on the [post-installation page](https://docs.docker.com/engine/install/linux-postinstall/) |
-| Start at boot | Ubuntu and Debian start Docker at boot. The Fedora and Red Hat Enterprise Linux steps above enable it |
-
-Optional. Add the current user to the `docker` group. The change applies to new sessions, and `newgrp` applies it to the current shell.
-
-```bash
-getent group docker >/dev/null || sudo groupadd docker
-sudo usermod -aG docker $USER
-newgrp docker
-```
-
-Success: `docker ps` runs without `sudo` and prints a table header. Failure: `permission denied while trying to connect to the Docker daemon socket` means the shell has not picked up the group. Open a new session.
-
-### Official pages
-
-| Page | Covers |
-|---|---|
-| [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) | Supported releases, apt repository, other install methods |
-| [Debian](https://docs.docker.com/engine/install/debian/) | Supported releases, apt repository, other install methods |
-| [Fedora](https://docs.docker.com/engine/install/fedora/) | Supported releases, rpm repository, other install methods |
-| [Red Hat Enterprise Linux](https://docs.docker.com/engine/install/rhel/) | Supported releases, rpm repository, other install methods |
-| [Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/) | Non-root use, start at boot |
-
-## Next
-
-[Quick start](Getting-Started-Quick-Start) installs dockmin with one command. [Installation](Getting-Started-Installation) covers the other paths.
+The dockmin image is published for `linux/amd64` and `linux/arm64` only. Docker does not officially support Ubuntu derivatives such as Linux Mint. Current lists: [Official pages](Getting-Started-Prerequisites-Install-Docker#official-pages).
+
+### Behaviour shared by every distribution
+
+- **Removing conflicting packages.** Removes only the packages that are installed. Removing an installed Docker package stops its daemon and the containers it runs. Images, containers, volumes and networks in `/var/lib/docker` are kept.
+  - `apt` prints `dpkg: no packages found matching <package>` for each package that is not installed.
+  - `dnf` prints `No packages to remove for argument: <package>` or `No match for argument: <package>`.
+- **Docker GPG key (Fedora, Red Hat Enterprise Linux).** When `dnf` prompts to accept the key, accept it only if the fingerprint is `060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35`. `dnf` on Fedora prints it without spaces, and `dnf` on Red Hat Enterprise Linux in groups of four.
+- **Checking the versions.** Run `sudo docker version` and `sudo docker compose version`.
+  - Success: `docker version` prints a `Client` section and a `Server` section, and `docker compose version` prints `Docker Compose version v<version>`.
+  - Failure: no `Server` section, with `Cannot connect to the Docker daemon`, means the service is not running. Run `sudo systemctl status docker`.
+
+## See also
+
+- [Install Docker on Ubuntu, Debian, Fedora and Red Hat Enterprise Linux](Getting-Started-Prerequisites-Install-Docker)
+- [Quick start](Getting-Started-Quick-Start): install dockmin with one command
+- [Installation](Getting-Started-Installation): the other install paths
+- [Environments](Usage-Environments)

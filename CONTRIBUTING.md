@@ -29,6 +29,20 @@ uv sync
 
 The sync creates `.venv` and installs the runtime and development dependencies from `uv.lock`. Every tool below runs from `.venv/bin/`.
 
+## Build from source
+
+Build the image from a clone of the repository. Requirements: Docker with BuildKit, `git`, and network access to Docker Hub and the Python package index.
+
+```bash
+git clone https://github.com/Sphexi/DockMin.git dockmin
+cd dockmin
+docker build -t dockmin:local .
+```
+
+- Success: the build output ends with `naming to docker.io/library/dockmin:local`.
+- To run the built image with `docker run`, use the [Quick start](https://github.com/Sphexi/DockMin/wiki/Getting-Started-Quick-Start#start-dockmin) command with `dockmin:local` as its last argument.
+- `dockmin:local` is the default of `DOCKMIN_IMAGE` for [Compose](https://github.com/Sphexi/DockMin/wiki/Getting-Started-Installation-Compose#get-the-source-and-image).
+
 ## Checks
 
 | Check | Tool | Scope |
