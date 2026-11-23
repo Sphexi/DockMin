@@ -55,7 +55,7 @@ quote-style = "double"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["app", "tests", "updater"]
+files = ["app", "tests", "updater", "scripts"]
 strict = true
 plugins = ["pydantic.mypy"]
 

@@ -4,10 +4,13 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from app.api.openapi_metadata import ApiRouter, Role, operation
 from app.config import Settings
 from app.db import Database
 from app.db.repositories.readiness import schema_is_readable
@@ -15,8 +18,20 @@ from app.logging import get_logger
 
 ReadinessCheck = Callable[[], Awaitable[bool]]
 
-router = APIRouter(prefix="/api", tags=["health"])
+router = ApiRouter(prefix="/api", tags=["health"])
 logger = get_logger(__name__)
+
+
+class ReadinessModel(BaseModel):
+    """The readiness answer: the overall status and the status of each check."""
+
+    status: Literal["ready", "not_ready"] = Field(
+        description="`ready` when every check is up, `not_ready` when a check is down."
+    )
+    checks: dict[str, Literal["up", "down"]] = Field(
+        description="`up` or `down` for `data_dir` and, once the database has opened at start, "
+        "`database`. A check that raises is reported `down`."
+    )
 
 
 def data_dir_check(settings: Settings) -> ReadinessCheck:
@@ -50,15 +65,34 @@ async def _run(name: str, check: ReadinessCheck) -> bool:
         return False
 
 
-@router.get("/health")
+@router.get(
+    "/health",
+    **operation(
+        Role.NONE,
+        "Report liveness",
+        'Answer 200 `{"status": "ok"}` while the process serves requests. Not rate-limited and '
+        "not counted toward the concurrency limit; answered before the first administrator exists.",
+    ),
+)
 async def health() -> dict[str, str]:
-    """Report that the process is serving requests."""
     return {"status": "ok"}
 
 
-@router.get("/ready")
+@router.get(
+    "/ready",
+    **operation(
+        Role.NONE,
+        "Report readiness",
+        "Answer with the status of each check: 200 when every check is up, 503 when any is down. "
+        "Not rate-limited; counted toward the concurrency limit; answered before the first "
+        "administrator exists.",
+    ),
+    responses={
+        200: {"model": ReadinessModel, "description": "Every check is up."},
+        503: {"model": ReadinessModel, "description": "A check is down."},
+    },
+)
 async def ready(request: Request) -> JSONResponse:
-    """Report per-check up/down status; 503 when any check is down."""
     checks: dict[str, ReadinessCheck] = request.app.state.readiness_checks
     names = list(checks)
     outcomes = await asyncio.gather(*(_run(name, checks[name]) for name in names))

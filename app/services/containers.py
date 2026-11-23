@@ -19,6 +19,7 @@ from app.db.repositories.team import TeamRepository
 from app.db.repositories.user import UserRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, ResponseTooLarge
+from app.docker_engine.labels import LABEL_BUDGET_CHARS as LABEL_BUDGET_CHARS
 from app.docker_engine.models import (
     ContainerInspect,
     ContainerState,
@@ -26,7 +27,7 @@ from app.docker_engine.models import (
     EndpointSettings,
     PortBinding,
 )
-from app.docker_engine.resources import CONTAINER_LIST_BYTES
+from app.docker_engine.resources import CONTAINER_LIST_BYTES as CONTAINER_LIST_BYTES
 from app.logging import DEFAULT_SCRUBBER, REDACTED
 from app.services.access import (
     COMPOSE_PROJECT_LABEL,

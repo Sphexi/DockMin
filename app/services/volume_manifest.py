@@ -46,16 +46,31 @@ class VolumeManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    format_version: int = Field(ge=1)
-    kind: Literal["volume"]
-    exported_at: datetime
-    instance_version: str
-    name: str
-    driver: str
-    labels: dict[str, str]
-    options: dict[str, str]
-    removed_option_keys: list[str]
-    data_path: str
+    format_version: int = Field(
+        ge=1,
+        json_schema_extra={"const": FORMAT_VERSION},
+        description="Archive format version.",
+    )
+    kind: Literal["volume"] = Field(description="Archive kind.")
+    exported_at: datetime = Field(description="UTC time of the export, ISO 8601, ending in `Z`.")
+    instance_version: str = Field(
+        description="dockmin version that wrote the archive; `unknown` when it cannot be read."
+    )
+    name: str = Field(description="The volume's name.")
+    driver: str = Field(description="The volume's driver; an import accepts `local` only.")
+    labels: dict[str, str] = Field(
+        description=(
+            "The volume's labels, keys sorted, without `com.docker.stack.namespace` and "
+            "the labels beginning `com.docker.compose.` or `dockmin.`."
+        )
+    )
+    options: dict[str, str] = Field(
+        description="The volume's driver options, keys sorted, with credentials removed."
+    )
+    removed_option_keys: list[str] = Field(
+        description="Keys of the options removed from `options`; never a value."
+    )
+    data_path: str = Field(description="Directory of the volume's files in the archive.")
 
 
 def manifest_bytes(manifest: VolumeManifest) -> bytes:

@@ -50,6 +50,7 @@ from tests.registry_support import (
 from tests.services.conftest import ImageRig
 from tests.services.test_verified_bindings import (
     ANONYMOUS,
+    Answers,
     ByLogin,
     Tripwire,
     scanner_over,
@@ -71,7 +72,7 @@ HUB_REFERENCE = "docker.io/library/busybox:1"
 CAP = 200
 BUDGET_SECONDS = 120.0
 STEP_SECONDS = 60.0
-ALL_ANSWER_LOCAL = {
+ALL_ANSWER_LOCAL: Answers = {
     "user-alpha": LOCAL,
     "user-bravo": LOCAL,
     "user-charlie": STALE,

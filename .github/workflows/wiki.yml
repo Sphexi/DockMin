@@ -8,6 +8,7 @@ on:
       - 'CHANGELOG.md'
       - 'CONTRIBUTING.md'
       - 'scripts/publish_wiki.sh'
+      - 'scripts/wiki_contents.py'
       - '.github/workflows/wiki.yml'
   workflow_dispatch:
 

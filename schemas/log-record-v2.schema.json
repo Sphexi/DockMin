@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "log-record-v2.schema.json",
+  "title": "dockmin log record, version 2",
+  "$defs": {
+    "ContainerLogRecord": {
+      "description": "A log line of a container.",
+      "properties": {
+        "schema_version": {
+          "const": 2,
+          "description": "Version of the record format.",
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Engine timestamp of the line, UTC with nine fractional digits. Null for a line the host sent without one.",
+          "title": "Time"
+        },
+        "stream": {
+          "$ref": "#/$defs/Stream",
+          "description": "Stream the line was read from."
+        },
+        "format": {
+          "description": "`json` when the line is written as `payload`, `text` when written as `message`.",
+          "enum": [
+            "json",
+            "text"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "message": {
+          "description": "The line without its newline, after line handling; a line cut at 16 KiB ends with `…[line truncated]`. Present when `format` is `text`.",
+          "title": "Message",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "description": "The line's JSON object, written again from the parsed text. Present when `format` is `json`.",
+          "title": "Payload",
+          "type": "object"
+        },
+        "level": {
+          "description": "Lower-cased value of the first of the payload's top-level keys `level`, `severity` and `lvl` whose value is a string of 1 to 32 characters. Present when `format` is `json` and such a key exists.",
+          "title": "Level",
+          "type": "string"
+        },
+        "instance_name": {
+          "description": "`DOCKMIN_INSTANCE_NAME` of the instance that wrote the record.",
+          "title": "Instance Name",
+          "type": "string"
+        },
+        "environment_id": {
+          "description": "Environment of the container or service.",
+          "title": "Environment Id",
+          "type": "integer"
+        },
+        "environment_name": {
+          "description": "Name of the environment when the lines were read.",
+          "title": "Environment Name",
+          "type": "string"
+        },
+        "host_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Docker host's own name (`Name` in the Engine's `/info`) when the lines were read. Null until the environment's status refresh has stored it.",
+          "title": "Host Name"
+        },
+        "container_id": {
+          "description": "The 64-character container id.",
+          "title": "Container Id",
+          "type": "string"
+        },
+        "container_name": {
+          "description": "The container's name.",
+          "title": "Container Name",
+          "type": "string"
+        },
+        "image": {
+          "description": "Image reference the container was created with (`Config.Image`).",
+          "title": "Image",
+          "type": "string"
+        },
+        "compose_project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Value of the label `com.docker.compose.project`; null when the container has none.",
+          "title": "Compose Project"
+        },
+        "compose_service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Value of the label `com.docker.compose.service`; null when the container has none.",
+          "title": "Compose Service"
+        }
+      },
+      "required": [
+        "schema_version",
+        "time",
+        "stream",
+        "format",
+        "instance_name",
+        "environment_id",
+        "environment_name",
+        "host_name",
+        "container_id",
+        "container_name",
+        "image",
+        "compose_project",
+        "compose_service"
+      ],
+      "title": "ContainerLogRecord",
+      "type": "object"
+    },
+    "LogNotice": {
+      "description": "A line of text a download appends when it stops, in place of a log line.",
+      "properties": {
+        "schema_version": {
+          "const": 2,
+          "description": "Version of the record format.",
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "notice": {
+          "description": "The text of the line the text format writes for the same event.",
+          "title": "Notice",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "notice"
+      ],
+      "title": "LogNotice",
+      "type": "object"
+    },
+    "ServiceLogRecord": {
+      "description": "A log line of a Swarm service task.",
+      "properties": {
+        "schema_version": {
+          "const": 2,
+          "description": "Version of the record format.",
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Engine timestamp of the line, UTC with nine fractional digits. Null for a line the host sent without one.",
+          "title": "Time"
+        },
+        "stream": {
+          "$ref": "#/$defs/Stream",
+          "description": "Stream the line was read from."
+        },
+        "format": {
+          "description": "`json` when the line is written as `payload`, `text` when written as `message`.",
+          "enum": [
+            "json",
+            "text"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "message": {
+          "description": "The line without its newline, after line handling; a line cut at 16 KiB ends with `…[line truncated]`. Present when `format` is `text`.",
+          "title": "Message",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "description": "The line's JSON object, written again from the parsed text. Present when `format` is `json`.",
+          "title": "Payload",
+          "type": "object"
+        },
+        "level": {
+          "description": "Lower-cased value of the first of the payload's top-level keys `level`, `severity` and `lvl` whose value is a string of 1 to 32 characters. Present when `format` is `json` and such a key exists.",
+          "title": "Level",
+          "type": "string"
+        },
+        "instance_name": {
+          "description": "`DOCKMIN_INSTANCE_NAME` of the instance that wrote the record.",
+          "title": "Instance Name",
+          "type": "string"
+        },
+        "environment_id": {
+          "description": "Environment of the container or service.",
+          "title": "Environment Id",
+          "type": "integer"
+        },
+        "environment_name": {
+          "description": "Name of the environment when the lines were read.",
+          "title": "Environment Name",
+          "type": "string"
+        },
+        "host_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Docker host's own name (`Name` in the Engine's `/info`) when the lines were read. Null until the environment's status refresh has stored it.",
+          "title": "Host Name"
+        },
+        "service_id": {
+          "description": "The 25-character service id.",
+          "title": "Service Id",
+          "type": "string"
+        },
+        "service_name": {
+          "description": "The service's name.",
+          "title": "Service Name",
+          "type": "string"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The 25-character id of the task that wrote the line; null when Docker named none.",
+          "title": "Task Id"
+        },
+        "node_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The 25-character id of the node the task ran on; null when Docker named none.",
+          "title": "Node Id"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Image reference in the service's task template; null when it names none.",
+          "title": "Image"
+        },
+        "stack_namespace": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Value of the label `com.docker.stack.namespace`; null when the service has none.",
+          "title": "Stack Namespace"
+        }
+      },
+      "required": [
+        "schema_version",
+        "time",
+        "stream",
+        "format",
+        "instance_name",
+        "environment_id",
+        "environment_name",
+        "host_name",
+        "service_id",
+        "service_name",
+        "task_id",
+        "node_id",
+        "image",
+        "stack_namespace"
+      ],
+      "title": "ServiceLogRecord",
+      "type": "object"
+    },
+    "Stream": {
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ContainerLogRecord"
+    },
+    {
+      "$ref": "#/$defs/ServiceLogRecord"
+    },
+    {
+      "$ref": "#/$defs/LogNotice"
+    }
+  ]
+}

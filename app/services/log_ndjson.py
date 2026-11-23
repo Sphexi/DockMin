@@ -5,11 +5,13 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Annotated, Any, Final, Literal, NotRequired, TypedDict, cast
+
+from pydantic import Field
 
 from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_NAMESPACE_LABEL
 from app.services.activity_ndjson import encode_object
-from app.services.log_lines import TRUNCATION_MARKER, LogLine
+from app.services.log_lines import TRUNCATION_MARKER, LogLine, Stream
 
 LOG_SCHEMA_VERSION: Final = 2
 MAX_PAYLOAD_DEPTH: Final = 32
@@ -23,6 +25,153 @@ _LEVEL_KEYS: Final = ("level", "severity", "lvl")
 _UNSAFE_CHARACTER: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 type SourceKeys = Mapping[str, str | int | None]
+
+
+class _LogRecordCommon(TypedDict):
+    schema_version: Annotated[Literal[2], Field(description="Version of the record format.")]
+    time: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Engine timestamp of the line, UTC with nine fractional digits. "
+                "Null for a line the host sent without one."
+            )
+        ),
+    ]
+    stream: Annotated[Stream, Field(description="Stream the line was read from.")]
+    format: Annotated[
+        Literal["json", "text"],
+        Field(
+            description=(
+                "`json` when the line is written as `payload`, `text` when written as `message`."
+            )
+        ),
+    ]
+    message: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    "The line without its newline, after line handling; a line cut at 16 KiB "
+                    "ends with `…[line truncated]`. Present when `format` is `text`."
+                )
+            ),
+        ]
+    ]
+    payload: NotRequired[
+        Annotated[
+            dict[str, Any],
+            Field(
+                description=(
+                    "The line's JSON object, written again from the parsed text. "
+                    "Present when `format` is `json`."
+                )
+            ),
+        ]
+    ]
+    level: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    "Lower-cased value of the first of the payload's top-level keys `level`, "
+                    "`severity` and `lvl` whose value is a string of 1 to 32 characters. "
+                    "Present when `format` is `json` and such a key exists."
+                )
+            ),
+        ]
+    ]
+    instance_name: Annotated[
+        str, Field(description="`DOCKMIN_INSTANCE_NAME` of the instance that wrote the record.")
+    ]
+    environment_id: Annotated[int, Field(description="Environment of the container or service.")]
+    environment_name: Annotated[
+        str, Field(description="Name of the environment when the lines were read.")
+    ]
+    host_name: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Docker host's own name (`Name` in the Engine's `/info`) when the lines were "
+                "read. Null until the environment's status refresh has stored it."
+            )
+        ),
+    ]
+
+
+class ContainerLogRecord(_LogRecordCommon):
+    """A log line of a container."""
+
+    container_id: Annotated[str, Field(description="The 64-character container id.")]
+    container_name: Annotated[str, Field(description="The container's name.")]
+    image: Annotated[
+        str, Field(description="Image reference the container was created with (`Config.Image`).")
+    ]
+    compose_project: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Value of the label `com.docker.compose.project`; null when the container has none."
+            )
+        ),
+    ]
+    compose_service: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Value of the label `com.docker.compose.service`; null when the container has none."
+            )
+        ),
+    ]
+
+
+class ServiceLogRecord(_LogRecordCommon):
+    """A log line of a Swarm service task."""
+
+    service_id: Annotated[str, Field(description="The 25-character service id.")]
+    service_name: Annotated[str, Field(description="The service's name.")]
+    task_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The 25-character id of the task that wrote the line; null when Docker named none."
+            )
+        ),
+    ]
+    node_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The 25-character id of the node the task ran on; null when Docker named none."
+            )
+        ),
+    ]
+    image: Annotated[
+        str | None,
+        Field(
+            description="Image reference in the service's task template; null when it names none."
+        ),
+    ]
+    stack_namespace: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Value of the label `com.docker.stack.namespace`; null when the service has none."
+            )
+        ),
+    ]
+
+
+class LogNotice(TypedDict):
+    """A line of text a download appends when it stops, in place of a log line."""
+
+    schema_version: Annotated[Literal[2], Field(description="Version of the record format.")]
+    notice: Annotated[
+        str, Field(description="The text of the line the text format writes for the same event.")
+    ]
+
+
+LogFileRecord = ContainerLogRecord | ServiceLogRecord | LogNotice
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +311,9 @@ def for_task(source: SourceKeys, task_id: str | None, node_id: str | None) -> So
     return {**source, "task_id": task_id, "node_id": node_id}
 
 
-def log_record(line: LogLine, context: LogContext, source: SourceKeys) -> dict[str, object]:
+def log_record(
+    line: LogLine, context: LogContext, source: SourceKeys
+) -> ContainerLogRecord | ServiceLogRecord:
     """Return the record for a line: common keys, then the context, then the source's keys."""
     classified = classify(line.text)
     record: dict[str, object] = {
@@ -182,7 +333,7 @@ def log_record(line: LogLine, context: LogContext, source: SourceKeys) -> dict[s
     record["environment_name"] = context.environment_name
     record["host_name"] = context.host_name
     record.update(source)
-    return record
+    return cast(ContainerLogRecord | ServiceLogRecord, record)
 
 
 def encode_log_line(line: LogLine, context: LogContext, source: SourceKeys) -> bytes:
@@ -192,4 +343,5 @@ def encode_log_line(line: LogLine, context: LogContext, source: SourceKeys) -> b
 
 def encode_notice(text: str) -> bytes:
     """Return the record that stands in for a line of text a download appends when it stops."""
-    return encode_object({"schema_version": LOG_SCHEMA_VERSION, "notice": text})
+    notice: LogNotice = {"schema_version": LOG_SCHEMA_VERSION, "notice": text}
+    return encode_object(notice)

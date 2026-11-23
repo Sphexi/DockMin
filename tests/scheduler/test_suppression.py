@@ -6,7 +6,13 @@ import pytest
 
 from app.scheduler.suppression import MAX_SUPPRESSION, MAX_SUPPRESSION_KEYS, SuppressionRegistry
 from app.services.activity import SubsystemActor, UserActor
-from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
+from app.services.object_locks import (
+    LockHolder,
+    LockType,
+    ObjectBusy,
+    ObjectKey,
+    ObjectLockRegistry,
+)
 from tests.scheduler.support import START, Clock, Rig, at, stamp
 
 CONTAINER = ObjectKey(1, "container", "a" * 64)
@@ -319,16 +325,17 @@ async def test_startup_seeds_lifecycle_events_of_every_actor_but_the_health_chec
 
     await suppressions.seed(rig.database)
 
+    probed: tuple[tuple[LockType, str], ...] = (
+        ("container", "a" * 64),
+        ("container", "b" * 64),
+        ("stack", "shop"),
+        ("container", "c" * 64),
+        ("container", "d" * 64),
+    )
     async with rig.database.session() as db:
         found = [
             await suppressions.lookup_lifecycle(ObjectKey(environment, kind, name), db)
-            for kind, name in (
-                ("container", "a" * 64),
-                ("container", "b" * 64),
-                ("stack", "shop"),
-                ("container", "c" * 64),
-                ("container", "d" * 64),
-            )
+            for kind, name in probed
         ]
     assert found == [at(-30), None, at(-10), None, None]
 

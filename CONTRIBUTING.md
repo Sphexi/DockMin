@@ -35,7 +35,7 @@ The sync creates `.venv` and installs the runtime and development dependencies f
 |---|---|---|
 | Lint | `ruff` | `app`, `tests`, `scripts`, `updater` |
 | Format | `ruff` formatter | `app`, `tests`, `scripts`, `updater` |
-| Types | `mypy` | `app`, `tests` and `updater`, strict |
+| Types | `mypy` | `app`, `tests`, `updater` and `scripts`, strict |
 | Tests | `pytest` | `tests`, 4 workers (`-n 4 --dist loadgroup`) |
 
 Run all four in order. The run stops at the first failure.
@@ -61,8 +61,15 @@ Apply the formatter:
 
 - A change is ready when all four checks pass.
 - Lint, format, type and test settings are in `pyproject.toml`. Line length is 100.
-- `mypy` takes its paths (`app`, `tests`, `updater`) and strict mode from `[tool.mypy]` in `pyproject.toml`. Pass no path.
+- `mypy` takes its paths (`app`, `tests`, `updater`, `scripts`) and strict mode from `[tool.mypy]` in `pyproject.toml`. Pass no path.
 - The steps are listed in `scripts/check.py`.
+
+## Schema files
+
+| Item | Rule |
+|---|---|
+| Regeneration | `schemas/` holds generated, committed files: [`openapi.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/openapi.json) and the log record, activity record, export manifest, volume manifest and backup manifest JSON Schema files. Run `.venv/bin/python scripts/public_schemas.py --write` when an API route, a record or a manifest changes. `--check` reports stale files and removed operations or properties; `tests/test_public_schemas.py` fails when a committed file is stale |
+| Compatibility | A new field, event or operation is additive and changes no version. A field removed, renamed or changing meaning bumps the format version and adds a new schema file beside the old one, which stays. Nothing is removed from `openapi.json` within `/api/v1` |
 
 ## Running tests
 

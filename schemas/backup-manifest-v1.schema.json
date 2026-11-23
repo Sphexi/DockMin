@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "backup-manifest-v1.schema.json",
+  "title": "BackupManifestDocument",
+  "$defs": {
+    "BackupManifestMember": {
+      "additionalProperties": false,
+      "description": "One archive member as the manifest inventories it.",
+      "properties": {
+        "name": {
+          "description": "Member path: `database.sqlite3` or `stacks/<32 hex digits>/compose.yaml`.",
+          "pattern": "^(?:database\\.sqlite3|stacks/[0-9a-f]{32}/compose\\.yaml)$",
+          "title": "Name",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size of the member in bytes.",
+          "maximum": 7516192768,
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "SHA-256 of the member, 64 hex digits.",
+          "pattern": "^(?:[0-9a-f]{64})$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "title": "BackupManifestMember",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The manifest document of a backup archive.",
+  "properties": {
+    "format": {
+      "const": "dockmin-backup",
+      "description": "Archive format identifier.",
+      "title": "Format",
+      "type": "string"
+    },
+    "format_version": {
+      "const": 1,
+      "description": "Archive format version.",
+      "title": "Format Version",
+      "type": "integer"
+    },
+    "schema_version": {
+      "description": "Highest migration version of the database snapshot.",
+      "maximum": 100000,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "created_at": {
+      "description": "UTC creation time, `YYYY-MM-DDTHH:MM:SSZ`.",
+      "pattern": "^(?:\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z)$",
+      "title": "Created At",
+      "type": "string"
+    },
+    "product_version": {
+      "description": "Installed dockmin version; `unknown` when dockmin is not installed as a package.",
+      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._+!-]{0,63})$",
+      "title": "Product Version",
+      "type": "string"
+    },
+    "instance_id": {
+      "description": "The source instance's id.",
+      "pattern": "^(?:[0-9a-f]{32})$",
+      "title": "Instance Id",
+      "type": "string"
+    },
+    "key_version": {
+      "description": "Key version of every stored secret in the snapshot.",
+      "maximum": 999999999,
+      "minimum": 1,
+      "title": "Key Version",
+      "type": "integer"
+    },
+    "key_fingerprint": {
+      "description": "Fingerprint identifying the encryption key; it is not the key.",
+      "pattern": "^(?:[0-9a-f]{16})$",
+      "title": "Key Fingerprint",
+      "type": "string"
+    },
+    "administrators": {
+      "description": "Usernames of enabled administrators, sorted.",
+      "items": {
+        "pattern": "^(?:[A-Za-z0-9._@-]{1,128})$",
+        "type": "string"
+      },
+      "maxItems": 100,
+      "title": "Administrators",
+      "type": "array"
+    },
+    "members": {
+      "description": "Every archive member except the manifest, in archive order: the database, then the stack files sorted by path.",
+      "items": {
+        "$ref": "#/$defs/BackupManifestMember"
+      },
+      "maxItems": 10001,
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    },
+    "mac": {
+      "description": "HMAC-SHA-256 over the other fields, keyed from the encryption key, as 64 hex digits.",
+      "pattern": "^(?:[0-9a-f]{64})$",
+      "title": "Mac",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "format_version",
+    "schema_version",
+    "created_at",
+    "product_version",
+    "instance_id",
+    "key_version",
+    "key_fingerprint",
+    "administrators",
+    "members",
+    "mac"
+  ],
+  "type": "object"
+}

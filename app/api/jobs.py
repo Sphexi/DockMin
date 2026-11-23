@@ -1,10 +1,10 @@
 """JSON routes for scheduled jobs and their runs, read-only and authenticated by bearer token."""
 
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Final, Literal, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import Depends, HTTPException, Path, Query
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.job_models import (
     JobRunModel,
@@ -12,6 +12,19 @@ from app.api.job_models import (
     JobScheduleModel,
     run_model,
     schedule_model,
+)
+from app.api.openapi_metadata import (
+    BAD_CURSOR,
+    CURSOR_TEXT,
+    FORBIDDEN_NOT_ADMINISTRATOR,
+    LIMIT_TEXT,
+    MAX_CURSOR,
+    UNAUTHORIZED,
+    ApiRouter,
+    Responses,
+    Role,
+    error_response,
+    operation,
 )
 from app.auth.dependencies import require_token_user
 from app.auth.errors import ValidationFailed
@@ -21,9 +34,8 @@ from app.services.assembly import Jobs
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.jobs import JobView
 
-router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+router = ApiRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
-MAX_CURSOR = 512
 MAX_SUBSYSTEM = 64
 MAX_KIND = 16
 
@@ -35,48 +47,100 @@ RunId = Annotated[int, Path(ge=1, le=MAX_ROW_ID)]
 class JobRuleModel(BaseModel):
     """The automation rule a job belongs to."""
 
-    id: int
-    name: str | None
+    id: int = Field(description="The rule id.")
+    name: str | None = Field(description="The rule name.")
 
 
 class JobModel(BaseModel):
     """A scheduled job with its state and latest run."""
 
-    id: int
-    subsystem: str
-    kind: Literal["system", "automation"]
-    rule: JobRuleModel | None
-    environment_id: int | None
-    schedule: JobScheduleModel
-    next_run_at: str | None
-    state: str
-    running: bool
-    enabled: bool
-    rule_enabled: bool | None
-    subsystem_enabled: bool
-    available: bool
-    supports_dry_run: bool
-    overrun_policy: str
-    catch_up: bool
-    consecutive_failures: int
-    failure_threshold: int | None
-    paused_until: str | None
-    last_run: JobRunModel | None
-    last_run_at: str | None
-    last_run_outcome: str | None
+    id: int = Field(description="The job id.")
+    subsystem: str = Field(description="The subsystem name.")
+    kind: Literal["system", "automation"] = Field(
+        description="`automation` when the job belongs to an automation, `system` otherwise."
+    )
+    rule: JobRuleModel | None = Field(
+        description="The automation the job belongs to; null for a job without one."
+    )
+    environment_id: int | None = Field(description="The environment the job acts on, if any.")
+    schedule: JobScheduleModel = Field(description="When the job fires.")
+    next_run_at: str | None = Field(
+        description="UTC, `YYYY-MM-DDTHH:MM:SSZ`; null when no run is due."
+    )
+    state: str = Field(
+        description="One of `running`, `scheduled`, `paused`, `rule_disabled`, `auto_disabled`, "
+        "`subsystem_disabled`, `unavailable`, `unscheduled` and `on_call`. When several apply the "
+        "first of `unavailable`, `subsystem_disabled`, `auto_disabled`, `rule_disabled`, "
+        "`running`, `paused`, `unscheduled` or `on_call`, `scheduled` is shown."
+    )
+    running: bool = Field(description="A run is in progress in this process.")
+    enabled: bool = Field(description="False after an automatic disable.")
+    rule_enabled: bool | None = Field(
+        description="Whether the automation is enabled; null for a job without an automation."
+    )
+    subsystem_enabled: bool = Field(description="Whether the subsystem switch is on.")
+    available: bool = Field(description="Whether this build implements the subsystem.")
+    supports_dry_run: bool = Field(description="Whether the subsystem supports a dry run.")
+    overrun_policy: str = Field(description="`skip`, `queue` or `cancel_previous`.")
+    catch_up: bool = Field(description="Whether missed runs are made up.")
+    consecutive_failures: int = Field(description="The failed runs in a row.")
+    failure_threshold: int | None = Field(
+        description="The failures that disable the job; null when failures never disable it."
+    )
+    paused_until: str | None = Field(
+        description="The pause in force, from the job or its automation."
+    )
+    last_run: JobRunModel | None = Field(
+        description="The latest run that has a history row; null when none. Older than "
+        "`last_run_at` when a later run left no row."
+    )
+    last_run_at: str | None = Field(
+        description="Start of the latest run, recorded or not; UTC, `YYYY-MM-DDTHH:MM:SSZ`; null "
+        "when the job has never run."
+    )
+    last_run_outcome: str | None = Field(
+        description="The outcome of that run; null when the job has never run or the run is in "
+        "progress."
+    )
 
 
 class JobPageModel(BaseModel):
     """One page of jobs; next_cursor is null on the last page."""
 
-    items: list[JobModel]
-    next_cursor: str | None
+    items: list[JobModel] = Field(description="The jobs of the page, by ascending id.")
+    next_cursor: str | None = Field(
+        description="The cursor of the next page; null on the last page."
+    )
 
 
 class JobRunDetailModel(JobRunModel):
     """A run with the job it belongs to."""
 
-    job: JobModel
+    job: JobModel = Field(description="The job the run belongs to.")
+
+
+NOT_FOUND_JOB = error_response("No such job or run")
+_ID_BOUNDS = f"An id that is not a number from 1 to {MAX_ROW_ID}"
+_LIST_RESPONSES: Final[Responses] = {
+    400: BAD_CURSOR,
+    401: UNAUTHORIZED,
+    403: FORBIDDEN_NOT_ADMINISTRATOR,
+    422: error_response(
+        "A parameter outside its bounds: an unknown `subsystem` or `kind`, or a limit outside 1 "
+        f"to {MAX_PAGE_SIZE}"
+    ),
+}
+_ITEM_RESPONSES: Final[Responses] = {
+    401: UNAUTHORIZED,
+    403: FORBIDDEN_NOT_ADMINISTRATOR,
+    404: NOT_FOUND_JOB,
+    422: error_response(_ID_BOUNDS),
+}
+_RUNS_RESPONSES: Final[Responses] = {
+    **_ITEM_RESPONSES,
+    400: BAD_CURSOR,
+    422: error_response(f"{_ID_BOUNDS}, or a limit outside 1 to {MAX_PAGE_SIZE}"),
+}
 
 
 def _job(view: JobView) -> JobModel:
@@ -123,16 +187,28 @@ def _invalid_cursor() -> NoReturn:
     raise HTTPException(status_code=400, detail="invalid cursor")
 
 
-@router.get("", response_model=JobPageModel)
+@router.get(
+    "",
+    response_model=JobPageModel,
+    **operation(
+        Role.ADMINISTRATOR, "List jobs", "Return a page of scheduled jobs by ascending id."
+    ),
+    responses=_LIST_RESPONSES,
+)
 async def list_jobs(
     principal: Token,
     services: Jobs,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR)] = None,
-    subsystem: Annotated[str | None, Query(max_length=MAX_SUBSYSTEM)] = None,
-    kind: Annotated[str | None, Query(max_length=MAX_KIND)] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_PAGE_SIZE, description=LIMIT_TEXT)
+    ] = DEFAULT_PAGE_SIZE,
+    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR, description=CURSOR_TEXT)] = None,
+    subsystem: Annotated[
+        str | None, Query(max_length=MAX_SUBSYSTEM, description="A subsystem name.")
+    ] = None,
+    kind: Annotated[
+        str | None, Query(max_length=MAX_KIND, description="`system` or `automation`.")
+    ] = None,
 ) -> JobPageModel:
-    """List scheduled jobs by id; administrators only."""
     try:
         page = await services.jobs.page(
             principal, limit=limit, cursor=cursor, subsystem=subsystem, kind=kind
@@ -144,28 +220,46 @@ async def list_jobs(
     return JobPageModel(items=[_job(view) for view in page.items], next_cursor=page.next_cursor)
 
 
-@router.get("/-/runs/{run_id}", response_model=JobRunDetailModel)
+@router.get(
+    "/-/runs/{run_id}",
+    response_model=JobRunDetailModel,
+    **operation(Role.ADMINISTRATOR, "Get a job run", "Return one run with its job."),
+    responses=_ITEM_RESPONSES,
+)
 async def get_job_run(run_id: RunId, principal: Token, services: Jobs) -> JobRunDetailModel:
-    """Return one run with its job; administrators only."""
     view, run = await services.jobs.run(principal, run_id)
     return JobRunDetailModel(**run_model(run).model_dump(), job=_job(view))
 
 
-@router.get("/{job_id}", response_model=JobModel)
+@router.get(
+    "/{job_id}",
+    response_model=JobModel,
+    **operation(Role.ADMINISTRATOR, "Get a job", "Return one job."),
+    responses=_ITEM_RESPONSES,
+)
 async def get_job(job_id: JobId, principal: Token, services: Jobs) -> JobModel:
-    """Return one job; administrators only."""
     return _job(await services.jobs.detail(principal, job_id))
 
 
-@router.get("/{job_id}/runs", response_model=JobRunPageModel)
+@router.get(
+    "/{job_id}/runs",
+    response_model=JobRunPageModel,
+    **operation(
+        Role.ADMINISTRATOR,
+        "List the runs of a job",
+        "Return a page of the job's runs, newest first.",
+    ),
+    responses=_RUNS_RESPONSES,
+)
 async def list_job_runs(
     job_id: JobId,
     principal: Token,
     services: Jobs,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR)] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_PAGE_SIZE, description=LIMIT_TEXT)
+    ] = DEFAULT_PAGE_SIZE,
+    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR, description=CURSOR_TEXT)] = None,
 ) -> JobRunPageModel:
-    """List a job's runs, newest first; administrators only."""
     try:
         page = await services.jobs.runs(principal, job_id, limit=limit, cursor=cursor)
     except InvalidCursorError:

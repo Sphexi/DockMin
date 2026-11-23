@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mirror docs/, CHANGELOG.md and CONTRIBUTING.md into a wiki checkout and commit any change.
+# Mirror docs/, CHANGELOG.md and CONTRIBUTING.md into a wiki checkout, add contents lists, and commit any change.
 # Usage: publish_wiki.sh <source-root> <wiki-checkout> <source-revision>
 set -euo pipefail
 
@@ -38,6 +38,8 @@ find "$wiki" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
 cp -R -- "$source_root/docs/." "$wiki/"
 cp -- "$source_root/CHANGELOG.md" "$wiki/Changelog.md"
 cp -- "$source_root/CONTRIBUTING.md" "$wiki/Contributing.md"
+
+python3 -I "$source_root/scripts/wiki_contents.py" "$wiki"
 
 git -C "$wiki" add --all
 if git -C "$wiki" diff --cached --quiet; then

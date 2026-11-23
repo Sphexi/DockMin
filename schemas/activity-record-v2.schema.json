@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "activity-record-v2.schema.json",
+  "title": "ActivityRecord",
+  "description": "One activity event.",
+  "properties": {
+    "schema_version": {
+      "const": 2,
+      "description": "Version of the record format.",
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "description": "The event id; never reused.",
+      "title": "Id",
+      "type": "integer"
+    },
+    "occurred_at": {
+      "description": "UTC time of the event, `YYYY-MM-DDTHH:MM:SSZ`.",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "category": {
+      "description": "Kind of event.",
+      "enum": [
+        "authentication",
+        "user_action",
+        "automation"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "actor_type": {
+      "description": "Kind of actor that caused the event.",
+      "enum": [
+        "user",
+        "subsystem",
+        "anonymous"
+      ],
+      "title": "Actor Type",
+      "type": "string"
+    },
+    "actor_user_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The user, for the `user` actor type; otherwise null.",
+      "title": "Actor User Id"
+    },
+    "actor_username": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The user's current username. Null when the user is gone or the actor is not a user.",
+      "title": "Actor Username"
+    },
+    "actor_subsystem": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The subsystem name, for the `subsystem` actor type.",
+      "title": "Actor Subsystem"
+    },
+    "rule_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The automation that fired; null after it is deleted.",
+      "title": "Rule Id"
+    },
+    "rule_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Taken from `detail`; null when `detail` has none.",
+      "title": "Rule Name"
+    },
+    "job_run_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The run that wrote the row; null after it is deleted.",
+      "title": "Job Run Id"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The request id. Null for a subsystem row and for a row written outside a request.",
+      "title": "Request Id"
+    },
+    "environment_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The environment. Null for an event that is not about one host, and after the environment is deleted.",
+      "title": "Environment Id"
+    },
+    "environment_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The environment's current name; null when it is gone.",
+      "title": "Environment Name"
+    },
+    "target_type": {
+      "description": "Type of the object acted on.",
+      "title": "Target Type",
+      "type": "string"
+    },
+    "target_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The object acted on; null when no object is named.",
+      "title": "Target Id"
+    },
+    "action": {
+      "description": "The action name.",
+      "title": "Action",
+      "type": "string"
+    },
+    "result": {
+      "description": "Whether the action succeeded.",
+      "enum": [
+        "success",
+        "failure"
+      ],
+      "title": "Result",
+      "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Taken from `detail`; null when absent.",
+      "title": "Reason"
+    },
+    "message": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Taken from `detail`; null when absent.",
+      "title": "Message"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The whole `detail` object with keys sorted. At most 32 keys; string values are cut to 512 characters. Null when there is none.",
+      "title": "Detail"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "category",
+    "actor_type",
+    "actor_user_id",
+    "actor_username",
+    "actor_subsystem",
+    "rule_id",
+    "rule_name",
+    "job_run_id",
+    "request_id",
+    "environment_id",
+    "environment_name",
+    "target_type",
+    "target_id",
+    "action",
+    "result",
+    "reason",
+    "message",
+    "detail"
+  ],
+  "type": "object"
+}

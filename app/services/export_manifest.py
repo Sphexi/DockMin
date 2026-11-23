@@ -112,17 +112,22 @@ class _Model(BaseModel):
 class MemberRef(_Model):
     """A document member: its path in the archive, byte size and SHA-256."""
 
-    member: str
-    size: int = Field(ge=1)
-    sha256: str = Field(pattern=_SHA256)
+    member: str = Field(description="Path of the member in the archive.")
+    size: int = Field(ge=1, description="Size of the member in bytes.")
+    sha256: str = Field(pattern=_SHA256, description="SHA-256 of the member, 64 hex digits.")
 
 
 class VariableEntry(_Model):
     """A stack variable; a plain value is inline, a secret's value is sealed or absent."""
 
-    name: str = Field(pattern=r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-    secret: bool
-    value: str | None = Field(default=None, max_length=8192, repr=False)
+    name: str = Field(pattern=r"[A-Za-z_][A-Za-z0-9_]{0,127}", description="Variable name.")
+    secret: bool = Field(description="True when the value is sealed or left out of the archive.")
+    value: str | None = Field(
+        default=None,
+        max_length=8192,
+        repr=False,
+        description="The plain value; absent for a secret variable.",
+    )
 
     @model_validator(mode="after")
     def _plain_has_a_value_and_a_secret_has_none(self) -> Self:
@@ -134,11 +139,18 @@ class VariableEntry(_Model):
 class CompanionFile(_Model):
     """A companion file; a secret's content is sealed or absent and has no member or digest."""
 
-    name: str = Field(pattern=r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-    secret: bool
-    size: int = Field(ge=1, le=MAX_COMPANION_FILE_BYTES)
-    member: str | None = None
-    sha256: str | None = Field(default=None, pattern=_SHA256)
+    name: str = Field(pattern=r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", description="File name.")
+    secret: bool = Field(description="True when the content is sealed or left out of the archive.")
+    size: int = Field(ge=1, le=MAX_COMPANION_FILE_BYTES, description="Stored size in bytes.")
+    member: str | None = Field(
+        default=None,
+        description="Member path `stack/files/{name}`; absent for a secret file.",
+    )
+    sha256: str | None = Field(
+        default=None,
+        pattern=_SHA256,
+        description="SHA-256 of the member, 64 hex digits; absent for a secret file.",
+    )
 
     @model_validator(mode="after")
     def _plain_files_have_a_member(self) -> Self:
@@ -153,13 +165,17 @@ class CompanionFile(_Model):
 class ContextEntry(_Model):
     """A build context archive exactly as stored; `member` is `stack/contexts/<index>`."""
 
-    name: str = Field(min_length=1, max_length=128)
-    member: str
-    compressed: bool
-    member_count: int = Field(ge=1, le=10_000)
-    extracted_size: int = Field(ge=1, le=268_435_456)
-    size: int = Field(ge=1, le=MAX_CONTEXT_BYTES)
-    sha256: str = Field(pattern=_SHA256)
+    name: str = Field(min_length=1, max_length=128, description="Build context name.")
+    member: str = Field(description="Member path `stack/contexts/{index}`.")
+    compressed: bool = Field(description="True when the archive is gzip-compressed.")
+    member_count: int = Field(
+        ge=1, le=10_000, description="Number of entries in the context archive."
+    )
+    extracted_size: int = Field(ge=1, le=268_435_456, description="Total extracted size in bytes.")
+    size: int = Field(
+        ge=1, le=MAX_CONTEXT_BYTES, description="Size of the archive as uploaded, in bytes."
+    )
+    sha256: str = Field(pattern=_SHA256, description="SHA-256 of the archive, 64 hex digits.")
 
     @model_validator(mode="after")
     def _member_is_an_index(self) -> Self:
@@ -172,11 +188,17 @@ class ContextEntry(_Model):
 class StackSection(_Model):
     """What a stack export carries of the stack."""
 
-    stack_kind: Literal["compose", "swarm"]
-    compose_file: MemberRef
-    variables: list[VariableEntry] = Field(max_length=MAX_VARIABLES)
-    files: list[CompanionFile] = Field(max_length=MAX_COMPANION_FILES)
-    contexts: list[ContextEntry] = Field(max_length=MAX_CONTEXTS)
+    stack_kind: Literal["compose", "swarm"] = Field(description="Kind of the stack.")
+    compose_file: MemberRef = Field(description="The stack file, member `stack/compose.yaml`.")
+    variables: list[VariableEntry] = Field(
+        max_length=MAX_VARIABLES, description="Stack variables, sorted by name."
+    )
+    files: list[CompanionFile] = Field(
+        max_length=MAX_COMPANION_FILES, description="Companion files, sorted by name."
+    )
+    contexts: list[ContextEntry] = Field(
+        max_length=MAX_CONTEXTS, description="Build context archives."
+    )
 
     @model_validator(mode="after")
     def _names_are_unique_and_contexts_fit(self) -> Self:
@@ -200,9 +222,16 @@ class StackSection(_Model):
 class EnvironmentEntry(_Model):
     """A container environment variable; the administrator marks which values are secret."""
 
-    name: str = Field(min_length=1, max_length=512)
-    secret: bool
-    value: str | None = Field(default=None, max_length=65_536, repr=False)
+    name: str = Field(min_length=1, max_length=512, description="Variable name.")
+    secret: bool = Field(
+        description="True when the value was marked secret; it is then sealed or left out."
+    )
+    value: str | None = Field(
+        default=None,
+        max_length=65_536,
+        repr=False,
+        description="The plain value; absent for a secret variable.",
+    )
 
     @model_validator(mode="after")
     def _plain_has_a_value_and_a_secret_has_none(self) -> Self:
@@ -214,9 +243,9 @@ class EnvironmentEntry(_Model):
 class IpamPoolEntry(_Model):
     """One address pool of a network."""
 
-    subnet: str = ""
-    gateway: str = ""
-    ip_range: str = ""
+    subnet: str = Field(default="", description="Pool subnet; empty when not set.")
+    gateway: str = Field(default="", description="Pool gateway; empty when not set.")
+    ip_range: str = Field(default="", description="Pool address range; empty when not set.")
 
 
 class NetworkEntry(_Model):
@@ -225,16 +254,26 @@ class NetworkEntry(_Model):
     Options named as credentials, and the labels that grant access, are removed and listed.
     """
 
-    name: str = Field(min_length=1, max_length=256)
-    driver: str
-    internal: bool = False
-    attachable: bool = False
-    enable_ipv6: bool = False
-    ipam_driver: str = ""
-    pools: list[IpamPoolEntry] = Field(default_factory=list, max_length=64)
-    labels: dict[str, str] = Field(default_factory=dict)
-    options: dict[str, str] = Field(default_factory=dict)
-    removed_option_keys: list[str] = Field(default_factory=list)
+    name: str = Field(min_length=1, max_length=256, description="Network name.")
+    driver: str = Field(description="Network driver.")
+    internal: bool = Field(default=False, description="True for an internal network.")
+    attachable: bool = Field(default=False, description="True when containers may attach later.")
+    enable_ipv6: bool = Field(default=False, description="True when IPv6 is enabled.")
+    ipam_driver: str = Field(default="", description="IPAM driver; empty for the default.")
+    pools: list[IpamPoolEntry] = Field(
+        default_factory=list, max_length=64, description="IPAM address pools."
+    )
+    labels: dict[str, str] = Field(
+        default_factory=dict,
+        description="Network labels, without the labels that grant access.",
+    )
+    options: dict[str, str] = Field(
+        default_factory=dict, description="Driver options, with credentials removed."
+    )
+    removed_option_keys: list[str] = Field(
+        default_factory=list,
+        description="Keys of the options removed from `options`; never a value.",
+    )
 
 
 class ContainerSection(_Model):
@@ -243,9 +282,18 @@ class ContainerSection(_Model):
     `form` holds every form field except the environment rows, which are in `environment`.
     """
 
-    form: dict[str, str]
-    environment: list[EnvironmentEntry] = Field(max_length=MAX_ENVIRONMENT)
-    networks: list[NetworkEntry] = Field(max_length=16)
+    form: dict[str, str] = Field(
+        description=(
+            "Strings keyed by the create form's field names; an empty value is absent. "
+            "Repeated rows are keyed `{prefix}-{index}-{column}`."
+        )
+    )
+    environment: list[EnvironmentEntry] = Field(
+        max_length=MAX_ENVIRONMENT, description="Environment variables, in form order."
+    )
+    networks: list[NetworkEntry] = Field(
+        max_length=16, description="User-defined networks the container is attached to."
+    )
 
     @model_validator(mode="after")
     def _form_has_no_environment_rows(self) -> Self:
@@ -257,17 +305,26 @@ class ContainerSection(_Model):
 class ImageReference(_Model):
     """An image an exported object uses: as written, its tag and the digest present at export."""
 
-    reference: str = Field(min_length=1, max_length=512)
-    tag: str | None = None
-    digest: str | None = Field(default=None, pattern=rf"sha256:{_SHA256}")
-    used_by: list[str] = Field(default_factory=list)
+    reference: str = Field(
+        min_length=1, max_length=512, description="Image reference as the source writes it."
+    )
+    tag: str | None = Field(default=None, description="The reference's tag, when it has one.")
+    digest: str | None = Field(
+        default=None,
+        pattern=rf"sha256:{_SHA256}",
+        description="The `sha256:` digest present on the host at export; absent when none.",
+    )
+    used_by: list[str] = Field(
+        default_factory=list,
+        description="Names of the services, or of the container, that use the image.",
+    )
 
 
 class VolumeSection(_Model):
     """A volume's data and its own manifest; the members are laid out as a volume export."""
 
-    prefix: str
-    manifest: VolumeManifest
+    prefix: str = Field(description="Member prefix `volumes/{index}`.")
+    manifest: VolumeManifest = Field(description="The volume's own manifest.")
 
     @model_validator(mode="after")
     def _prefix_is_an_index(self) -> Self:
@@ -279,28 +336,64 @@ class VolumeSection(_Model):
 class NotExportedGroup(_Model):
     """Fields of the source the create form cannot carry, with why they were not exported."""
 
-    reason: str = Field(pattern=r"[a-z_]{1,40}")
-    items: list[str]
+    reason: str = Field(
+        pattern=r"[a-z_]{1,40}",
+        description=(
+            "Why the items were not exported: `not_copied`, `dropped_invalid`, "
+            "`labels_dropped`, `anonymous_volumes` or `converted`."
+        ),
+    )
+    items: list[str] = Field(description="Names of the settings or keys.")
 
 
 class ExportManifest(_Model):
     """What an archive records of the object it holds and of every member that follows it."""
 
-    format_version: int = Field(ge=1)
-    kind: ExportKind
-    archive_id: str
-    exported_at: datetime
-    instance_version: str
-    name: str
-    description: str
-    secrets: SecretsMode
-    sealed: SealedValues | None = None
-    stack: StackSection | None = None
-    container: ContainerSection | None = None
-    images: list[ImageReference] = Field(default_factory=list, max_length=256)
-    volumes: list[VolumeSection] = Field(default_factory=list, max_length=MAX_VOLUMES)
-    not_exported: list[str] = Field(default_factory=lambda: list(NOT_EXPORTED))
-    not_exported_fields: list[NotExportedGroup] = Field(default_factory=list)
+    format_version: int = Field(
+        ge=1,
+        json_schema_extra={"const": FORMAT_VERSION},
+        description="Archive format version.",
+    )
+    kind: ExportKind = Field(description="Kind of the exported object.")
+    archive_id: str = Field(description="32 lowercase hexadecimal characters, new for each export.")
+    exported_at: datetime = Field(description="UTC time of the export, ISO 8601.")
+    instance_version: str = Field(description="dockmin version that wrote the archive.")
+    name: str = Field(description="Name of the exported object.")
+    description: str = Field(
+        description="`Container {name}`, `Compose stack {name}` or `Swarm stack {name}`."
+    )
+    secrets: SecretsMode = Field(
+        description=(
+            "`none` when nothing is marked secret, `sealed` when secret values are encrypted "
+            "under a passphrase, `omitted` when they are left out."
+        )
+    )
+    sealed: SealedValues | None = Field(
+        default=None,
+        description="Sealing parameters and records; present when `secrets` is `sealed`.",
+    )
+    stack: StackSection | None = Field(
+        default=None, description="The stack; present for a stack export."
+    )
+    container: ContainerSection | None = Field(
+        default=None, description="The container; present for a container export."
+    )
+    images: list[ImageReference] = Field(
+        default_factory=list, max_length=256, description="Images the exported object uses."
+    )
+    volumes: list[VolumeSection] = Field(
+        default_factory=list,
+        max_length=MAX_VOLUMES,
+        description="One entry for each chosen volume.",
+    )
+    not_exported: list[str] = Field(
+        default_factory=lambda: list(NOT_EXPORTED),
+        description="Fixed list of what an export leaves out.",
+    )
+    not_exported_fields: list[NotExportedGroup] = Field(
+        default_factory=list,
+        description="Settings of the source the create form cannot carry; empty for a stack.",
+    )
 
     @model_validator(mode="after")
     def _sections_match_the_kind(self) -> Self:

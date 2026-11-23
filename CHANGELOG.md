@@ -2,6 +2,13 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Generated schema files in [`schemas/`](https://github.com/Sphexi/DockMin/blob/main/schemas/openapi.json): `openapi.json` for the JSON API under `/api`, and JSON Schema files for the log record (`log-record-v2.schema.json`), the activity record (`activity-record-v2.schema.json`), the export manifest (`export-manifest-v1.schema.json`), the volume manifest (`volume-manifest-v1.schema.json`) and the backup manifest (`backup-manifest-v1.schema.json`). `scripts/public_schemas.py --write` regenerates them and `--check` reports stale files.
+- Published wiki pages with four or more sections start with a contents list linking each section.
+
 ## 0.4.2 - 2026-11-19
 
 ### Added

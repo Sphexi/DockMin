@@ -4,10 +4,12 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, TypedDict, cast, overload
+
+from pydantic import ConfigDict, Field, with_config
 
 from app.crypto.envelope import MAX_KEY_VERSION
 from app.crypto.keys import manifest_mac
@@ -52,6 +54,115 @@ _FIELDS = frozenset(
     }
 )
 _MEMBER_FIELDS = frozenset({"name", "size", "sha256"})
+
+
+def _anchored(pattern: re.Pattern[str] | str) -> str:
+    text = pattern if isinstance(pattern, str) else pattern.pattern
+    return f"^(?:{text})$"
+
+
+@with_config(ConfigDict(extra="forbid"))
+class BackupManifestMember(TypedDict):
+    """One archive member as the manifest inventories it."""
+
+    name: Annotated[
+        str,
+        Field(
+            pattern=_anchored(f"{re.escape(DATABASE_NAME)}|{_STACK_MEMBER.pattern}"),
+            description="Member path: `database.sqlite3` or `stacks/<32 hex digits>/compose.yaml`.",
+        ),
+    ]
+    size: Annotated[
+        int,
+        Field(ge=0, le=MAX_ARCHIVE_BYTES, description="Size of the member in bytes."),
+    ]
+    sha256: Annotated[
+        str,
+        Field(pattern=_anchored(_SHA256), description="SHA-256 of the member, 64 hex digits."),
+    ]
+
+
+class _UnsignedBackupManifest(TypedDict):
+    format: Annotated[Literal["dockmin-backup"], Field(description="Archive format identifier.")]
+    format_version: Annotated[Literal[1], Field(description="Archive format version.")]
+    schema_version: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=MAX_SCHEMA_VERSION,
+            description="Highest migration version of the database snapshot.",
+        ),
+    ]
+    created_at: Annotated[
+        str,
+        Field(
+            pattern=_anchored(_TIMESTAMP),
+            description="UTC creation time, `YYYY-MM-DDTHH:MM:SSZ`.",
+        ),
+    ]
+    product_version: Annotated[
+        str,
+        Field(
+            pattern=_anchored(_PRODUCT_VERSION),
+            description=(
+                "Installed dockmin version; `unknown` when dockmin is not installed as a package."
+            ),
+        ),
+    ]
+    instance_id: Annotated[
+        str,
+        Field(pattern=_anchored(_INSTANCE_ID), description="The source instance's id."),
+    ]
+    key_version: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=MAX_KEY_VERSION,
+            description="Key version of every stored secret in the snapshot.",
+        ),
+    ]
+    key_fingerprint: Annotated[
+        str,
+        Field(
+            pattern=_anchored(_FINGERPRINT),
+            description="Fingerprint identifying the encryption key; it is not the key.",
+        ),
+    ]
+    administrators: Annotated[
+        list[Annotated[str, Field(pattern=_anchored(_USERNAME))]],
+        Field(
+            max_length=MAX_ADMINISTRATORS,
+            description="Usernames of enabled administrators, sorted.",
+        ),
+    ]
+    members: Annotated[
+        list[BackupManifestMember],
+        Field(
+            min_length=1,
+            max_length=MAX_STACK_MEMBERS + 1,
+            description=(
+                "Every archive member except the manifest, in archive order: "
+                "the database, then the stack files sorted by path."
+            ),
+        ),
+    ]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class BackupManifestDocument(_UnsignedBackupManifest):
+    """The manifest document of a backup archive."""
+
+    mac: Annotated[
+        str,
+        Field(
+            pattern=_anchored(_SHA256),
+            description=(
+                "HMAC-SHA-256 over the other fields, keyed from the encryption key, "
+                "as 64 hex digits."
+            ),
+        ),
+    ]
+
 
 type RestoreReason = Literal[
     "archive_invalid",
@@ -126,17 +237,27 @@ class Manifest:
     mac: str
 
 
-def canonical_json(document: dict[str, Any]) -> bytes:
+def canonical_json(document: Mapping[str, Any]) -> bytes:
     """Encode a document with sorted keys, no insignificant whitespace and ASCII only."""
     return json.dumps(
         document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     ).encode("ascii")
 
 
-def _document(fields: Manifest, mac: str | None) -> dict[str, Any]:
-    document: dict[str, Any] = {
+@overload
+def _document(fields: Manifest, mac: None) -> _UnsignedBackupManifest: ...
+
+
+@overload
+def _document(fields: Manifest, mac: str) -> BackupManifestDocument: ...
+
+
+def _document(
+    fields: Manifest, mac: str | None
+) -> _UnsignedBackupManifest | BackupManifestDocument:
+    document: _UnsignedBackupManifest = {
         "format": FORMAT,
-        "format_version": fields.format_version,
+        "format_version": cast(Literal[1], fields.format_version),
         "schema_version": fields.schema_version,
         "created_at": fields.created_at,
         "product_version": fields.product_version,
@@ -149,9 +270,9 @@ def _document(fields: Manifest, mac: str | None) -> dict[str, Any]:
             for member in fields.members
         ],
     }
-    if mac is not None:
-        document["mac"] = mac
-    return document
+    if mac is None:
+        return document
+    return BackupManifestDocument(**document, mac=mac)
 
 
 def encode_manifest(fields: Manifest, *, mac: Callable[[bytes], str]) -> bytes:

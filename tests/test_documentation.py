@@ -5,7 +5,6 @@ import posixpath
 import re
 import shutil
 from collections import Counter
-from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -16,6 +15,16 @@ from fastapi.routing import iter_route_contexts
 
 from app.config import SECRET_KEY_VAR, load_settings
 from app.main import create_app
+from scripts.wiki_contents import (
+    MIN_SECTIONS,
+    add_contents,
+    has_contents,
+    heading_text,
+    headings,
+    slug,
+    slugs,
+    split_fences,
+)
 from tests.conftest import (
     COMPOSE_BINARY_VAR,
     COMPOSE_STUB,
@@ -27,7 +36,7 @@ from tests.doc_support import is_wiki_page
 from tests.support import CHEAP_ARGON2_ENV, VALID_KEY
 
 ROOT = Path(__file__).resolve().parent.parent
-PUBLIC_DIRECTORIES = ("docs", "examples", "app", "tests", "scripts", "updater")
+PUBLIC_DIRECTORIES = ("docs", "examples", "app", "tests", "scripts", "updater", "schemas")
 PUBLIC_FILES = (
     "README.md",
     "CONTRIBUTING.md",
@@ -68,24 +77,19 @@ WIKI_DOCUMENTS = [
     *([SIDEBAR] if (ROOT / SIDEBAR).is_file() else []),
 ]
 DOCUMENTS = [*REPOSITORY_DOCUMENTS, *WIKI_PAGE_FILES]
-API_DOCUMENT = "docs/Reference-JSON-API.md"
-API_PREFIX = "/api"
 
 README_TABLE_HEADER = ["Document", "Contents"]
-API_TABLE_HEADER = ["Method and path", "Role", "Fields"]
 EXTERNAL_PATH_PREFIXES = ("/v2/",)
 METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
 
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 REFERENCE_DEFINITION = re.compile(r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?(\S+?)>?(?:[ \t]+.*)?$")
 AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.-]*:[^>\s]+)>")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 WIKI_NAME = re.compile(r"^[^/.]+$")
-HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 REPOSITORY_PATH = re.compile(
-    r"^(?:(?:docs|examples|app|tests|scripts)/[\w./-]*|README\.md|CONTRIBUTING\.md|CHANGELOG\.md"
+    r"^(?:(?:docs|examples|app|tests|scripts|schemas)/[\w./-]*|README\.md|CONTRIBUTING\.md|CHANGELOG\.md"
     r"|SECURITY\.md|LICENSE|compose\.yaml|Dockerfile|pyproject\.toml|\.env\.example)$"
 )
 ROUTE_TOKEN = re.compile(rf"^({METHODS}) (/\S*)$")
@@ -113,40 +117,18 @@ class Scan:
     headings: list[str]
 
 
-def _split_fences(lines: list[str]) -> Iterator[tuple[int, str, bool]]:
-    """Yield (line number, line, inside a fenced block) for every line."""
-    fence: tuple[str, int] | None = None
-    for number, line in enumerate(lines, start=1):
-        marker = FENCE.match(line)
-        if fence is None:
-            if marker and not (marker.group(1)[0] == "`" and "`" in marker.group(2)):
-                fence = (marker.group(1)[0], len(marker.group(1)))
-                yield number, line, True
-                continue
-            yield number, line, False
-            continue
-        yield number, line, True
-        if (
-            marker
-            and marker.group(1)[0] == fence[0]
-            and len(marker.group(1)) >= fence[1]
-            and not marker.group(2).strip()
-        ):
-            fence = None
-
-
 def scan_text(document: str, text: str) -> Scan:
     """Collect link targets, code spans and heading texts, ignoring fenced blocks."""
     spans: list[Item] = []
     headings: list[str] = []
     visible: list[str] = []
-    for number, line, fenced in _split_fences(text.splitlines()):
+    for number, line, fenced in split_fences(text.splitlines()):
         if fenced:
             visible.append("")
             continue
-        heading = HEADING.match(line)
-        if heading:
-            headings.append(heading.group(1))
+        title = heading_text(line)
+        if title is not None:
+            headings.append(title)
         for span in CODE_SPAN.finditer(line):
             spans.append(Item(document, number, span.group(2).strip()))
         visible.append(CODE_SPAN.sub(lambda found: "x" * len(found.group(0)), line))
@@ -162,23 +144,6 @@ def scan_text(document: str, text: str) -> Scan:
 @cache
 def scan(document: str) -> Scan:
     return scan_text(document, (ROOT / document).read_text(encoding="utf-8"))
-
-
-def slug(heading: str) -> str:
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = text.replace("`", "").replace("*", "")
-    return re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
-
-
-def slugs(headings: list[str]) -> set[str]:
-    seen: Counter[str] = Counter()
-    found: set[str] = set()
-    for heading in headings:
-        base = slug(heading)
-        found.add(base if seen[base] == 0 else f"{base}-{seen[base]}")
-        seen[base] += 1
-    return found
 
 
 def split_reference(reference: str) -> tuple[str, str]:
@@ -367,12 +332,60 @@ def readme_page(row: Item) -> str:
 
 
 README_ROWS = table_rows("README.md", README_TABLE_HEADER)
-API_ROWS = table_rows(API_DOCUMENT, API_TABLE_HEADER)
 SIDEBAR_PAGE_COUNTS = Counter(
     split_reference(link.text)[0]
     for link in (scan(SIDEBAR).links if SIDEBAR in WIKI_DOCUMENTS else [])
     if not SCHEME.match(link.text)
 )
+PUBLISHED_PAGE_NAMES = [
+    "Administration-Activity",
+    "Administration-Backups",
+    "Administration-Certificate",
+    "Administration-Encryption",
+    "Administration-Instance",
+    "Administration-Jobs",
+    "Administration-Notifications",
+    "Administration-Object-Storage",
+    "Administration-Registries",
+    "Administration-Template-Catalogues",
+    "Changelog",
+    "Contributing",
+    "Contributing-Code-Standards",
+    "Contributing-Frontend-Conventions",
+    "Getting-Started-Installation",
+    "Getting-Started-Introduction",
+    "Getting-Started-Prerequisites",
+    "Getting-Started-Quick-Start",
+    "Home",
+    "Operations-Automation",
+    "Operations-Templates",
+    "Reference-Configuration",
+    "Reference-Deployment",
+    "Reference-JSON-API",
+    "Reference-Security",
+    "Reference-Subsystems",
+    "Troubleshooting",
+    "Troubleshooting-FAQ",
+    "Usage-Access-Control",
+    "Usage-Containers",
+    "Usage-Environments",
+    "Usage-Images",
+    "Usage-Networks",
+    "Usage-Stacks",
+    "Usage-Swarm",
+    "Usage-Teams-and-Users",
+    "Usage-Volumes",
+]
+CONTENTS_ANCHOR = re.compile(r"\(#([^)]+)\)$", re.MULTILINE)
+
+
+def _level_two_count(name: str) -> int:
+    text = (DOCS / f"{name}.md").read_text(encoding="utf-8")
+    return sum(1 for heading in headings(text) if heading.level == 2)
+
+
+CONTENTS_PAGE_NAMES = [name for name in WIKI_PAGE_NAMES if _level_two_count(name) >= MIN_SECTIONS]
+SHORT_PAGE_NAMES = [name for name in WIKI_PAGE_NAMES if _level_two_count(name) < MIN_SECTIONS]
 SIDEBAR_REQUIRED = sorted(({*WIKI_PAGE_NAMES} - {HOME_PAGE}) | {CHANGELOG_PAGE, CONTRIBUTING_PAGE})
 
 
@@ -526,28 +539,9 @@ def test_sidebar_links_home_at_most_once() -> None:
     )
 
 
-def test_api_document_has_a_route_table() -> None:
-    assert API_ROWS
-
-
 @pytest.mark.parametrize("token", _params(CHECKED_TOKENS))
 def test_documented_method_and_path_is_a_route(token: Item, routes: list[tuple[str, str]]) -> None:
     assert token_matches(routes, token.text), f"{token.label} matches no route"
-
-
-def test_every_api_route_is_in_the_api_table_exactly_once(routes: list[tuple[str, str]]) -> None:
-    rows = [row.text.strip("`") for row in API_ROWS]
-    api_routes = [
-        (method, path)
-        for method, path in routes
-        if path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
-    ]
-    counts = {
-        f"{method} {path}": sum(token_matches([(method, path)], row) for row in rows)
-        for method, path in api_routes
-    }
-
-    assert {route: count for route, count in counts.items() if count != 1} == {}
 
 
 @pytest.mark.parametrize(
@@ -660,3 +654,37 @@ def test_path_match_compares_segments_and_treats_placeholders_as_parameters(
     route: str, documented: str, expected: bool
 ) -> None:
     assert path_matches(route, documented) is expected
+
+
+def _page_text(name: str) -> str:
+    return (DOCS / f"{name}.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", [*CONTENTS_PAGE_NAMES, *SHORT_PAGE_NAMES])
+def test_add_contents_generates_anchors_that_resolve_on_pages_with_enough_sections_only(
+    name: str,
+) -> None:
+    text = _page_text(name)
+
+    generated = Counter(CONTENTS_ANCHOR.findall(add_contents(text))) - Counter(
+        CONTENTS_ANCHOR.findall(text)
+    )
+
+    problems = [
+        anchor_problem(Item(f"docs/{name}.md", 1, f"#{anchor}")) for anchor in sorted(generated)
+    ]
+    assert problems == [None] * len(generated)
+    assert bool(generated) is (name in CONTENTS_PAGE_NAMES)
+
+
+@pytest.mark.parametrize("name", WIKI_PAGE_NAMES)
+def test_wiki_page_carries_no_contents_block(name: str) -> None:
+    assert not has_contents(_page_text(name))
+
+
+@pytest.mark.parametrize("name", PUBLISHED_PAGE_NAMES)
+def test_published_page_still_exists(name: str) -> None:
+    source = wiki_file(name)
+
+    assert source is not None, f"{name} is not a wiki page"
+    assert (ROOT / source).is_file(), f"{source} does not exist"

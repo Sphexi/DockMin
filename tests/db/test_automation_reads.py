@@ -409,6 +409,12 @@ async def test_a_binding_reports_the_provider_of_its_credential_set_or_none(rig:
                 (name, provider, f"{name}.example.com", kind, extras, SEEDED, SEEDED),
             )[0]["id"]
         )
+    rig.sql(
+        "INSERT INTO image_credential_binding (environment_id, image_reference, "
+        "registry_credential_id, observed_digest, state, bound_at, updated_at) "
+        "VALUES (?, ?, NULL, NULL, 'bound', ?, ?)",
+        (environment, ANONYMOUS_REFERENCE, SEEDED, SEEDED),
+    )
     async with rig.database.session() as db:
         repository = ImageBindingRepository(db)
         async with db.transaction():
@@ -416,7 +422,6 @@ async def test_a_binding_reports_the_provider_of_its_credential_set_or_none(rig:
                 (ECR_REFERENCE, ids["ecr"]),
                 (CUSTOM_REFERENCE, ids["custom"]),
                 (PLAIN_REFERENCE, ids["plain"]),
-                (ANONYMOUS_REFERENCE, None),
             ):
                 await repository.insert(
                     environment_id=environment,

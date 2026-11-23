@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "volume-manifest-v1.schema.json",
+  "title": "VolumeManifest",
+  "additionalProperties": false,
+  "description": "What an archive records of the volume it holds; `data_path` is the directory of its files.",
+  "properties": {
+    "format_version": {
+      "const": 1,
+      "description": "Archive format version.",
+      "minimum": 1,
+      "title": "Format Version",
+      "type": "integer"
+    },
+    "kind": {
+      "const": "volume",
+      "description": "Archive kind.",
+      "title": "Kind",
+      "type": "string"
+    },
+    "exported_at": {
+      "description": "UTC time of the export, ISO 8601, ending in `Z`.",
+      "format": "date-time",
+      "title": "Exported At",
+      "type": "string"
+    },
+    "instance_version": {
+      "description": "dockmin version that wrote the archive; `unknown` when it cannot be read.",
+      "title": "Instance Version",
+      "type": "string"
+    },
+    "name": {
+      "description": "The volume's name.",
+      "title": "Name",
+      "type": "string"
+    },
+    "driver": {
+      "description": "The volume's driver; an import accepts `local` only.",
+      "title": "Driver",
+      "type": "string"
+    },
+    "labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The volume's labels, keys sorted, without `com.docker.stack.namespace` and the labels beginning `com.docker.compose.` or `dockmin.`.",
+      "title": "Labels",
+      "type": "object"
+    },
+    "options": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The volume's driver options, keys sorted, with credentials removed.",
+      "title": "Options",
+      "type": "object"
+    },
+    "removed_option_keys": {
+      "description": "Keys of the options removed from `options`; never a value.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Removed Option Keys",
+      "type": "array"
+    },
+    "data_path": {
+      "description": "Directory of the volume's files in the archive.",
+      "title": "Data Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format_version",
+    "kind",
+    "exported_at",
+    "instance_version",
+    "name",
+    "driver",
+    "labels",
+    "options",
+    "removed_option_keys",
+    "data_path"
+  ],
+  "type": "object"
+}

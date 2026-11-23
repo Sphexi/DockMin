@@ -1,11 +1,20 @@
 """Inbound webhook calls: a token in the path or in the Authorization header starts one run."""
 
 from http import HTTPStatus
-from typing import Annotated, Final
+from typing import Annotated, Any, Final, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Path, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
 
+from app.api.openapi_metadata import (
+    REQUEST_TOO_LARGE,
+    ApiRouter,
+    ReasonCode,
+    Role,
+    error_response,
+    operation,
+)
 from app.auth.bearer import bearer_credentials
 from app.auth.dependencies import remote_address
 from app.db.engine import Session, get_session
@@ -14,7 +23,7 @@ from app.services.assembly import build_webhook_service
 from app.services.webhooks import CallResult, Outcome, WebhookService
 from app.tls import served_over_tls
 
-router = APIRouter(prefix=HOOKS_PATH, tags=["hooks"])
+router = ApiRouter(prefix=HOOKS_PATH, tags=["hooks"])
 
 NO_STORE: Final = {"Cache-Control": "no-store"}
 _REFUSALS: Final = {
@@ -22,6 +31,51 @@ _REFUSALS: Final = {
     Outcome.QUERY_NOT_SUPPORTED: HTTPStatus.BAD_REQUEST,
     Outcome.NOT_ACCEPTING: HTTPStatus.CONFLICT,
 }
+
+
+class WebhookAnswer(BaseModel):
+    """The answer to an accepted call."""
+
+    status: Literal["accepted", "already_pending"] = Field(
+        description="`accepted` when the call armed the webhook's run; `already_pending` when a "
+        "call was already waiting and this one joined it."
+    )
+
+
+_USE_REASONS: Final = (ReasonCode.USE_HTTPS, ReasonCode.QUERY_NOT_SUPPORTED)
+_NOT_ACCEPTING: Final = (
+    ReasonCode.AUTO_DISABLED,
+    ReasonCode.DISABLED,
+    ReasonCode.PAUSED,
+    ReasonCode.SUBSYSTEM_DISABLED,
+    ReasonCode.UNAVAILABLE,
+)
+_CALL_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
+    202: {
+        "model": WebhookAnswer,
+        "description": "The call was accepted or joined a waiting call.",
+    },
+    400: error_response(
+        "The call arrived over plain HTTP while the instance has a certificate, or the URL has a "
+        "query string; refused before the token is looked up",
+        *_USE_REASONS,
+    ),
+    404: error_response(
+        "The token is malformed, unknown, wrong, revoked or rotated out, or is an API token; the "
+        "webhook is deleted; or its owner is disabled or missing. The answer is the same as for an "
+        "unknown /api path"
+    ),
+    409: error_response("A valid token on a webhook that is not accepting calls", *_NOT_ACCEPTING),
+    413: REQUEST_TOO_LARGE,
+    429: error_response(
+        "The webhook's call limit or the per-address limit is reached; `Retry-After` gives the "
+        "seconds"
+    ),
+}
+_CALL_BEHAVIOUR: Final = (
+    " No body, query string or parameter is read, and no cookie is read or set. The answer "
+    "carries `Cache-Control: no-store`, except 404."
+)
 
 
 def _service(request: Request, db: Session) -> WebhookService:
@@ -63,17 +117,38 @@ async def _call(request: Request, db: Session, presented: str | None) -> Respons
     return _answer(result)
 
 
-@router.post("/{token}", include_in_schema=True)
+@router.post(
+    "/{token}",
+    include_in_schema=True,
+    status_code=202,
+    **operation(
+        Role.WEBHOOK_TOKEN,
+        "Call a webhook by path",
+        "Arm the webhook's run. The token is the last path segment." + _CALL_BEHAVIOUR,
+        token_in_path=True,
+    ),
+    responses=_CALL_RESPONSES,
+)
 async def call_by_path(
-    token: str, request: Request, db: Annotated[Session, Depends(get_session)]
+    token: Annotated[str, Path(description="The webhook token.")],
+    request: Request,
+    db: Annotated[Session, Depends(get_session)],
 ) -> Response:
-    """Start the webhook's run; the token is the last path segment."""
     return await _call(request, db, token)
 
 
-@router.post("", include_in_schema=True)
+@router.post(
+    "",
+    include_in_schema=True,
+    status_code=202,
+    **operation(
+        Role.WEBHOOK_TOKEN,
+        "Call a webhook by header",
+        "Arm the webhook's run. The token is the bearer credential." + _CALL_BEHAVIOUR,
+    ),
+    responses=_CALL_RESPONSES,
+)
 async def call_by_header(
     request: Request, db: Annotated[Session, Depends(get_session)]
 ) -> Response:
-    """Start the webhook's run; the token is the bearer credential."""
     return await _call(request, db, bearer_credentials(request))

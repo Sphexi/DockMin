@@ -986,11 +986,11 @@ async def test_an_owner_that_is_not_running_when_its_wait_ends_leaves_its_joiner
 
 
 async def test_an_owner_that_runs_but_stays_unhealthy_lets_its_joiners_follow_after_the_wait(
-    joined: ContainerRig, host: ContainerEngine, polls: list[float]
+    joined: ContainerRig, host: ContainerEngine, polls: list[float], clock: FakeClock
 ) -> None:
     async def never_healthy(seconds: float) -> None:
         polls.append(seconds)
-        joined.services.actions._clock.advance(timedelta(seconds=seconds))
+        clock.advance(timedelta(seconds=seconds))
 
     joined.services.actions._sleep = never_healthy
 

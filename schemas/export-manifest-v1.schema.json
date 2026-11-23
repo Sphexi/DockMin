@@ -1,0 +1,874 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "export-manifest-v1.schema.json",
+  "title": "ExportManifest",
+  "$defs": {
+    "CompanionFile": {
+      "additionalProperties": false,
+      "description": "A companion file; a secret's content is sealed or absent and has no member or digest.",
+      "properties": {
+        "name": {
+          "description": "File name.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._-]{0,127}",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret": {
+          "description": "True when the content is sealed or left out of the archive.",
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "size": {
+          "description": "Stored size in bytes.",
+          "maximum": 65536,
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Member path `stack/files/{name}`; absent for a secret file.",
+          "title": "Member"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "[0-9a-f]{64}",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the member, 64 hex digits; absent for a secret file.",
+          "title": "Sha256"
+        }
+      },
+      "required": [
+        "name",
+        "secret",
+        "size"
+      ],
+      "title": "CompanionFile",
+      "type": "object"
+    },
+    "ContainerSection": {
+      "additionalProperties": false,
+      "description": "What a container export carries: the create form's state and the networks it uses.\n\n`form` holds every form field except the environment rows, which are in `environment`.",
+      "properties": {
+        "form": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Strings keyed by the create form's field names; an empty value is absent. Repeated rows are keyed `{prefix}-{index}-{column}`.",
+          "title": "Form",
+          "type": "object"
+        },
+        "environment": {
+          "description": "Environment variables, in form order.",
+          "items": {
+            "$ref": "#/$defs/EnvironmentEntry"
+          },
+          "maxItems": 100,
+          "title": "Environment",
+          "type": "array"
+        },
+        "networks": {
+          "description": "User-defined networks the container is attached to.",
+          "items": {
+            "$ref": "#/$defs/NetworkEntry"
+          },
+          "maxItems": 16,
+          "title": "Networks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "form",
+        "environment",
+        "networks"
+      ],
+      "title": "ContainerSection",
+      "type": "object"
+    },
+    "ContextEntry": {
+      "additionalProperties": false,
+      "description": "A build context archive exactly as stored; `member` is `stack/contexts/<index>`.",
+      "properties": {
+        "name": {
+          "description": "Build context name.",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "member": {
+          "description": "Member path `stack/contexts/{index}`.",
+          "title": "Member",
+          "type": "string"
+        },
+        "compressed": {
+          "description": "True when the archive is gzip-compressed.",
+          "title": "Compressed",
+          "type": "boolean"
+        },
+        "member_count": {
+          "description": "Number of entries in the context archive.",
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Member Count",
+          "type": "integer"
+        },
+        "extracted_size": {
+          "description": "Total extracted size in bytes.",
+          "maximum": 268435456,
+          "minimum": 1,
+          "title": "Extracted Size",
+          "type": "integer"
+        },
+        "size": {
+          "description": "Size of the archive as uploaded, in bytes.",
+          "maximum": 16777216,
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "SHA-256 of the archive, 64 hex digits.",
+          "pattern": "[0-9a-f]{64}",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "member",
+        "compressed",
+        "member_count",
+        "extracted_size",
+        "size",
+        "sha256"
+      ],
+      "title": "ContextEntry",
+      "type": "object"
+    },
+    "EnvironmentEntry": {
+      "additionalProperties": false,
+      "description": "A container environment variable; the administrator marks which values are secret.",
+      "properties": {
+        "name": {
+          "description": "Variable name.",
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "secret": {
+          "description": "True when the value was marked secret; it is then sealed or left out.",
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The plain value; absent for a secret variable.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "name",
+        "secret"
+      ],
+      "title": "EnvironmentEntry",
+      "type": "object"
+    },
+    "ExportKind": {
+      "enum": [
+        "compose_stack",
+        "swarm_stack",
+        "container"
+      ],
+      "type": "string"
+    },
+    "ImageReference": {
+      "additionalProperties": false,
+      "description": "An image an exported object uses: as written, its tag and the digest present at export.",
+      "properties": {
+        "reference": {
+          "description": "Image reference as the source writes it.",
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Reference",
+          "type": "string"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The reference's tag, when it has one.",
+          "title": "Tag"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "pattern": "sha256:[0-9a-f]{64}",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The `sha256:` digest present on the host at export; absent when none.",
+          "title": "Digest"
+        },
+        "used_by": {
+          "description": "Names of the services, or of the container, that use the image.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Used By",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "title": "ImageReference",
+      "type": "object"
+    },
+    "IpamPoolEntry": {
+      "additionalProperties": false,
+      "description": "One address pool of a network.",
+      "properties": {
+        "subnet": {
+          "default": "",
+          "description": "Pool subnet; empty when not set.",
+          "title": "Subnet",
+          "type": "string"
+        },
+        "gateway": {
+          "default": "",
+          "description": "Pool gateway; empty when not set.",
+          "title": "Gateway",
+          "type": "string"
+        },
+        "ip_range": {
+          "default": "",
+          "description": "Pool address range; empty when not set.",
+          "title": "Ip Range",
+          "type": "string"
+        }
+      },
+      "title": "IpamPoolEntry",
+      "type": "object"
+    },
+    "KdfParameters": {
+      "additionalProperties": false,
+      "description": "The key derivation recorded with an archive; `salt` is base64.",
+      "properties": {
+        "algorithm": {
+          "const": "argon2id",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "version": {
+          "const": 19,
+          "title": "Version",
+          "type": "integer"
+        },
+        "memory_kib": {
+          "maximum": 262144,
+          "minimum": 8192,
+          "title": "Memory Kib",
+          "type": "integer"
+        },
+        "iterations": {
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Iterations",
+          "type": "integer"
+        },
+        "lanes": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Lanes",
+          "type": "integer"
+        },
+        "salt": {
+          "title": "Salt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "version",
+        "memory_kib",
+        "iterations",
+        "lanes",
+        "salt"
+      ],
+      "title": "KdfParameters",
+      "type": "object"
+    },
+    "MemberRef": {
+      "additionalProperties": false,
+      "description": "A document member: its path in the archive, byte size and SHA-256.",
+      "properties": {
+        "member": {
+          "description": "Path of the member in the archive.",
+          "title": "Member",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size of the member in bytes.",
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "SHA-256 of the member, 64 hex digits.",
+          "pattern": "[0-9a-f]{64}",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "member",
+        "size",
+        "sha256"
+      ],
+      "title": "MemberRef",
+      "type": "object"
+    },
+    "NetworkEntry": {
+      "additionalProperties": false,
+      "description": "A user-defined network a container is attached to, with its create options.\n\nOptions named as credentials, and the labels that grant access, are removed and listed.",
+      "properties": {
+        "name": {
+          "description": "Network name.",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "driver": {
+          "description": "Network driver.",
+          "title": "Driver",
+          "type": "string"
+        },
+        "internal": {
+          "default": false,
+          "description": "True for an internal network.",
+          "title": "Internal",
+          "type": "boolean"
+        },
+        "attachable": {
+          "default": false,
+          "description": "True when containers may attach later.",
+          "title": "Attachable",
+          "type": "boolean"
+        },
+        "enable_ipv6": {
+          "default": false,
+          "description": "True when IPv6 is enabled.",
+          "title": "Enable Ipv6",
+          "type": "boolean"
+        },
+        "ipam_driver": {
+          "default": "",
+          "description": "IPAM driver; empty for the default.",
+          "title": "Ipam Driver",
+          "type": "string"
+        },
+        "pools": {
+          "description": "IPAM address pools.",
+          "items": {
+            "$ref": "#/$defs/IpamPoolEntry"
+          },
+          "maxItems": 64,
+          "title": "Pools",
+          "type": "array"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Network labels, without the labels that grant access.",
+          "title": "Labels",
+          "type": "object"
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Driver options, with credentials removed.",
+          "title": "Options",
+          "type": "object"
+        },
+        "removed_option_keys": {
+          "description": "Keys of the options removed from `options`; never a value.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Removed Option Keys",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "driver"
+      ],
+      "title": "NetworkEntry",
+      "type": "object"
+    },
+    "NotExportedGroup": {
+      "additionalProperties": false,
+      "description": "Fields of the source the create form cannot carry, with why they were not exported.",
+      "properties": {
+        "reason": {
+          "description": "Why the items were not exported: `not_copied`, `dropped_invalid`, `labels_dropped`, `anonymous_volumes` or `converted`.",
+          "pattern": "[a-z_]{1,40}",
+          "title": "Reason",
+          "type": "string"
+        },
+        "items": {
+          "description": "Names of the settings or keys.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Items",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "items"
+      ],
+      "title": "NotExportedGroup",
+      "type": "object"
+    },
+    "SealedRecord": {
+      "additionalProperties": false,
+      "description": "One sealed value: its name, nonce and ciphertext with the tag, both base64.",
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "[^\\x00]+",
+          "title": "Name",
+          "type": "string"
+        },
+        "nonce": {
+          "title": "Nonce",
+          "type": "string"
+        },
+        "ciphertext": {
+          "title": "Ciphertext",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "nonce",
+        "ciphertext"
+      ],
+      "title": "SealedRecord",
+      "type": "object"
+    },
+    "SealedValues": {
+      "additionalProperties": false,
+      "description": "Everything an archive records to open its sealed values with the passphrase.\n\n`mac` is the base64 HMAC-SHA256 over the manifest that holds this section, minus `mac`.",
+      "properties": {
+        "cipher": {
+          "const": "aes-256-gcm",
+          "title": "Cipher",
+          "type": "string"
+        },
+        "kdf": {
+          "$ref": "#/$defs/KdfParameters"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/SealedRecord"
+          },
+          "maxItems": 5000,
+          "title": "Records",
+          "type": "array"
+        },
+        "mac": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mac"
+        }
+      },
+      "required": [
+        "cipher",
+        "kdf",
+        "records"
+      ],
+      "title": "SealedValues",
+      "type": "object"
+    },
+    "SecretsMode": {
+      "enum": [
+        "none",
+        "sealed",
+        "omitted"
+      ],
+      "type": "string"
+    },
+    "StackSection": {
+      "additionalProperties": false,
+      "description": "What a stack export carries of the stack.",
+      "properties": {
+        "stack_kind": {
+          "description": "Kind of the stack.",
+          "enum": [
+            "compose",
+            "swarm"
+          ],
+          "title": "Stack Kind",
+          "type": "string"
+        },
+        "compose_file": {
+          "$ref": "#/$defs/MemberRef",
+          "description": "The stack file, member `stack/compose.yaml`."
+        },
+        "variables": {
+          "description": "Stack variables, sorted by name.",
+          "items": {
+            "$ref": "#/$defs/VariableEntry"
+          },
+          "maxItems": 1000,
+          "title": "Variables",
+          "type": "array"
+        },
+        "files": {
+          "description": "Companion files, sorted by name.",
+          "items": {
+            "$ref": "#/$defs/CompanionFile"
+          },
+          "maxItems": 20,
+          "title": "Files",
+          "type": "array"
+        },
+        "contexts": {
+          "description": "Build context archives.",
+          "items": {
+            "$ref": "#/$defs/ContextEntry"
+          },
+          "maxItems": 32,
+          "title": "Contexts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "stack_kind",
+        "compose_file",
+        "variables",
+        "files",
+        "contexts"
+      ],
+      "title": "StackSection",
+      "type": "object"
+    },
+    "VariableEntry": {
+      "additionalProperties": false,
+      "description": "A stack variable; a plain value is inline, a secret's value is sealed or absent.",
+      "properties": {
+        "name": {
+          "description": "Variable name.",
+          "pattern": "[A-Za-z_][A-Za-z0-9_]{0,127}",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret": {
+          "description": "True when the value is sealed or left out of the archive.",
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 8192,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The plain value; absent for a secret variable.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "name",
+        "secret"
+      ],
+      "title": "VariableEntry",
+      "type": "object"
+    },
+    "VolumeManifest": {
+      "additionalProperties": false,
+      "description": "What an archive records of the volume it holds; `data_path` is the directory of its files.",
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "description": "Archive format version.",
+          "minimum": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "volume",
+          "description": "Archive kind.",
+          "title": "Kind",
+          "type": "string"
+        },
+        "exported_at": {
+          "description": "UTC time of the export, ISO 8601, ending in `Z`.",
+          "format": "date-time",
+          "title": "Exported At",
+          "type": "string"
+        },
+        "instance_version": {
+          "description": "dockmin version that wrote the archive; `unknown` when it cannot be read.",
+          "title": "Instance Version",
+          "type": "string"
+        },
+        "name": {
+          "description": "The volume's name.",
+          "title": "Name",
+          "type": "string"
+        },
+        "driver": {
+          "description": "The volume's driver; an import accepts `local` only.",
+          "title": "Driver",
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The volume's labels, keys sorted, without `com.docker.stack.namespace` and the labels beginning `com.docker.compose.` or `dockmin.`.",
+          "title": "Labels",
+          "type": "object"
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The volume's driver options, keys sorted, with credentials removed.",
+          "title": "Options",
+          "type": "object"
+        },
+        "removed_option_keys": {
+          "description": "Keys of the options removed from `options`; never a value.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Removed Option Keys",
+          "type": "array"
+        },
+        "data_path": {
+          "description": "Directory of the volume's files in the archive.",
+          "title": "Data Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "kind",
+        "exported_at",
+        "instance_version",
+        "name",
+        "driver",
+        "labels",
+        "options",
+        "removed_option_keys",
+        "data_path"
+      ],
+      "title": "VolumeManifest",
+      "type": "object"
+    },
+    "VolumeSection": {
+      "additionalProperties": false,
+      "description": "A volume's data and its own manifest; the members are laid out as a volume export.",
+      "properties": {
+        "prefix": {
+          "description": "Member prefix `volumes/{index}`.",
+          "title": "Prefix",
+          "type": "string"
+        },
+        "manifest": {
+          "$ref": "#/$defs/VolumeManifest",
+          "description": "The volume's own manifest."
+        }
+      },
+      "required": [
+        "prefix",
+        "manifest"
+      ],
+      "title": "VolumeSection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What an archive records of the object it holds and of every member that follows it.",
+  "properties": {
+    "format_version": {
+      "const": 1,
+      "description": "Archive format version.",
+      "minimum": 1,
+      "title": "Format Version",
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/ExportKind",
+      "description": "Kind of the exported object."
+    },
+    "archive_id": {
+      "description": "32 lowercase hexadecimal characters, new for each export.",
+      "title": "Archive Id",
+      "type": "string"
+    },
+    "exported_at": {
+      "description": "UTC time of the export, ISO 8601.",
+      "format": "date-time",
+      "title": "Exported At",
+      "type": "string"
+    },
+    "instance_version": {
+      "description": "dockmin version that wrote the archive.",
+      "title": "Instance Version",
+      "type": "string"
+    },
+    "name": {
+      "description": "Name of the exported object.",
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "description": "`Container {name}`, `Compose stack {name}` or `Swarm stack {name}`.",
+      "title": "Description",
+      "type": "string"
+    },
+    "secrets": {
+      "$ref": "#/$defs/SecretsMode",
+      "description": "`none` when nothing is marked secret, `sealed` when secret values are encrypted under a passphrase, `omitted` when they are left out."
+    },
+    "sealed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SealedValues"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Sealing parameters and records; present when `secrets` is `sealed`."
+    },
+    "stack": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StackSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The stack; present for a stack export."
+    },
+    "container": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContainerSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The container; present for a container export."
+    },
+    "images": {
+      "description": "Images the exported object uses.",
+      "items": {
+        "$ref": "#/$defs/ImageReference"
+      },
+      "maxItems": 256,
+      "title": "Images",
+      "type": "array"
+    },
+    "volumes": {
+      "description": "One entry for each chosen volume.",
+      "items": {
+        "$ref": "#/$defs/VolumeSection"
+      },
+      "maxItems": 64,
+      "title": "Volumes",
+      "type": "array"
+    },
+    "not_exported": {
+      "description": "Fixed list of what an export leaves out.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Not Exported",
+      "type": "array"
+    },
+    "not_exported_fields": {
+      "description": "Settings of the source the create form cannot carry; empty for a stack.",
+      "items": {
+        "$ref": "#/$defs/NotExportedGroup"
+      },
+      "title": "Not Exported Fields",
+      "type": "array"
+    }
+  },
+  "required": [
+    "format_version",
+    "kind",
+    "archive_id",
+    "exported_at",
+    "instance_version",
+    "name",
+    "description",
+    "secrets"
+  ],
+  "type": "object"
+}

@@ -3,9 +3,11 @@
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Annotated, Final, Literal, TypedDict
 
-from app.db.repositories.activity_event import DetailValue
+from pydantic import Field
+
+from app.db.repositories.activity_event import ActorType, Category, DetailValue, Outcome
 from app.services.activity_csv import ExportFormat, ExportRow, csv_header, csv_rows
 
 ACTIVITY_SCHEMA_VERSION: Final = 2
@@ -13,6 +15,77 @@ NDJSON_MEDIA_TYPE: Final = "application/x-ndjson"
 
 # Python's str.splitlines treats these as line breaks, which would split a record in two.
 _LINE_BREAKS: Final = str.maketrans({0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"})
+
+
+class ActivityRecord(TypedDict):
+    """One activity event."""
+
+    schema_version: Annotated[Literal[2], Field(description="Version of the record format.")]
+    id: Annotated[int, Field(description="The event id; never reused.")]
+    occurred_at: Annotated[str, Field(description="UTC time of the event, `YYYY-MM-DDTHH:MM:SSZ`.")]
+    category: Annotated[Category, Field(description="Kind of event.")]
+    actor_type: Annotated[ActorType, Field(description="Kind of actor that caused the event.")]
+    actor_user_id: Annotated[
+        int | None, Field(description="The user, for the `user` actor type; otherwise null.")
+    ]
+    actor_username: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The user's current username. "
+                "Null when the user is gone or the actor is not a user."
+            )
+        ),
+    ]
+    actor_subsystem: Annotated[
+        str | None, Field(description="The subsystem name, for the `subsystem` actor type.")
+    ]
+    rule_id: Annotated[
+        int | None, Field(description="The automation that fired; null after it is deleted.")
+    ]
+    rule_name: Annotated[
+        str | None, Field(description="Taken from `detail`; null when `detail` has none.")
+    ]
+    job_run_id: Annotated[
+        int | None, Field(description="The run that wrote the row; null after it is deleted.")
+    ]
+    request_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The request id. Null for a subsystem row and for a row written outside a request."
+            )
+        ),
+    ]
+    environment_id: Annotated[
+        int | None,
+        Field(
+            description=(
+                "The environment. Null for an event that is not about one host, "
+                "and after the environment is deleted."
+            )
+        ),
+    ]
+    environment_name: Annotated[
+        str | None, Field(description="The environment's current name; null when it is gone.")
+    ]
+    target_type: Annotated[str, Field(description="Type of the object acted on.")]
+    target_id: Annotated[
+        str | None, Field(description="The object acted on; null when no object is named.")
+    ]
+    action: Annotated[str, Field(description="The action name.")]
+    result: Annotated[Outcome, Field(description="Whether the action succeeded.")]
+    reason: Annotated[str | None, Field(description="Taken from `detail`; null when absent.")]
+    message: Annotated[str | None, Field(description="Taken from `detail`; null when absent.")]
+    detail: Annotated[
+        dict[str, DetailValue] | None,
+        Field(
+            description=(
+                "The whole `detail` object with keys sorted. At most 32 keys; string values "
+                "are cut to 512 characters. Null when there is none."
+            )
+        ),
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +123,7 @@ def _no_header() -> bytes:
     return b""
 
 
-def _record(row: ExportRow) -> dict[str, object]:
+def _record(row: ExportRow) -> ActivityRecord:
     event = row.event
     detail = event.detail or {}
     return {

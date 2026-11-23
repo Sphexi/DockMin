@@ -3,10 +3,22 @@
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from app.api.openapi_metadata import (
+    BAD_CURSOR,
+    CURSOR_TEXT,
+    FORBIDDEN_NOT_ADMINISTRATOR,
+    LIMIT_TEXT,
+    MAX_CURSOR,
+    UNAUTHORIZED,
+    ApiRouter,
+    Role,
+    error_response,
+    operation,
+)
 from app.auth.dependencies import require_token_user
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
@@ -18,9 +30,8 @@ from app.services.assembly import ActivityLog
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.guards import require_administrator
 
-router = APIRouter(prefix="/api/v1/activity", tags=["activity"])
+router = ApiRouter(prefix="/api/v1/activity", tags=["activity"])
 
-MAX_CURSOR: Final = 512
 MAX_SUBSYSTEM: Final = 64
 MAX_TARGET_ID: Final = 256
 NAME_PATTERN: Final = r"^[a-z_]{1,64}$"
@@ -28,8 +39,7 @@ MAX_REQUEST_ID: Final = 256
 REQUEST_ID_MESSAGE: Final = f"Use {REQUEST_ID_RULE}."
 EARLIEST_TIME: Final = datetime(1970, 1, 1, tzinfo=UTC)
 LATEST_TIME: Final = datetime(9999, 1, 1, tzinfo=UTC)
-
-OptionalRowId = Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)]
+YEARS: Final = f"{EARLIEST_TIME.year} to {LATEST_TIME.year - 1}"
 
 
 async def require_token_administrator(
@@ -46,30 +56,37 @@ Administrator = Annotated[Principal, Depends(require_token_administrator)]
 class ActivityItemModel(BaseModel):
     """One event as stored, with the current names of its actor and environment."""
 
-    id: int
-    occurred_at: str
-    category: str
-    actor_type: str
-    actor_user_id: int | None
-    actor_username: str | None
-    actor_subsystem: str | None
-    rule_id: int | None
-    job_run_id: int | None
-    request_id: str | None
-    environment_id: int | None
-    environment_name: str | None
-    target_type: str
-    target_id: str | None
-    action: str
-    result: str
-    detail: dict[str, str | int | bool | None]
+    id: int = Field(description="The event id.")
+    occurred_at: str = Field(description="UTC, `YYYY-MM-DDTHH:MM:SSZ`.")
+    category: str = Field(description="`authentication`, `user_action` or `automation`.")
+    actor_type: str = Field(description="`user`, `subsystem` or `anonymous`.")
+    actor_user_id: int | None = Field(description="The acting user's id; null for other actors.")
+    actor_username: str | None = Field(description="The acting user's current name.")
+    actor_subsystem: str | None = Field(description="The acting subsystem's name.")
+    rule_id: int | None = Field(description="The automation the event was written for.")
+    job_run_id: int | None = Field(description="The run the event was written under.")
+    request_id: str | None = Field(
+        description="The request id; null for subsystem rows and rows written outside a request."
+    )
+    environment_id: int | None = Field(description="The environment the event concerns.")
+    environment_name: str | None = Field(description="The environment's current name.")
+    target_type: str = Field(description="The kind of object acted on.")
+    target_id: str | None = Field(description="The id of the object acted on.")
+    action: str = Field(description="The action name.")
+    result: str = Field(description="`success` or `failure`.")
+    detail: dict[str, str | int | bool | None] = Field(
+        description="A flat object; values are strings, numbers, booleans or null; `{}` when "
+        "there is none."
+    )
 
 
 class ActivityPageModel(BaseModel):
     """One page of events, newest first; next_cursor is null on the last page."""
 
-    items: list[ActivityItemModel]
-    next_cursor: str | None
+    items: list[ActivityItemModel] = Field(description="The events of the page, newest first.")
+    next_cursor: str | None = Field(
+        description="The cursor of the next page; null on the last page."
+    )
 
 
 def _item(view: ActivityEventView) -> ActivityItemModel:
@@ -166,28 +183,120 @@ def _criteria(
     )
 
 
-@router.get("", response_model=ActivityPageModel)
+@router.get(
+    "",
+    response_model=ActivityPageModel,
+    **operation(
+        Role.ADMINISTRATOR,
+        "List activity events",
+        "Return a page of events, newest first. Filters combine with AND; a filter left out does "
+        "not constrain. `target_type` needs a `target_id` or an `environment_id`, and `target_id` "
+        "needs a `target_type`. Reading writes no activity row. The administrator check is "
+        "answered before the query is read.",
+    ),
+    responses={
+        400: BAD_CURSOR,
+        401: UNAUTHORIZED,
+        403: FORBIDDEN_NOT_ADMINISTRATOR,
+        422: error_response(
+            "A value outside the parameter rules: a `request_id` outside its grammar, a time with "
+            f"no offset or outside {YEARS}, an unknown `subsystem`, a `target_id` without "
+            "`target_type`, or a `target_type` with neither `target_id` nor `environment_id`"
+        ),
+    },
+)
 async def list_activity(
     principal: Administrator,
     log: ActivityLog,
-    category: Literal["authentication", "user_action", "automation"] | None = None,
-    actor_type: Literal["user", "subsystem", "anonymous"] | None = None,
-    user_id: OptionalRowId = None,
-    subsystem: Annotated[str | None, Query(max_length=MAX_SUBSYSTEM)] = None,
-    rule_id: OptionalRowId = None,
-    job_run_id: OptionalRowId = None,
-    request_id: Annotated[str | None, Query(max_length=MAX_REQUEST_ID)] = None,
-    environment_id: OptionalRowId = None,
-    target_type: Annotated[str | None, Query(pattern=NAME_PATTERN)] = None,
-    target_id: Annotated[str | None, Query(min_length=1, max_length=MAX_TARGET_ID)] = None,
-    action: Annotated[str | None, Query(pattern=NAME_PATTERN)] = None,
-    result: Literal["success", "failure"] | None = None,
-    occurred_from: Annotated[datetime | None, Query(alias="from")] = None,
-    occurred_to: Annotated[datetime | None, Query(alias="to")] = None,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR)] = None,
+    category: Annotated[
+        Literal["authentication", "user_action", "automation"] | None,
+        Query(description="The event category."),
+    ] = None,
+    actor_type: Annotated[
+        Literal["user", "subsystem", "anonymous"] | None,
+        Query(description="The kind of actor."),
+    ] = None,
+    user_id: Annotated[
+        int | None,
+        Query(ge=1, le=MAX_ROW_ID, description=f"The acting user's id, 1 to {MAX_ROW_ID}."),
+    ] = None,
+    subsystem: Annotated[
+        str | None,
+        Query(
+            max_length=MAX_SUBSYSTEM,
+            description="A subsystem name; events whose `actor_subsystem` is this name.",
+        ),
+    ] = None,
+    rule_id: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=MAX_ROW_ID,
+            description="Events whose `rule_id` is this automation; events of a deleted "
+            "automation no longer match.",
+        ),
+    ] = None,
+    job_run_id: Annotated[
+        int | None,
+        Query(ge=1, le=MAX_ROW_ID, description="Events written under this run."),
+    ] = None,
+    request_id: Annotated[
+        str | None,
+        Query(
+            max_length=MAX_REQUEST_ID,
+            description=f"Exact, case-sensitive match on the request id: {REQUEST_ID_RULE}. "
+            "Events with no request id never match.",
+        ),
+    ] = None,
+    environment_id: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=MAX_ROW_ID,
+            description="Events in the environment, and events that name it as their target but "
+            "record no environment.",
+        ),
+    ] = None,
+    target_type: Annotated[
+        str | None,
+        Query(pattern=NAME_PATTERN, description=f"The exact target type: `{NAME_PATTERN}`."),
+    ] = None,
+    target_id: Annotated[
+        str | None,
+        Query(
+            min_length=1,
+            max_length=MAX_TARGET_ID,
+            description=f"The exact target id, 1 to {MAX_TARGET_ID} characters; needs a target "
+            "type.",
+        ),
+    ] = None,
+    action: Annotated[
+        str | None,
+        Query(pattern=NAME_PATTERN, description=f"The exact action name: `{NAME_PATTERN}`."),
+    ] = None,
+    result: Annotated[
+        Literal["success", "failure"] | None, Query(description="The event result.")
+    ] = None,
+    occurred_from: Annotated[
+        datetime | None,
+        Query(
+            alias="from",
+            description="Events at or after this time: RFC 3339 with an offset, such as "
+            f"`2026-01-31T09:00:00Z`, years {YEARS} (UTC).",
+        ),
+    ] = None,
+    occurred_to: Annotated[
+        datetime | None,
+        Query(
+            alias="to",
+            description=f"Events before this time: RFC 3339 with an offset, years {YEARS} (UTC).",
+        ),
+    ] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_PAGE_SIZE, description=LIMIT_TEXT)
+    ] = DEFAULT_PAGE_SIZE,
+    cursor: Annotated[str | None, Query(max_length=MAX_CURSOR, description=CURSOR_TEXT)] = None,
 ) -> ActivityPageModel:
-    """List events newest first with optional filters; administrators only."""
     criteria = _criteria(
         category=category,
         actor_type=actor_type,

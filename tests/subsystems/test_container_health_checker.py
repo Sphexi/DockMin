@@ -1,7 +1,7 @@
 """container-health-checker: what it restarts, within which budget, and what it never touches."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -37,9 +37,8 @@ SHOP_STACK = {"kind": "stack", "names": ["shop"]}
 
 
 def started(health: Subject, seconds_ago: float) -> str:
-    return (health.clock() - timedelta(seconds=seconds_ago)).strftime(
-        "%Y-%m-%dT%H:%M:%S.000000000Z"
-    )
+    moment: datetime = health.clock() - timedelta(seconds=seconds_ago)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
 
 
 def joining(owner: str) -> dict[str, Any]:
