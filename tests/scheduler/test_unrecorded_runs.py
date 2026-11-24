@@ -78,6 +78,15 @@ async def test_a_scheduled_success_leaves_no_run_row_and_records_the_start_on_th
     assert len(handler.calls) == 1
 
 
+async def test_an_unrecorded_success_that_attempted_work_writes_no_success_row(rig: Rig) -> None:
+    scheduler, _ = a_refresher(rig, succeeds(3))
+    job = await rig.refresher_job(next_run=at(FIRST_FIRE))
+
+    await serve_at(rig, scheduler, job, FIRST_FIRE)
+
+    assert rig.events("automation_run_succeeded") == []
+
+
 async def test_a_failed_infrastructure_run_writes_its_row_with_the_original_start(
     rig: Rig,
 ) -> None:

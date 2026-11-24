@@ -13,6 +13,7 @@ from app.db.repositories.scheduled_job import ScheduledJobRepository
 from app.db.repositories.setting import SettingRepository
 from app.db.repositories.user import UserRepository
 from app.db.repositories.webhook import WebhookRepository
+from app.notifications.catalogue import AUTOMATION_RUN_SUCCEEDED_ACTION
 from app.scheduler.loop import Scheduler
 from app.scheduler.registry import HandlerRegistry
 from app.services.activity import ActivityRecorder
@@ -26,7 +27,7 @@ from app.services.webhooks import (
     WebhookService,
 )
 from app.subsystems.webhook_receiver import WebhookReceiver
-from tests.scheduler.support import START, WEBHOOK, Rig, ScriptedHandler, stamp
+from tests.scheduler.support import START, WEBHOOK, Rig, ScriptedHandler, detail_of, stamp
 
 ADDRESS = "192.0.2.10"
 BURST = 8
@@ -130,6 +131,22 @@ async def test_the_job_runs_once_then_again_no_sooner_than_a_minute_after_the_fi
     assert bench.run_starts() == [stamp(START), stamp(START + WEBHOOK_RUN_SPACING)]
     assert [row["scheduled_for"] for row in bench.rig.runs(bench.job_id)] == bench.run_starts()
     assert [row["trigger"] for row in bench.rig.runs(bench.job_id)] == ["webhook", "webhook"]
+
+
+async def test_a_webhook_run_that_acted_records_the_success_row_for_the_receiver(
+    bench: Bench,
+) -> None:
+    await bench.call()
+
+    await bench.start_due()
+
+    [event] = bench.rig.events(AUTOMATION_RUN_SUCCEEDED_ACTION)
+    assert (event["actor_subsystem"], event["target_id"], event["result"]) == (
+        WEBHOOK,
+        str(bench.job_id),
+        "success",
+    )
+    assert detail_of(event)["attempted"] == 1
 
 
 def test_the_webhook_receiver_declares_the_cap_on_runs_in_flight() -> None:

@@ -84,6 +84,7 @@
       - [Command line](Administration-Backups-Restore-Command-Line)
   - [Certificate](Administration-Certificate)
   - [Notifications](Administration-Notifications)
+    - [Message bodies](Administration-Notifications-Messages)
   - [Encryption](Administration-Encryption)
     - [Re-key](Administration-Encryption-Re-key)
   - [Instance](Administration-Instance)

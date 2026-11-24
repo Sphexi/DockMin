@@ -79,7 +79,7 @@ async def test_a_due_job_runs_once_and_its_run_records_start_finish_and_outcome(
         stamp(at(FIRST_FIRE + 5)),
     )
     assert (handler.calls[0].job.id, handler.calls[0].run.id) == (job, run["id"])
-    assert rig.events() == []
+    assert [event["action"] for event in rig.events()] == ["automation_run_succeeded"]
 
 
 async def test_the_next_fire_keeps_the_intervals_phase(rig: Rig) -> None:

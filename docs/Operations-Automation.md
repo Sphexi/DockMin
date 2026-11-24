@@ -208,6 +208,7 @@ Nothing is queued. An action planned for a host that was down is not run afterwa
 | Event type | Sent when | Actor subsystem |
 |---|---|---|
 | `automation_run_failed` | A run ends `failure` or `partial` | Any |
+| `automation_run_succeeded` | A run ends `success` after attempting at least one action. Not for a dry run | Any |
 | `automation_disabled` | A job is disabled after failed runs | Any |
 | `update_applied` | The updater recreates a container, redeploys a stack or updates a service successfully | `container-updater` |
 | `update_rolled_back` | The updater restores a container or service | `container-updater` |
@@ -216,7 +217,7 @@ Nothing is queued. An action planned for a host that was down is not run afterwa
 | `restart_hold_placed` | A container uses its restart budget | `container-health-checker` |
 | `restart_hold_released` | A held container is released | Any |
 
-Subscriptions and delivery: [Notifications](Administration-Notifications#event-types).
+`automation_run_succeeded` is one of the 10 [capped types](Administration-Notifications#noise-limit): a channel holds at most 20 queued entries of it, and the next message reports the rest as `<n> more Automation run succeeded events not sent`. Subscriptions and delivery: [Notifications](Administration-Notifications#event-types).
 
 ## Subpages
 

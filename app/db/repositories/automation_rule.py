@@ -1,5 +1,6 @@
 """Repository for the automation_rule table."""
 
+import json
 import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -55,6 +56,18 @@ class AutomationRuleRepository(ClockedRepository[AutomationRule]):
     async def get(self, rule_id: int) -> AutomationRule | None:
         """Fetch a rule by id."""
         return await self._one(f"{_SELECT} WHERE id = ?", (rule_id,))
+
+    async def names(self, rule_ids: Collection[int]) -> dict[int, str]:
+        """Map each id that names an existing rule to its current name."""
+        distinct = sorted(set(rule_ids))
+        if not distinct:
+            return {}
+        rows = await self._session.fetch_limited(
+            "SELECT id, name FROM automation_rule WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(distinct),),
+            limit=len(distinct),
+        )
+        return {int(row["id"]): str(row["name"]) for row in rows}
 
     async def name_taken(
         self, subsystem: str, owner_id: int, name: str, *, excluding: int | None = None

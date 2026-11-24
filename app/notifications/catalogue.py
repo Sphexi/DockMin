@@ -4,10 +4,11 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
-from app.db.repositories.activity_event import Outcome
+from app.db.repositories.activity_event import ActorType, Outcome
 
 AUTOMATION_RUN_FAILED_ACTION: Final = "automation_run_failed"
 AUTOMATION_RUN_PARTIAL_ACTION: Final = "automation_run_partial"
+AUTOMATION_RUN_SUCCEEDED_ACTION: Final = "automation_run_succeeded"
 ENVIRONMENT_UNREACHABLE_ACTION: Final = "environment_unreachable"
 ENVIRONMENT_REACHABLE_ACTION: Final = "environment_reachable"
 DELIVERY_FAILED_ACTION: Final = "notification_delivery_failed"
@@ -20,8 +21,10 @@ class EventType:
     """One subscribable event type and the activity rows that raise it.
 
     A row matches when its action is listed, its result equals `result` if that is set, and its
-    actor subsystem equals `subsystem` if that is set. The key is stored in subscriptions and is
-    never renamed.
+    actor subsystem equals `subsystem` if that is set, its actor type equals `actor_type` if that
+    is set, and its reason is in `reasons` if that is set. `when_locked` also matches a row whose
+    detail marks a lockout, whatever its reason. A `capped` type is subject to the per-channel
+    unsent limit. The key is stored in subscriptions and is never renamed.
     """
 
     key: str
@@ -29,12 +32,18 @@ class EventType:
     actions: frozenset[str]
     result: Outcome | None = None
     subsystem: str | None = None
+    actor_type: ActorType | None = None
+    reasons: frozenset[str] | None = None
+    when_locked: bool = False
+    capped: bool = False
 
     def __post_init__(self) -> None:
         if _KEY.fullmatch(self.key) is None:
             raise ValueError("an event type key is 1 to 64 characters of a-z and underscore")
         if not self.actions:
             raise ValueError("an event type lists at least one action")
+        if self.reasons is not None and not self.reasons:
+            raise ValueError("an event type lists at least one reason when it lists any")
         if DELIVERY_FAILED_ACTION in self.actions:
             raise ValueError("a delivery failure never raises a notification")
 
@@ -133,6 +142,111 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         "dockmin update rolled back",
         frozenset({"instance_update_rolled_back"}),
     ),
+    EventType(
+        "container_removed",
+        "Container removed",
+        frozenset({"container_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "volume_removed",
+        "Volume removed",
+        frozenset({"volume_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "image_removed",
+        "Image removed",
+        frozenset({"image_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "stack_removed",
+        "Stack removed",
+        frozenset({"stack_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "network_removed",
+        "Network removed",
+        frozenset({"network_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "service_removed",
+        "Swarm service removed",
+        frozenset({"service_removed"}),
+        result="success",
+        actor_type="user",
+        capped=True,
+    ),
+    EventType(
+        "sign_in_refused",
+        "Sign-in refused or locked out",
+        frozenset({"login"}),
+        result="failure",
+        reasons=frozenset(
+            {
+                "locked_out",
+                "account_disabled",
+                "password_sign_in_disabled",
+                "jwt_unlinked",
+                "jwt_account_disabled",
+                "jwt_username_invalid",
+                "jwt_username_taken",
+            }
+        ),
+        when_locked=True,
+        capped=True,
+    ),
+    EventType(
+        "user_changed",
+        "User or role changed",
+        frozenset(
+            {
+                "user_created",
+                "user_updated",
+                "user_enabled",
+                "user_disabled",
+                "user_deleted",
+                "password_reset",
+                "lockout_cleared",
+                "sessions_revoked",
+            }
+        ),
+        result="success",
+        capped=True,
+    ),
+    EventType(
+        "registry_credential_changed",
+        "Registry credential set added, changed or deleted",
+        frozenset(
+            {
+                "registry_credential_created",
+                "registry_credential_updated",
+                "registry_credential_deleted",
+            }
+        ),
+        result="success",
+        capped=True,
+    ),
+    EventType(
+        "automation_run_succeeded",
+        "Automation run succeeded",
+        frozenset({AUTOMATION_RUN_SUCCEEDED_ACTION}),
+        result="success",
+        capped=True,
+    ),
 )
 
 if len({row.key for row in CATALOGUE}) != len(CATALOGUE):
@@ -144,12 +258,40 @@ def event_type(key: str) -> EventType | None:
     return next((row for row in CATALOGUE if row.key == key), None)
 
 
-def match(action: str, result: Outcome, actor_subsystem: str | None) -> tuple[EventType, ...]:
+def _raises(
+    row: EventType,
+    action: str,
+    result: Outcome,
+    actor_subsystem: str | None,
+    actor_type: ActorType | None,
+    reason: str | None,
+    locked: bool,
+) -> bool:
+    if action not in row.actions:
+        return False
+    if row.result is not None and row.result != result:
+        return False
+    if row.subsystem is not None and row.subsystem != actor_subsystem:
+        return False
+    if row.actor_type is not None and row.actor_type != actor_type:
+        return False
+    if row.reasons is None:
+        return True
+    return (reason is not None and reason in row.reasons) or (row.when_locked and locked)
+
+
+def match(
+    action: str,
+    result: Outcome,
+    actor_subsystem: str | None,
+    *,
+    actor_type: ActorType | None = None,
+    reason: str | None = None,
+    locked: bool = False,
+) -> tuple[EventType, ...]:
     """Return the rows an activity event raises, in catalogue order."""
     return tuple(
         row
         for row in CATALOGUE
-        if action in row.actions
-        and (row.result is None or row.result == result)
-        and (row.subsystem is None or row.subsystem == actor_subsystem)
+        if _raises(row, action, result, actor_subsystem, actor_type, reason, locked)
     )

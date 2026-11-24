@@ -1,10 +1,11 @@
 """The event catalogue: which activity rows raise which event types."""
 
 from pathlib import Path
+from typing import Final
 
 import pytest
 
-from app.db.repositories.activity_event import Outcome
+from app.db.repositories.activity_event import ActorType, Outcome
 from app.notifications import catalogue
 from app.notifications.catalogue import DELIVERY_FAILED_ACTION, EventType, event_type, match
 
@@ -14,6 +15,144 @@ CHECKER = "container-health-checker"
 SYNCER = "backup-syncer"
 SENDER = "notification-sender"
 RECEIVER = "webhook-receiver"
+
+USER: Final[ActorType] = "user"
+ANONYMOUS: Final[ActorType] = "anonymous"
+REMOVAL_ACTIONS = (
+    "container_removed",
+    "volume_removed",
+    "image_removed",
+    "stack_removed",
+    "network_removed",
+    "service_removed",
+)
+USER_CHANGE_ACTIONS = (
+    "user_created",
+    "user_updated",
+    "user_enabled",
+    "user_disabled",
+    "user_deleted",
+    "password_reset",
+    "lockout_cleared",
+    "sessions_revoked",
+)
+REGISTRY_ACTIONS = (
+    "registry_credential_created",
+    "registry_credential_updated",
+    "registry_credential_deleted",
+)
+REFUSAL_REASONS = (
+    "locked_out",
+    "account_disabled",
+    "password_sign_in_disabled",
+    "jwt_unlinked",
+    "jwt_account_disabled",
+    "jwt_username_invalid",
+    "jwt_username_taken",
+)
+PLAIN_FAILURE_REASONS = ("bad_password", "unknown_user", "server_busy", "commit_failed")
+
+PINNED_ROWS = (
+    (
+        "automation_run_failed",
+        "Automation run failed",
+        ("automation_run_failed", "automation_run_partial"),
+        "failure",
+        None,
+    ),
+    (
+        "automation_disabled",
+        "Automation disabled after repeated failures",
+        ("scheduled_job_disabled",),
+        None,
+        None,
+    ),
+    (
+        "update_applied",
+        "Update applied",
+        ("container_recreated", "service_updated", "stack_redeployed"),
+        "success",
+        UPDATER,
+    ),
+    (
+        "update_rolled_back",
+        "Update rolled back",
+        ("container_update_rolled_back", "service_rolled_back"),
+        None,
+        UPDATER,
+    ),
+    (
+        "webhook_deployed",
+        "Webhook deployment applied",
+        ("container_recreated", "service_force_updated", "service_updated", "stack_redeployed"),
+        "success",
+        RECEIVER,
+    ),
+    (
+        "webhook_rolled_back",
+        "Webhook deployment rolled back",
+        ("container_update_rolled_back", "service_rolled_back"),
+        None,
+        RECEIVER,
+    ),
+    (
+        "restart_hold_placed",
+        "Restart hold placed",
+        ("container_restart_budget_exhausted",),
+        None,
+        CHECKER,
+    ),
+    (
+        "restart_hold_released",
+        "Restart hold released",
+        ("container_restart_budget_released",),
+        "success",
+        None,
+    ),
+    (
+        "backup_sync_failed",
+        "Backup or object storage sync failed",
+        ("backup_remote_pruned", "backup_uploaded"),
+        "failure",
+        SYNCER,
+    ),
+    (
+        "log_export_failed",
+        "Activity or container log export failed",
+        ("activity_log_exported", "container_log_exported"),
+        "failure",
+        None,
+    ),
+    (
+        "environment_unreachable",
+        "Environment unreachable",
+        ("environment_unreachable",),
+        None,
+        REFRESHER,
+    ),
+    (
+        "environment_reachable",
+        "Environment reachable again",
+        ("environment_reachable",),
+        None,
+        REFRESHER,
+    ),
+    (
+        "stack_variable_revealed",
+        "Stack variable revealed",
+        ("stack_variable_revealed",),
+        "success",
+        None,
+    ),
+    ("dockmin_updated", "dockmin updated", ("instance_updated",), "success", None),
+    (
+        "dockmin_update_rolled_back",
+        "dockmin update rolled back",
+        ("instance_update_rolled_back",),
+        None,
+        None,
+    ),
+)
 
 STARTING_KEYS = frozenset(
     {
@@ -157,3 +296,151 @@ def test_a_row_added_to_the_catalogue_is_matched_and_found_without_another_chang
     assert match("disk_check", "failure", None) == (added,)
     assert event_type("disk_nearly_full") == added
     assert match("disk_check", "success", None) == ()
+
+
+def test_the_starting_rows_keep_their_keys_labels_actions_results_and_subsystems() -> None:
+    rows = catalogue.CATALOGUE[: len(PINNED_ROWS)]
+
+    assert [
+        (row.key, row.label, tuple(sorted(row.actions)), row.result, row.subsystem) for row in rows
+    ] == list(PINNED_ROWS)
+
+
+def test_the_starting_rows_take_the_defaults_of_every_added_field() -> None:
+    rows = catalogue.CATALOGUE[: len(PINNED_ROWS)]
+
+    assert all(
+        (row.actor_type, row.reasons, row.when_locked, row.capped) == (None, None, False, False)
+        for row in rows
+    )
+
+
+def test_the_new_rows_follow_the_starting_rows_in_order() -> None:
+    assert [row.key for row in catalogue.CATALOGUE[len(PINNED_ROWS) :]] == [
+        "container_removed",
+        "volume_removed",
+        "image_removed",
+        "stack_removed",
+        "network_removed",
+        "service_removed",
+        "sign_in_refused",
+        "user_changed",
+        "registry_credential_changed",
+        "automation_run_succeeded",
+    ]
+
+
+@pytest.mark.parametrize("action", REMOVAL_ACTIONS)
+def test_a_removal_by_a_user_raises_its_own_event_type(action: str) -> None:
+    raised = match(action, "success", None, actor_type=USER)
+
+    assert [row.key for row in raised] == [action]
+
+
+@pytest.mark.parametrize("action", REMOVAL_ACTIONS)
+@pytest.mark.parametrize(
+    ("subsystem", "actor_type"),
+    [
+        pytest.param(UPDATER, "subsystem", id="updater-prune"),
+        pytest.param(None, ANONYMOUS, id="anonymous"),
+        pytest.param(None, None, id="actor-type-not-given"),
+    ],
+)
+def test_a_removal_by_anything_but_a_user_raises_nothing(
+    action: str, subsystem: str | None, actor_type: ActorType | None
+) -> None:
+    assert match(action, "success", subsystem, actor_type=actor_type) == ()
+
+
+@pytest.mark.parametrize("action", ["container_removed", "image_removed"])
+def test_a_failed_removal_by_a_user_raises_nothing(action: str) -> None:
+    assert match(action, "failure", None, actor_type=USER) == ()
+
+
+@pytest.mark.parametrize("reason", REFUSAL_REASONS)
+def test_a_sign_in_failure_for_a_listed_reason_raises_sign_in_refused(reason: str) -> None:
+    raised = match("login", "failure", None, actor_type=ANONYMOUS, reason=reason)
+
+    assert [row.key for row in raised] == ["sign_in_refused"]
+
+
+@pytest.mark.parametrize("reason", ["bad_password", "unknown_user"])
+def test_the_lock_placing_attempt_raises_sign_in_refused_whatever_its_reason(reason: str) -> None:
+    raised = match("login", "failure", None, actor_type=ANONYMOUS, reason=reason, locked=True)
+
+    assert [row.key for row in raised] == ["sign_in_refused"]
+
+
+@pytest.mark.parametrize("reason", [*PLAIN_FAILURE_REASONS, None])
+def test_a_sign_in_failure_for_an_unlisted_reason_without_a_lock_raises_nothing(
+    reason: str | None,
+) -> None:
+    assert match("login", "failure", None, actor_type=ANONYMOUS, reason=reason) == ()
+
+
+def test_a_successful_sign_in_raises_nothing_even_with_a_listed_reason_and_a_lock() -> None:
+    assert match("login", "success", None, reason="locked_out", locked=True) == ()
+
+
+@pytest.mark.parametrize("action", USER_CHANGE_ACTIONS)
+def test_each_listed_user_or_role_change_raises_user_changed(action: str) -> None:
+    assert [row.key for row in match(action, "success", None, actor_type=USER)] == ["user_changed"]
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["team_created", "team_member_added", "team_member_removed", "team_leader_changed"],
+)
+def test_a_team_change_raises_nothing(action: str) -> None:
+    assert match(action, "success", None, actor_type=USER) == ()
+
+
+def test_a_failed_user_change_raises_nothing() -> None:
+    assert match("user_created", "failure", None, actor_type=USER) == ()
+
+
+@pytest.mark.parametrize("action", REGISTRY_ACTIONS)
+def test_a_registry_credential_create_update_or_delete_raises_its_event_type(action: str) -> None:
+    raised = match(action, "success", None, actor_type=USER)
+
+    assert [row.key for row in raised] == ["registry_credential_changed"]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "registry_credential_default_set",
+        "registry_credential_default_cleared",
+        "registry_credential_tested",
+        "registry_credential_access_granted",
+        "registry_credential_environment_granted",
+    ],
+)
+def test_a_registry_default_test_grant_or_access_row_raises_nothing(action: str) -> None:
+    assert match(action, "success", None, actor_type=USER) == ()
+
+
+@pytest.mark.parametrize("subsystem", ["stack-restarter", UPDATER, None])
+def test_a_successful_automation_run_raises_automation_run_succeeded(
+    subsystem: str | None,
+) -> None:
+    raised = match(catalogue.AUTOMATION_RUN_SUCCEEDED_ACTION, "success", subsystem)
+
+    assert [row.key for row in raised] == ["automation_run_succeeded"]
+
+
+def test_a_failed_automation_run_raises_only_the_failure_type() -> None:
+    raised = match("automation_run_failed", "failure", "stack-restarter")
+
+    assert [row.key for row in raised] == ["automation_run_failed"]
+
+
+def test_every_new_type_is_capped_and_no_starting_type_is() -> None:
+    capped = {row.key for row in catalogue.CATALOGUE if row.capped}
+
+    assert capped == {row.key for row in catalogue.CATALOGUE[len(PINNED_ROWS) :]}
+
+
+def test_a_row_listing_an_empty_reason_set_is_refused() -> None:
+    with pytest.raises(ValueError, match="reason"):
+        EventType("empty", "Empty", frozenset({"anything"}), reasons=frozenset())

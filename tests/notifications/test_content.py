@@ -13,17 +13,21 @@ from app.notifications.content import (
     NotificationEvent,
     channel_test_event,
     clean,
-    discord_payload,
-    email_message,
     escape_discord,
     escape_slack,
     escape_teams,
-    gotify_payload,
     iso_utc,
+    validate_address,
+)
+from app.notifications.formats import (
+    DISCORD_EMBED_BUDGET,
+    DISCORD_MAX_EMBEDS,
+    discord_payload,
+    email_message,
+    gotify_payload,
     ntfy_message,
     slack_payload,
     teams_payload,
-    validate_address,
     webhook_body,
 )
 from tests.notification_support import EVENT_TIME
@@ -41,7 +45,7 @@ def failing() -> NotificationEvent:
 
 
 def test_the_webhook_body_carries_the_documented_fields_and_nothing_more() -> None:
-    body = json.loads(webhook_body("chat", [event(link=LINK)], SENT_AT))
+    body = json.loads(webhook_body("chat", [event(link=LINK)], SENT_AT).rendering)
 
     assert body == {
         "schema_version": 1,
@@ -54,19 +58,23 @@ def test_the_webhook_body_carries_the_documented_fields_and_nothing_more() -> No
                 "label": "Update applied",
                 "result": "success",
                 "actor": {"type": "subsystem", "name": "container-updater", "rule": "nightly"},
-                "target": {"type": "container", "name": "web"},
+                "target": {"type": "container", "name": "web", "id": None},
                 "environment": {"id": 3, "name": "prod"},
                 "time": "2030-01-02T03:00:00Z",
                 "link": LINK,
+                "run_id": None,
+                "reason": None,
+                "details": {},
             }
         ],
+        "not_sent": [],
     }
 
 
 def test_an_event_with_no_environment_rule_or_link_renders_each_as_null() -> None:
     bare = event(environment_id=None, environment_name=None, actor_rule=None)
 
-    [rendered] = json.loads(webhook_body("chat", [bare], SENT_AT))["events"]
+    [rendered] = json.loads(webhook_body("chat", [bare], SENT_AT).rendering)["events"]
 
     assert (rendered["environment"], rendered["actor"]["rule"], rendered["link"]) == (
         None,
@@ -76,7 +84,7 @@ def test_an_event_with_no_environment_rule_or_link_renders_each_as_null() -> Non
 
 
 def test_the_webhook_body_is_compact_utf8_so_a_signature_covers_exactly_these_bytes() -> None:
-    raw = webhook_body("caf\u00e9", [event(target_name="naïve")], SENT_AT)
+    raw = webhook_body("caf\u00e9", [event(target_name="naïve")], SENT_AT).rendering
 
     assert b": " not in raw and b", " not in raw
     assert "caf\u00e9".encode() in raw and "naïve".encode() in raw
@@ -85,7 +93,9 @@ def test_the_webhook_body_is_compact_utf8_so_a_signature_covers_exactly_these_by
 def test_markup_in_a_user_typed_name_stays_data_in_the_body() -> None:
     hostile = '"}],"events":[{"x":"<script>alert(1)</script>'
 
-    [rendered] = json.loads(webhook_body("chat", [event(target_name=hostile)], SENT_AT))["events"]
+    [rendered] = json.loads(webhook_body("chat", [event(target_name=hostile)], SENT_AT).rendering)[
+        "events"
+    ]
 
     assert rendered["target"]["name"] == hostile
 
@@ -100,14 +110,14 @@ def test_markup_in_a_user_typed_name_stays_data_in_the_body() -> None:
     ],
 )
 def test_a_link_that_is_not_a_plain_http_address_is_dropped(link: str) -> None:
-    [rendered] = json.loads(webhook_body("chat", [event(link=link)], SENT_AT))["events"]
+    [rendered] = json.loads(webhook_body("chat", [event(link=link)], SENT_AT).rendering)["events"]
 
     assert rendered["link"] is None
 
 
 def test_characters_that_end_markdown_and_slack_links_are_percent_encoded_in_a_link() -> None:
     [rendered] = json.loads(
-        webhook_body("chat", [event(link="https://dock.example.test/a(b)|<c>")], SENT_AT)
+        webhook_body("chat", [event(link="https://dock.example.test/a(b)|<c>")], SENT_AT).rendering
     )["events"]
 
     assert rendered["link"] == "https://dock.example.test/a%28b%29%7C%3Cc%3E"
@@ -116,7 +126,9 @@ def test_characters_that_end_markdown_and_slack_links_are_percent_encoded_in_a_l
 def test_a_field_is_stripped_of_control_characters_and_cut_to_the_limit() -> None:
     noisy = "web\x00\x1b[31m\u202e" + "x" * (MAX_FIELD_CHARS * 2)
 
-    [rendered] = json.loads(webhook_body("chat", [event(target_name=noisy)], SENT_AT))["events"]
+    [rendered] = json.loads(webhook_body("chat", [event(target_name=noisy)], SENT_AT).rendering)[
+        "events"
+    ]
 
     name = rendered["target"]["name"]
     assert len(name) == MAX_FIELD_CHARS and name.endswith("…")
@@ -130,7 +142,7 @@ def test_a_message_of_no_events_or_too_many_is_refused(count: int) -> None:
 
 
 def test_a_message_of_the_most_events_is_accepted() -> None:
-    body = json.loads(webhook_body("chat", [event()] * MAX_EVENTS_PER_MESSAGE, SENT_AT))
+    body = json.loads(webhook_body("chat", [event()] * MAX_EVENTS_PER_MESSAGE, SENT_AT).rendering)
 
     assert len(body["events"]) == MAX_EVENTS_PER_MESSAGE
 
@@ -145,7 +157,7 @@ def test_a_test_notification_is_a_fixed_event_naming_the_channel_and_the_adminis
 
 
 def test_ntfy_puts_the_title_and_tag_in_headers_and_the_fields_in_the_text() -> None:
-    message = ntfy_message([event(link=LINK)])
+    message = ntfy_message([event(link=LINK)]).rendering
 
     assert message.title == "dockmin: Update applied"
     assert message.tags == "white_check_mark"
@@ -153,7 +165,9 @@ def test_ntfy_puts_the_title_and_tag_in_headers_and_the_fields_in_the_text() -> 
         "Update applied (success)",
         "  Target: container web",
         "  Environment: prod",
-        "  Actor: container-updater (rule: nightly)",
+        "  Automation: nightly",
+        "  Actor: container-updater",
+        "  Event: 7",
         "  Time: 2030-01-02T03:00:00Z",
         f"  Link: {LINK}",
     ]
@@ -169,15 +183,15 @@ def test_ntfy_puts_the_title_and_tag_in_headers_and_the_fields_in_the_text() -> 
     ],
 )
 def test_ntfy_tags_a_message_by_its_worst_result(events: list[NotificationEvent], tag: str) -> None:
-    assert ntfy_message(events).tags == tag
+    assert ntfy_message(events).rendering.tags == tag
 
 
 def test_several_events_share_a_title_that_counts_them() -> None:
-    assert ntfy_message([event(), event(id=9)]).title == "dockmin: 2 events"
+    assert ntfy_message([event(), event(id=9)]).rendering.title == "dockmin: 2 events"
 
 
 def test_gotify_sends_title_message_and_priority_five() -> None:
-    payload = gotify_payload([event()])
+    payload = gotify_payload([event()]).rendering
 
     assert payload["title"] == "dockmin: Update applied"
     assert payload["priority"] == 5
@@ -185,54 +199,67 @@ def test_gotify_sends_title_message_and_priority_five() -> None:
 
 
 def test_discord_sends_one_embed_and_allows_no_mentions() -> None:
-    payload = discord_payload([event(link=LINK)])
+    payload = discord_payload([event(link=LINK)]).rendering
 
     [embed] = payload["embeds"]
     assert payload["allowed_mentions"] == {"parse": []}
     assert payload["content"] == "dockmin: Update applied"
     assert embed["color"] == 0x2ECC71 and embed["timestamp"] == "2030-01-02T03:00:00Z"
-    assert f"[Open in dockmin]({LINK})" in embed["description"]
+    assert embed["title"] == "Update applied\\: web" and embed["url"] == LINK
+    assert embed["fields"][0] == {"name": "Target", "value": "container web", "inline": True}
 
 
 def test_a_failure_colours_the_discord_embed_red() -> None:
-    assert discord_payload([failing()])["embeds"][0]["color"] == 0xE74C3C
+    assert discord_payload([failing()]).rendering["embeds"][0]["color"] == 0xE74C3C
 
 
 def test_discord_markdown_emoji_and_mentions_in_a_name_are_escaped() -> None:
-    payload = discord_payload([event(target_name="@everyone *bold* :tada: <@123>")])
+    payload = discord_payload([event(target_name="@everyone *bold* :tada: <@123>")]).rendering
 
-    description = payload["embeds"][0]["description"]
-    assert "\\@everyone \\*bold\\* \\:tada\\: \\<\\@123\\>" in description
+    embed = payload["embeds"][0]
+    escaped = "\\@everyone \\*bold\\* \\:tada\\: \\<\\@123\\>"
+    assert escaped in embed["title"] and escaped in embed["fields"][0]["value"]
 
 
-def test_a_discord_message_too_long_for_an_embed_ends_with_a_count_of_the_rest() -> None:
+def test_a_discord_message_of_many_long_events_carries_at_most_ten_embeds_within_the_budget() -> (
+    None
+):
     long_name = "n" * MAX_FIELD_CHARS
     events = [event(id=number, target_name=long_name) for number in range(MAX_EVENTS_PER_MESSAGE)]
 
-    description = discord_payload(events)["embeds"][0]["description"]
+    fitted = discord_payload(events)
 
-    assert len(description) <= content.DISCORD_DESCRIPTION_LIMIT + 32
-    assert description.rsplit("\n\n", 1)[1].startswith("and ") and description.endswith(" more")
+    embeds = fitted.rendering["embeds"]
+    assert fitted.carried == len(embeds) == DISCORD_MAX_EMBEDS
+    assert sum(len(embed["title"]) for embed in embeds) <= DISCORD_EMBED_BUDGET
 
 
 def test_slack_escapes_the_three_control_characters_in_every_user_supplied_value() -> None:
-    payload = slack_payload([event(target_name="<!channel> & <http://x|y>", actor_name="a<b")])
+    payload = slack_payload(
+        [event(target_name="<!channel> & <http://x|y>", actor_name="a<b")]
+    ).rendering
 
-    text = payload["text"]
-    assert "<!channel>" not in text and "&lt;!channel&gt; &amp; &lt;http://x|y&gt;" in text
-    assert "a&lt;b" in text
+    fields = [item["text"] for item in payload["blocks"][1]["fields"]]
+    assert "Target: container &lt;!channel&gt; &amp; &lt;http:/\u2060/x|y&gt;" in fields
+    assert "Actor: a&lt;b" in fields
+    assert all(item["emoji"] is False for item in payload["blocks"][1]["fields"])
+    assert payload["text"] == "dockmin: Update applied"
 
 
 def test_slack_writes_a_link_in_its_own_syntax() -> None:
-    assert f"<{LINK}|Open in dockmin>" in slack_payload([event(link=LINK)])["text"]
+    section = slack_payload([event(link=LINK)]).rendering["blocks"][1]
+
+    assert f"<{LINK}|Open in dockmin>" in section["text"]["text"]
 
 
 def test_teams_sends_one_adaptive_card_with_a_fact_set_per_event() -> None:
-    payload = teams_payload([event(link=LINK), failing()])
+    payload = teams_payload([event(link=LINK), failing()]).rendering
 
     [attachment] = payload["attachments"]
     card = attachment["content"]
-    facts = [block for block in card["body"] if block["type"] == "FactSet"]
+    containers = [block for block in card["body"] if block["type"] == "Container"]
+    facts = [next(i for i in c["items"] if i["type"] == "FactSet") for c in containers]
+    actions = [i for i in containers[0]["items"] if i["type"] == "ActionSet"]
     assert payload["type"] == "message"
     assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
     assert (card["type"], card["version"]) == ("AdaptiveCard", "1.4")
@@ -240,17 +267,23 @@ def test_teams_sends_one_adaptive_card_with_a_fact_set_per_event() -> None:
     assert [fact["title"] for fact in facts[0]["facts"]] == [
         "Target",
         "Environment",
+        "Automation",
         "Actor",
+        "Event",
         "Time",
-        "Link",
     ]
+    assert actions[0]["actions"][0] == {
+        "type": "Action.OpenUrl",
+        "title": "Open in dockmin",
+        "url": LINK,
+    }
     assert len(facts) == 2
 
 
 def test_teams_escapes_markdown_in_text_blocks() -> None:
-    payload = teams_payload([event(target_name="**bold** [x](y)")])
+    payload = teams_payload([event(target_name="**bold** [x](y)")]).rendering
 
-    facts = payload["attachments"][0]["content"]["body"][2]["facts"]
+    facts = payload["attachments"][0]["content"]["body"][1]["items"][1]["facts"]
     assert facts[0]["value"] == "container \\*\\*bold\\*\\* \\[x\\]\\(y\\)"
 
 
@@ -271,7 +304,7 @@ def test_each_escape_covers_the_characters_its_format_reads(
 def test_an_email_has_a_plain_text_body_and_the_envelope_headers() -> None:
     message = email_message(
         sender=SENDER, recipients=[RECIPIENT, "dev@example.test"], events=[event()], sent_at=SENT_AT
-    )
+    ).rendering
 
     assert message["From"] == SENDER
     assert message["To"] == f"{RECIPIENT}, dev@example.test"
@@ -286,7 +319,7 @@ def test_a_line_break_smuggled_into_a_field_cannot_add_a_header() -> None:
 
     message = email_message(
         sender=SENDER, recipients=[RECIPIENT], events=[hostile], sent_at=SENT_AT
-    )
+    ).rendering
 
     assert message["Bcc"] is None
     assert "\r" not in message["Subject"] and "\n" not in message["Subject"]

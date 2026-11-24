@@ -98,14 +98,14 @@ class LoginService:
 
         # Counted before the password is checked, so an attempt that is cancelled or crashes
         # mid-verification has still cost one; success takes the count back.
-        await self._throttle.record_failure(username, remote_address)
+        placed_lock = await self._throttle.record_failure(username, remote_address)
         authenticator = self._registry.create(provider, self._provider_context)
         try:
             principal = await authenticator.authenticate(
                 PasswordCredentials(username, credentials.password)
             )
         except AuthenticationFailed as failure:
-            await self._record_failure(username, remote_address, failure)
+            await self._record_failure(username, remote_address, failure, locked=placed_lock)
             raise InvalidCredentials from None
         except HashingBusy:
             # Refused for lack of capacity, not judged: the caller must not pay for it.
@@ -135,13 +135,19 @@ class LoginService:
         try:
             issued = await retry_busy(commit)
         except Exception:
+            failed_detail: dict[str, DetailValue] = {
+                "address": remote_address,
+                "method": PASSWORD_METHOD,
+            }
+            if placed_lock:
+                failed_detail["locked"] = True
             await self._activity.record_failure(
                 UserActor(principal.user_id),
                 action=LOGIN_ACTION,
                 target_type="user",
                 target_id=str(principal.user_id),
                 reason="commit_failed",
-                detail={"address": remote_address, "method": PASSWORD_METHOD},
+                detail=failed_detail,
                 category="authentication",
             )
             raise
@@ -187,12 +193,12 @@ class LoginService:
         )
 
     async def _record_failure(
-        self, username: str, remote_address: str, failure: AuthenticationFailed
+        self, username: str, remote_address: str, failure: AuthenticationFailed, *, locked: bool
     ) -> None:
         # The counter was written before verification and is not touched here, so a lock conflict
         # on this audit row cannot undo it.
         await self._record_attempt_failure(
-            failure.user_id, username, remote_address, failure.reason
+            failure.user_id, username, remote_address, failure.reason, locked=locked
         )
         extra: dict[str, object] = {
             "user_id": failure.user_id,
@@ -223,7 +229,13 @@ class LoginService:
         logger.warning("login_refused", extra=extra)
 
     async def _record_attempt_failure(
-        self, user_id: int | None, username: str, remote_address: str, reason: str
+        self,
+        user_id: int | None,
+        username: str,
+        remote_address: str,
+        reason: str,
+        *,
+        locked: bool = False,
     ) -> None:
         detail: dict[str, DetailValue] = {
             "address": remote_address,
@@ -231,6 +243,8 @@ class LoginService:
             "username": username[:SUBJECT_MAX],
             "method": PASSWORD_METHOD,
         }
+        if locked:
+            detail["locked"] = True
         await retry_busy(
             partial(
                 self._activity.record_event,

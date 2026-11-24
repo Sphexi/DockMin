@@ -14,7 +14,8 @@ from typing import Any, Final, Literal, Self
 from app.db.engine import Database
 from app.db.repositories.clocked import Clock
 from app.db.repositories.notification_channel import EnvironmentScope, NotificationChannelRepository
-from app.notifications.content import NotificationEvent
+from app.notifications.content import MAX_FIELD_CHARS, NotificationEvent
+from app.notifications.details import EventDetails
 from tests.registry_client.loopback import CRLF, LOOPBACK, Identity, http_reply, server_context
 
 SMTP_USER: Final = "mailer"
@@ -41,6 +42,41 @@ def sample_event(**changes: Any) -> NotificationEvent:
         time=EVENT_TIME,
     )
     return replace(base, **changes)
+
+
+WIDE_CHAR: Final = "\U0001f600"
+MAXIMAL_LINK: Final = "https://dock.example.test/" + "a" * 560
+MAXIMAL_DIGEST: Final = "sha256:" + "0f" * 32
+
+
+def maximal_event(**changes: Any) -> NotificationEvent:
+    """Return an event with every field present at its longest, in four-byte characters."""
+    wide = WIDE_CHAR * MAX_FIELD_CHARS
+    details = EventDetails(
+        reason="r" * 64,
+        reference=wide,
+        image_before=wide,
+        image_after=wide,
+        digest_before=MAXIMAL_DIGEST,
+        digest_after=MAXIMAL_DIGEST,
+        role_before="administrator",
+        role_after="standard",
+        address="2001:db8:85a3:8d3:1319:8a2e:370:7348",
+    )
+    fields: dict[str, Any] = {
+        "id": 123456789,
+        "label": wide,
+        "result": "failure",
+        "actor_name": wide,
+        "actor_rule": wide,
+        "target_name": wide,
+        "environment_name": wide,
+        "link": MAXIMAL_LINK,
+        "target_id": "t" * 64,
+        "run_id": 987654321,
+        "details": details,
+    }
+    return sample_event(**{**fields, **changes})
 
 
 @dataclass(frozen=True, slots=True)

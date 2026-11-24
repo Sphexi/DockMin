@@ -1,6 +1,8 @@
 """A statement-recording session and a reader for stored activity rows."""
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from app.db.engine import Session, WriteResult
@@ -32,6 +34,8 @@ class RecordingSession:
         self.in_transaction = False
 
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> WriteResult:
+        if not sql.lstrip().startswith("INSERT INTO activity_event"):
+            return WriteResult(0, 0)
         self.writes.append(dict(zip(INSERT_COLUMNS, params, strict=True)))
         return WriteResult(1, len(self.writes))
 
@@ -41,6 +45,14 @@ class RecordingSession:
 
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> None:
         self.queries.append((sql, list(params)))
+
+    @asynccontextmanager
+    async def transaction(self, *, standalone: bool = False) -> AsyncIterator[None]:
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
 
     def stored_detail(self) -> dict[str, Any]:
         """Return the detail of the single row written, decoded."""

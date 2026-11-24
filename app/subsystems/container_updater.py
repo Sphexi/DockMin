@@ -144,7 +144,7 @@ CHECK_REFUSALS: Final = {
     "credential_not_available": "credential_unavailable",
 }
 UNCHECKABLE: Final = frozenset({"no_local_digest"})
-# Stored refusal rows can still name these; they hold nothing because neither is refused any more.
+# Refusal reasons that stored rows may still carry; no current run produces them.
 RETIRED_REFUSALS: Final = frozenset({"not_bound", "credential_missing"})
 
 COMPOSE_REFUSED_FOR_GOOD: Final = frozenset({"restricted", "refused_construct", "invalid"})
@@ -1361,6 +1361,21 @@ class _Pass:
                     "verify_failure": failure.verify_failure,
                 }
 
+            images: dict[str, DetailValue] = {
+                key: value
+                for key, value in (
+                    ("image_before", _engine_image_id(plan.image_before)),
+                    ("image_after", _engine_image_id(image_after)),
+                    ("digest_after", digest),
+                )
+                if value is not None
+            }
+            extra: dict[str, DetailValue] = (
+                {}
+                if plan.reason == "redeploy"
+                else {"update_reason": plan.reason, "reference": plan.reference}
+            )
+
             async def interrupted_rollback(
                 failure: RecreateFailed, activity: ActivityRecorder
             ) -> None:
@@ -1397,9 +1412,7 @@ class _Pass:
                     expected_name=plan.name,
                     pull=False,
                     verify=VerifyPolicy(self.params.verify_seconds, self.params.require_healthy),
-                    note=self.note()
-                    if plan.reason == "redeploy"
-                    else self.note(update_reason=plan.reason, reference=plan.reference),
+                    note=self.note(**images, **extra),
                     on_rolled_back=interrupted_rollback,
                     on_recreated=follower.planned,
                 )

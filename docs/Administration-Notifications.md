@@ -2,7 +2,7 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 
 ## Channels
 
-`Notifications`, under `Administration` in the sidebar, lists the channels and holds the link base URL ([Link base URL](#link-base-url)).
+`Notifications`, under `Administration` in the sidebar, lists the channels and holds the link base URL ([Link base URL](Administration-Notifications-Messages#link-base-url)).
 
 ![Channel list and the link base URL field](images/Administration-Notifications-1.webp)
 
@@ -31,7 +31,7 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 
 | Kind | Delivers by |
 |---|---|
-| Webhook | `POST` of a JSON document ([Webhook body](#webhook-body)) |
+| Webhook | `POST` of a JSON document ([Webhook body](Administration-Notifications-Messages#webhook-body)) |
 | ntfy | `POST` to a topic |
 | Gotify | `POST` to a Gotify server |
 | Discord | `POST` to a Discord webhook |
@@ -46,7 +46,7 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 | Address | Required. `http` or `https`, a host name or IP address, an optional port and query. No user name, no fragment. ASCII, at most 2048 characters | No |
 | Secret header name | Optional. 1 to 64 letters, digits and hyphens. Not `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, `Connection` or `X-Dockmin-Signature` | No |
 | Secret header value | Required with a header name, refused without one. 1 to 1024 visible characters | Yes |
-| Signing key | Optional. 1 to 256 visible characters. When set, each request carries a [signature](#signature) | Yes |
+| Signing key | Optional. 1 to 256 visible characters. When set, each request carries a [signature](Administration-Notifications-Messages#signature) | Yes |
 
 ### ntfy
 
@@ -74,7 +74,7 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 | Field | Rule | Secret |
 |---|---|---|
 | Mail server | Required. A host name or IP address | No |
-| Connection security | `STARTTLS` (default) or `TLS` ([SMTP](#smtp)) | No |
+| Connection security | `STARTTLS` (default) or `TLS` ([SMTP](Administration-Notifications-Messages#smtp)) | No |
 | Port | 1 to 65535. Blank: 587 for STARTTLS, 465 for TLS | No |
 | From address | Required. A plain mailbox address: a local part, `@`, a domain, at most 254 characters | No |
 | Recipients | Required. 1 to 10 plain mailbox addresses separated by commas, semicolons or new lines. Each once | No |
@@ -149,7 +149,7 @@ A channel changed since the confirmation page opened is not deleted: `Changed si
 
 ## Event types
 
-An event type names the activity actions it matches, and optionally a result and an actor subsystem the event must have. A channel subscribes to event types, at most 64 per channel.
+An event type names the activity actions it matches, and optionally a result, an actor type, reasons and an actor subsystem the event must have. A channel subscribes to event types, at most 64 per channel. There are 25 types: the 15 below and the 10 under [Further event types](#further-event-types).
 
 | Key | Label | Actions matched | Result | Actor subsystem | Raised when |
 |---|---|---|---|---|---|
@@ -174,7 +174,29 @@ An event type names the activity actions it matches, and optionally a result and
 - An event that matches more than one row is queued once for a channel, under the first matching row the channel subscribes to.
 - A disabled channel is queued nothing.
 
-### Subscribe a channel
+## Further event types
+
+Types raised by user actions and sign-ins, and by successful automation runs. Each is [capped](#noise-limit).
+
+| Key | Label | Actions matched | Result | Actor type | Reasons | Raised when |
+|---|---|---|---|---|---|---|
+| `container_removed` | Container removed | `container_removed` | `success` | `user` | Any | A user removed a container |
+| `volume_removed` | Volume removed | `volume_removed` | `success` | `user` | Any | A user removed a volume |
+| `image_removed` | Image removed | `image_removed` | `success` | `user` | Any | A user removed an image. Not for an image removed by an automation |
+| `stack_removed` | Stack removed | `stack_removed` | `success` | `user` | Any | A user removed a stack |
+| `network_removed` | Network removed | `network_removed` | `success` | `user` | Any | A user removed a network |
+| `service_removed` | Swarm service removed | `service_removed` | `success` | `user` | Any | A user removed a Swarm service |
+| `sign_in_refused` | Sign-in refused or locked out | `login` | `failure` | Any | `locked_out`, `account_disabled`, `password_sign_in_disabled`, `jwt_unlinked`, `jwt_account_disabled`, `jwt_username_invalid`, `jwt_username_taken` | A sign-in is refused for one of the reasons, or the failed attempt places a lockout ([Sign-in events](Reference-Activity-Events-Usage)). A wrong password or unknown username raises it only when the attempt places the lockout |
+| `user_changed` | User or role changed | `user_created`, `user_updated`, `user_enabled`, `user_disabled`, `user_deleted`, `password_reset`, `lockout_cleared`, `sessions_revoked` | `success` | Any | Any | An account is created, changed, enabled, disabled or deleted, its password is reset, its lockout is cleared or its sessions are revoked |
+| `registry_credential_changed` | Registry credential set added, changed or deleted | `registry_credential_created`, `registry_credential_updated`, `registry_credential_deleted` | `success` | Any | Any | A registry credential set is added, changed or deleted |
+| `automation_run_succeeded` | Automation run succeeded | `automation_run_succeeded` | `success` | Any | Any | A run of an automation ends `success` after attempting at least one action. Not for a dry run ([Automation](Operations-Automation#notifications-for-automation-events)) |
+
+- A removal type is raised for a user's action only. A removal by `container-updater` or another subsystem raises none.
+- `sign_in_refused` carries the reason as `Reason`. A refused attempt records no username in a message ([Details sent](Administration-Notifications-Messages#details-sent)).
+- `sign_in_refused`, `user_changed` and `registry_credential_changed` events have no environment and reach every subscribed channel whatever its scope.
+- A `sign_in_refused` or `user_changed` message sends client IP addresses and account names to the configured third-party service.
+
+## Subscribe a channel
 
 1. Open the channel and select `Subscriptions`.
 2. Under `Event types`, tick the types the channel reports. With none ticked it receives nothing.
@@ -183,14 +205,14 @@ An event type names the activity actions it matches, and optionally a result and
 
 A refused save asks for event types from the list, for all environments or the listed ones, or for a review of the list when an environment was deleted.
 
-### Environment scope
+## Environment scope
 
 | Scope | Behaviour |
 |---|---|
 | `Every environment` | Events of any environment |
 | `Only the environments ticked below` | Events of the listed environments only. A channel that lists none receives no event that has an environment |
 
-- An event that belongs to no environment reaches every subscribed channel whatever its scope: backup and activity export failures, and updates of dockmin.
+- An event that belongs to no environment reaches every subscribed channel whatever its scope: backup and activity export failures, updates of dockmin, and the `sign_in_refused`, `user_changed` and `registry_credential_changed` types.
 - An activity row written after its environment was deleted keeps the environment id in its detail ([Stored fields](Reference-Activity-Events#stored-fields)). A channel limited to environments applies its list to that id.
 - A channel can list up to 10,000 environments. Deleting a listed environment removes it from the list; a channel limited to environments never becomes a channel for all of them.
 
@@ -201,8 +223,10 @@ When an activity event that matches an enabled channel's subscription is committ
 | Item | Behaviour |
 |---|---|
 | Wake | A queued entry brings the next sender run forward to now. The sender also runs every 60 s |
-| Grouping | The oldest entries of a channel, at most 20, go in one message. A burst of 25 events to one channel arrives as two messages |
+| Grouping | The oldest entries of a channel, at most 20 (10 for Discord), go in one message. A burst of 25 events to one channel arrives as two messages. Entries a message cannot hold stay queued ([Fitting](Administration-Notifications-Messages#fitting-a-message)) |
 | Retried entries | Entries that have failed before are not grouped with new ones |
+| After a failure | A channel whose delivery failed is not tried again in the same sender run |
+| Capped types | Never wake the sender. They wait for the 60 s run, and a channel gets one capped-only message per 60 s. A message never mixes capped and uncapped events; uncapped go first |
 | Checked again | Before sending, each entry is checked against the channel's current state: enabled, subscribed to the type, in scope. An entry that fails the check is dropped |
 | Success | Any `2xx` answer. The entries are removed and the channel's `Last success` is set |
 | Redirects, proxies | Not followed. Proxy environment variables are not read |
@@ -226,110 +250,44 @@ When an activity event that matches an enabled channel's subscription is committ
 
 ## Content
 
-Every kind reports the same fields of an event and no others. An activity row's detail is never sent.
+Every kind reports the same fields of an event. Their order is the order below. A field with no value is left out. Message bodies by kind: [Webhook body](Administration-Notifications-Messages#webhook-body), [Other kinds](Administration-Notifications-Messages#other-kinds).
 
-| Field | Content |
-|---|---|
-| Event type | The key and label of the [event type](#event-types) |
-| Result | `success` or `failure` |
-| Actor | The username for a user, `user <id>` for a user that no longer exists, `anonymous`, or the subsystem name. For a subsystem acting for an automation, the automation's name as well |
-| Target | The target type, and the `name` from the event's detail when it has one, else the target id |
-| Environment | The id and name, when the event has an environment |
-| Time | When the event was recorded, ISO 8601 UTC |
-| Link | `<link base URL>/activity/<event id>`, when a link base URL is set |
+| Order | Field | Content |
+|---|---|---|
+| Heading | Event type | The key and label of the [event type](#event-types) |
+| Heading | Result | `success` or `failure` |
+| 1 | Target | The target type and the target's name ([Target names](Administration-Notifications-Messages#target-names)) |
+| 2 | Environment | The name, when the event has an environment |
+| 3 | Automation | The automation's name, when the event has one |
+| 4 | Actor | The username for a user, `user <id>` for a user that no longer exists, `anonymous` when no user or subsystem acted, or the subsystem name |
+| 5 | Reason | The `reason` detail |
+| 6 | Reference | The `reference` detail |
+| 7 | Image | The `image_before` and `image_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 8 | Digest | The `digest_before` and `digest_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 9 | Role | The `old_role` and `new_role` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 10 | Address | The `address` detail. Sent for sign-in and user events only |
+| 11 | Run | The id of the automation run that wrote the event |
+| 12 | Event | The activity event id. Left out in a test message |
+| After | Time | When the event was recorded, ISO 8601 UTC |
+| After | Link | `<link base URL>/activity/<event id>`, when a link base URL is set |
 
 - Each text field has control characters removed, runs of white space collapsed to one space, and is cut to 160 characters ending in `…`.
 - A name typed by a user is data in every format. It is escaped for the receiver's markup and never interpreted as markup.
-- A link longer than 600 characters, or that is not an `http` or `https` address, is left out.
+- `://` in Slack, Teams, ntfy, Gotify and email values is broken with an invisible word joiner; the dockmin link is the only live link.
+- A link over 600 characters, or not `http` or `https`, is left out.
+- A message over its kind's budget drops fields, then events from its end ([Fitting a message](Administration-Notifications-Messages#fitting-a-message)).
 
-### Link base URL
-
-| Item | Value |
-|---|---|
-| Where | The `Link base URL` section of the channel list, field `Address of this dockmin`, button `Save link base URL` |
-| Value | An absolute `http` or `https` address with no query or fragment, up to 512 characters, such as `https://dockmin.example.com`. A trailing slash is dropped |
-| Blank | Messages carry no link |
-| Refused | `Enter an absolute http or https address with no query or fragment, up to 512 characters.` |
-| Applies to | Every channel. It is also the base of the webhook URL shown for a `webhook-receiver` automation ([Create a webhook](Operations-Webhooks#create-a-webhook)) |
-
-A save reads `Settings saved.` A save that changes nothing records nothing.
-
-## Webhook body
-
-A webhook channel sends `POST` with `Content-Type: application/json`, compact UTF-8 JSON, and the headers `User-Agent: dockmin` and `Accept-Encoding: identity`. A secret header and a signature are added when set.
-
-```json
-{"schema_version":1,"sent_at":"2026-10-19T14:30:05Z","channel":"Operations","events":[{"id":4821,"type":"update_applied","label":"Update applied","result":"success","actor":{"type":"subsystem","name":"container-updater","rule":"Nightly updates"},"target":{"type":"container","name":"web"},"environment":{"id":2,"name":"production"},"time":"2026-10-19T14:30:02Z","link":"https://dockmin.example.com/activity/4821"}]}
-```
-
-| Key | Type | Meaning |
-|---|---|---|
-| `schema_version` | integer | `1` |
-| `sent_at` | string | When the message was built, ISO 8601 UTC |
-| `channel` | string | The channel's name |
-| `events` | array | 1 to 20 events, oldest first |
-| `events[].id` | integer | The activity event id. `0` in a test message |
-| `events[].type` | string | The event type key. `test` in a test message |
-| `events[].label` | string | The event type label |
-| `events[].result` | string | `success` or `failure` |
-| `events[].actor.type` | string | `user` or `subsystem` |
-| `events[].actor.name` | string | The username or the subsystem name |
-| `events[].actor.rule` | string or `null` | The automation's name, when the row has one |
-| `events[].target.type` | string | The target type |
-| `events[].target.name` | string | The target's name or id |
-| `events[].environment` | object or `null` | `{"id": integer, "name": string or null}`. `null` when the event has no environment |
-| `events[].time` | string | When the event was recorded, ISO 8601 UTC |
-| `events[].link` | string or `null` | The link to the event, when a link base URL is set |
-
-### Signature
-
-| Item | Value |
-|---|---|
-| Header | `X-Dockmin-Signature: sha256=<hex>` |
-| Computed over | The exact bytes of the request body |
-| Algorithm | HMAC-SHA256 with the signing key as UTF-8, written as lower-case hexadecimal |
-| Sent when | A signing key is set |
-| Replay | Not prevented by dockmin. A receiver that wants protection compares `sent_at` with its clock |
-| Secret header | The configured name and value, sent on every request, independent of the signature |
-
-## Other kinds
-
-| Kind | Request | Content |
-|---|---|---|
-| ntfy | `POST <server>/<topic>`, `Content-Type: text/plain; charset=utf-8` | Headers `Title` and `Tags`. The body is the plain-text rendering below. `Tags` is `x` when any event failed, `white_check_mark` when all succeeded, else `information_source`. A non-ASCII title is sent MIME-encoded |
-| Gotify | `POST <server>/message`, `X-Gotify-Key`, JSON | `title`, `message` (the plain-text rendering) and `priority` `5` |
-| Discord | `POST <webhook address>`, JSON | `content` (the title), one embed (`description` of at most 4000 characters, ending `and N more` when events are left out, `color`, `timestamp`) and `allowed_mentions` `{"parse": []}`. Markdown, mention and emoji syntax in values is escaped |
-| Slack | `POST <webhook address>`, JSON | `text`. `&`, `<` and `>` in every value are escaped |
-| Microsoft Teams | `POST <webhook address>`, JSON | A `message` with one Adaptive Card (version 1.4) attachment: a title block, then a text block and a fact set for each event. Markdown in values is escaped |
-| Email | SMTP, plain text | Subject, From, To, Date and Message-ID headers. Carriage returns and line feeds are removed from every value placed in a header |
-
-The title and email subject read `dockmin: <label>` for one event and `dockmin: <n> events` for several. The plain-text rendering of an event:
-
-```text
-<label> (<result>)
-  Target: <target type> <name>
-  Environment: <name>
-  Actor: <actor>
-  Time: <ISO 8601 UTC>
-  Link: <url>
-```
-
-- `Environment` and `Link` are left out when the event has none. A subsystem actor with an automation reads `<subsystem> (rule: <name>)`.
-- Events in one message are separated by a blank line.
-
-### SMTP
+## Noise limit
 
 | Item | Behaviour |
 |---|---|
-| `STARTTLS` | Connects without encryption, then requires STARTTLS. A server that does not offer it fails the delivery with `tls`, before sign-in or any mail |
-| `TLS` | The connection is encrypted from the start |
-| Plain text | Never. There is no fallback to an unencrypted connection |
-| Certificate | Verified against the system roots, for the configured mail server name |
-| Sign-in | With the user name and password, when both are set |
-| Server address | Resolved and checked by the address policy first. The connection goes to the checked address ([Address policy](Reference-Security#address-policy)) |
-| Greeting name | `localhost` |
-| Recipients | A message accepted for at least one recipient counts as sent |
-| Replies | A reply line over 8192 bytes, a reply of more than 100 lines or more than 64 KiB fails the delivery with `protocol` |
+| Applies to | The 10 types under [Further event types](#further-event-types). The first 15 types are not limited |
+| Limit | At most 20 queued, unsent entries for each channel and each limited type |
+| Over the limit | The event is not queued for that channel and is added to the channel's count for its type. The activity row is written as usual. Other types are not affected |
+| Reported | The next message to the channel carries one line `<n> more <label> events not sent` for each counted type. In a webhook body the lines are `not_sent` |
+| Count cleared | When the receiver accepts a message that reported it. A message dropped after its last attempt keeps the count for the next message |
+| Channel deleted | Its counts are deleted |
+| Type unsubscribed | Removing the type from the channel's subscriptions deletes the channel's count for it |
 
 ## Related settings
 
@@ -342,6 +300,7 @@ Defaults and ranges: [Configuration](Reference-Configuration).
 
 ## See also
 
+- [Message bodies by kind](Administration-Notifications-Messages)
 - [Jobs](Administration-Jobs)
 - [Automation](Operations-Automation#notifications-for-automation-events)
 - [Webhooks](Operations-Webhooks)

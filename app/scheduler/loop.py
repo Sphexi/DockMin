@@ -36,6 +36,7 @@ from app.logging import get_logger
 from app.notifications.catalogue import (
     AUTOMATION_RUN_FAILED_ACTION,
     AUTOMATION_RUN_PARTIAL_ACTION,
+    AUTOMATION_RUN_SUCCEEDED_ACTION,
 )
 from app.scheduler.events import rule_detail
 from app.scheduler.gates import job_gates, moment_of, next_run_text, stored_of
@@ -181,6 +182,7 @@ class _Outcome:
     reason: str | None = None
     message: str | None = None
     detail: dict[str, DetailValue] | None = None
+    attempted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +222,7 @@ def _result_outcome(result: RunResult) -> _Outcome:
             reason = (
                 result.reason if result.reason is not None and is_reason(result.reason) else None
             )
-            return _Outcome(result.outcome, reason, result.message, detail)
+            return _Outcome(result.outcome, reason, result.message, detail, result.attempted)
 
 
 class Scheduler:
@@ -1131,6 +1133,13 @@ class Scheduler:
             and run.trigger != "dry_run"
         ):
             await self._record_run_failed(db, recorder, job, run, outcome)
+        elif (
+            outcome.outcome == "success"
+            and outcome.attempted >= 1
+            and job.rule_id is not None
+            and run.trigger != "dry_run"
+        ):
+            await self._record_run_succeeded(db, recorder, job, run, outcome)
         match outcome.outcome:
             case "success":
                 if job.consecutive_failures:
@@ -1200,6 +1209,28 @@ class Scheduler:
             environment_id=job.environment_id,
             result="failure",
             detail=detail,
+        )
+
+    async def _record_run_succeeded(
+        self,
+        db: Session,
+        recorder: ActivityRecorder,
+        job: ScheduledJob,
+        run: JobRun,
+        outcome: _Outcome,
+    ) -> None:
+        rule = await rule_detail(db, self._clock, job)
+        name = rule.get("rule_name")
+        await recorder.record_event(
+            SubsystemActor(
+                job.subsystem, job.rule_id, run.id, name if isinstance(name, str) else None
+            ),
+            action=AUTOMATION_RUN_SUCCEEDED_ACTION,
+            target_type="scheduled_job",
+            target_id=str(job.id),
+            environment_id=job.environment_id,
+            result="success",
+            detail={**rule, "attempted": outcome.attempted},
         )
 
     def _after_failure(self, job: ScheduledJob, failures: int) -> datetime | None:

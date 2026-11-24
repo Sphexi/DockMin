@@ -1,5 +1,6 @@
 """Repository for the scheduled_job table: the loop's due query, gates and failure counters."""
 
+import json
 import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -196,6 +197,18 @@ class ScheduledJobRepository(ClockedRepository[ScheduledJob]):
                 if job.rule_id is not None:
                     jobs[job.rule_id] = job
         return jobs
+
+    async def subsystems(self, job_ids: Collection[int]) -> dict[int, str]:
+        """Map each id that names an existing job to the subsystem that runs it."""
+        distinct = sorted(set(job_ids))
+        if not distinct:
+            return {}
+        rows = await self._session.fetch_limited(
+            "SELECT id, subsystem FROM scheduled_job WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(distinct),),
+            limit=len(distinct),
+        )
+        return {int(row["id"]): str(row["subsystem"]) for row in rows}
 
     async def get_infrastructure(self, subsystem: str) -> ScheduledJob | None:
         """Fetch a subsystem's rule-less job."""

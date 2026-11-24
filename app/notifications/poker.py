@@ -1,4 +1,4 @@
-"""Brings the notification sender's next run forward when deliveries are queued."""
+"""Brings the notification sender's next run forward when uncapped deliveries are queued."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -33,7 +33,7 @@ class NotificationPoker:
         self._expedite = expedite
 
     def poke(self) -> None:
-        """Note that deliveries were queued; runs on the event loop and never raises."""
+        """Note that uncapped deliveries were queued; runs on the event loop and never raises."""
         if self._closed:
             return
         self._arrived = True

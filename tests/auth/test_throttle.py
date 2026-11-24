@@ -24,11 +24,17 @@ def throttle(db: Session, clock: FakeClock) -> LoginThrottleService:
     return _throttle(db, clock, enforce_address=True)
 
 
-def _throttle(db: Session, clock: FakeClock, *, enforce_address: bool) -> LoginThrottleService:
+def _throttle(
+    db: Session,
+    clock: FakeClock,
+    *,
+    enforce_address: bool,
+    max_failures: int = MAX_LOGIN_FAILURES,
+) -> LoginThrottleService:
     return LoginThrottleService(
         LoginThrottleRepository(db, clock),
         clock,
-        max_failures=MAX_LOGIN_FAILURES,
+        max_failures=max_failures,
         window=WINDOW,
         enforce_address=enforce_address,
         locks=KeyedLocks(),
@@ -223,3 +229,73 @@ async def test_clearing_a_subject_lifts_a_username_lock_and_an_address_lock(
 
     assert removed == 2
     assert await throttle.retry_after(USERNAME, CLIENT_ADDRESS) == 0
+
+
+async def _outcomes(throttle: LoginThrottleService, subjects: list[tuple[str, str]]) -> list[bool]:
+    return [await throttle.record_failure(username, address) for username, address in subjects]
+
+
+async def test_only_the_attempt_that_reaches_the_limit_reports_a_placed_lock(
+    throttle: LoginThrottleService,
+) -> None:
+    attempts = [(USERNAME, CLIENT_ADDRESS)] * (MAX_LOGIN_FAILURES + 2)
+
+    placed = await _outcomes(throttle, attempts)
+
+    assert placed == [False] * (MAX_LOGIN_FAILURES - 1) + [True, False, False]
+
+
+async def test_a_lock_placed_on_the_username_is_reported_whatever_addresses_were_used(
+    db: Session, clock: FakeClock
+) -> None:
+    throttle = _throttle(db, clock, enforce_address=False)
+    attempts = [(USERNAME, address) for address in ADDRESSES]
+
+    placed = await _outcomes(throttle, attempts)
+
+    assert placed == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
+
+
+async def test_a_lock_placed_on_the_address_is_reported_only_when_the_address_is_enforced(
+    db: Session, clock: FakeClock
+) -> None:
+    enforced = _throttle(db, clock, enforce_address=True)
+    attempts = [(f"ghost-{n}", CLIENT_ADDRESS) for n in range(MAX_LOGIN_FAILURES)]
+
+    placed = await _outcomes(enforced, attempts)
+
+    assert placed == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
+
+
+async def test_a_count_reaching_the_limit_on_an_unenforced_address_reports_no_lock(
+    db: Session, clock: FakeClock
+) -> None:
+    unenforced = _throttle(db, clock, enforce_address=False)
+    attempts = [(f"ghost-{n}", CLIENT_ADDRESS) for n in range(MAX_LOGIN_FAILURES + 1)]
+
+    placed = await _outcomes(unenforced, attempts)
+
+    assert placed == [False] * len(attempts)
+
+
+async def test_a_failure_after_a_lock_has_lifted_reports_a_lock_again_at_the_next_limit(
+    throttle: LoginThrottleService, clock: FakeClock
+) -> None:
+    await _fail(throttle, MAX_LOGIN_FAILURES)
+    clock.advance(WINDOW + ONE_SECOND)
+
+    placed = await _outcomes(throttle, [(USERNAME, CLIENT_ADDRESS)] * MAX_LOGIN_FAILURES)
+
+    assert placed == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
+
+
+async def test_a_failure_above_a_lowered_limit_reports_the_lock_it_places(
+    db: Session, clock: FakeClock
+) -> None:
+    raised = _throttle(db, clock, enforce_address=True, max_failures=MAX_LOGIN_FAILURES + 5)
+    await _fail(raised, MAX_LOGIN_FAILURES + 1)
+    lowered = _throttle(db, clock, enforce_address=True)
+
+    placed = await _outcomes(lowered, [(USERNAME, CLIENT_ADDRESS)] * 2)
+
+    assert placed == [True, False]

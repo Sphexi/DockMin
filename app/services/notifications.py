@@ -33,7 +33,13 @@ from app.db.repositories.setting import SettingRepository
 from app.netcheck import HIDDEN_CATEGORIES
 from app.netpolicy import is_internal_host, literal_host_refusal
 from app.notifications.catalogue import CATALOGUE
-from app.notifications.content import NotificationEvent, channel_test_event, validate_address
+from app.notifications.content import (
+    NotificationEvent,
+    Sent,
+    UnsentNote,
+    channel_test_event,
+    validate_address,
+)
 from app.notifications.delivery import (
     MESSAGES,
     DeliveryError,
@@ -513,14 +519,21 @@ async def send_message(
     channel_name: str,
     http: HttpDeliverer,
     now: datetime,
+    unsent: Sequence[UnsentNote] = (),
     resolver: netcheck.Resolver | None = None,
     ssl_context: ssl.SSLContext | None = None,
-) -> None:
-    """Send the events as one message; raises DeliveryError."""
+) -> Sent:
+    """Send the events as one message; raise DeliveryError."""
     if isinstance(target, SmtpTarget):
-        await send_email(target, events, sent_at=now, resolver=resolver, ssl_context=ssl_context)
-    else:
-        await http.deliver(target, events, channel_name=channel_name)
+        return await send_email(
+            target,
+            events,
+            sent_at=now,
+            unsent=unsent,
+            resolver=resolver,
+            ssl_context=ssl_context,
+        )
+    return await http.deliver(target, events, channel_name=channel_name, unsent=unsent)
 
 
 def _secret_of(secrets: Mapping[str, str], name: str) -> SecretStr | None:

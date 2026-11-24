@@ -45,6 +45,7 @@ RULE_MISSING = "rule_missing"
 PER_OBJECT = 4
 ROWS = 10
 OBJECTS = 3
+SUCCEEDED_ACTION = "automation_run_succeeded"
 LAST_ROW_OF_FIRST = PER_OBJECT
 BUDGET_OVERSHOOT = timedelta(minutes=21)
 TINY_OBJECT_BYTES = 10
@@ -183,6 +184,22 @@ async def test_a_run_uploads_objects_by_first_id_and_moves_the_cursor_only_after
         "more_pending": False,
     }
     assert exp.failures() == []
+
+
+async def test_a_second_run_on_an_idle_database_exports_its_own_success_row_and_writes_no_new_one(
+    exp: Exporter,
+) -> None:
+    exp.seed(ROWS)
+    scheduler = exp.rig.scheduler(exp.subsystem)
+    for _ in range(2):
+        scheduler.start_claimed(await exp.rig.start_run(exp.job_id))
+        await scheduler.idle()
+
+    [success] = exp.rig.events(SUCCEEDED_ACTION)
+
+    assert success["rule_id"] == exp.rule_id
+    assert exp.cursor() == success["id"]
+    assert len(exp.bucket.puts) == OBJECTS + 1
 
 
 async def test_an_object_is_deterministic_gzip_and_its_cells_read_back_unchanged(

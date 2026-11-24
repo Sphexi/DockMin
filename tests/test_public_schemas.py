@@ -3,6 +3,7 @@
 import ast
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,9 @@ from app.backup.manifest import (
 )
 from app.db.repositories.activity_event import ActivityEvent
 from app.main import AppOptions, build_app
+from app.notifications.content import NotificationEvent, UnsentNote
+from app.notifications.details import EventDetails
+from app.notifications.formats import webhook_body
 from app.services.activity_csv import ExportRow
 from app.services.activity_ndjson import ActivityRecord, ndjson_rows
 from app.services.export_manifest import ExportManifest, manifest_bytes
@@ -37,6 +41,7 @@ from app.services.log_ndjson import (
 )
 from app.services.volume_manifest import VolumeManifest
 from app.services.volume_manifest import manifest_bytes as volume_manifest_bytes
+from scripts import public_schemas
 from scripts.public_schemas import (
     API_VERSION,
     BUILD_MAX_CONCURRENT_REQUESTS,
@@ -75,6 +80,7 @@ SCHEMA_VERSIONS = {
     "export-manifest-v1.schema.json": ("format_version", 1),
     "volume-manifest-v1.schema.json": ("format_version", 1),
     "backup-manifest-v1.schema.json": ("format_version", 1),
+    "notification-webhook-v1.schema.json": ("schema_version", 1),
 }
 SCHEMA_FILES = sorted(SCHEMA_VERSIONS)
 LOG_CONTEXT = LogContext("dockmin", 2, "production", None)
@@ -470,3 +476,179 @@ def test_stale_details_reports_a_property_removed_from_a_format_file_definition(
 
 def test_stale_details_reports_nothing_for_a_committed_file_that_is_not_json() -> None:
     assert _stale_details(OPENAPI_FILE, b"not json", b"{}") == []
+
+
+WEBHOOK_SCHEMA_FILE = "notification-webhook-v1.schema.json"
+WEBHOOK_SENT_AT = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+WEBHOOK_EVENT_TIME = datetime(2030, 1, 2, 3, 4, 0, tzinfo=UTC)
+WEBHOOK_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "integer": int,
+    "null": type(None),
+}
+
+
+def _webhook_schema() -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(
+        (SCHEMAS_DIRECTORY / WEBHOOK_SCHEMA_FILE).read_text("utf-8")
+    )
+    return loaded
+
+
+def _violations(value: Any, schema: dict[str, Any], root: dict[str, Any], path: str) -> list[str]:
+    """Check a value against the JSON Schema keywords the generated file uses."""
+    if "$ref" in schema:
+        target: Any = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            target = target[part]
+        return _violations(value, target, root, path)
+    if "anyOf" in schema:
+        options = [_violations(value, option, root, path) for option in schema["anyOf"]]
+        return [] if any(not found for found in options) else [f"{path}: matches no anyOf option"]
+    if "const" in schema and value != schema["const"]:
+        return [f"{path}: expected {schema['const']!r}"]
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{path}: not one of {schema['enum']!r}"]
+    expected = WEBHOOK_TYPES[schema["type"]]
+    if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
+        return [f"{path}: expected {schema['type']}"]
+    found: list[str] = []
+    if isinstance(value, dict) and "properties" in schema:
+        found += [
+            f"{path}.{name}: missing" for name in schema.get("required", []) if name not in value
+        ]
+        for name, member in value.items():
+            if name in schema["properties"]:
+                found += _violations(member, schema["properties"][name], root, f"{path}.{name}")
+    if isinstance(value, dict) and "additionalProperties" in schema:
+        found += [
+            problem
+            for name, member in value.items()
+            if name not in schema.get("properties", {})
+            for problem in _violations(
+                member, schema["additionalProperties"], root, f"{path}.{name}"
+            )
+        ]
+    if isinstance(value, list):
+        found += [
+            problem
+            for index, member in enumerate(value)
+            for problem in _violations(member, schema["items"], root, f"{path}[{index}]")
+        ]
+    return found
+
+
+def _webhook_event(**overrides: Any) -> NotificationEvent:
+    fields: dict[str, Any] = {
+        "id": 1,
+        "type": "container_removed",
+        "label": "Container removed",
+        "result": "success",
+        "actor_type": "user",
+        "actor_name": "operator",
+        "actor_rule": None,
+        "target_type": "container",
+        "target_name": "web",
+        "environment_id": None,
+        "environment_name": None,
+        "time": WEBHOOK_EVENT_TIME,
+    }
+    return NotificationEvent(**{**fields, **overrides})
+
+
+MAXIMAL_EVENT = _webhook_event(
+    result="failure",
+    actor_type="subsystem",
+    actor_name="container-updater",
+    actor_rule="nightly",
+    environment_id=3,
+    environment_name="production",
+    link="https://dock.example.test/activity/1",
+    target_id="c" * 64,
+    run_id=9,
+    details=EventDetails(
+        reason="pull_failed",
+        reference="evt-1",
+        image_before="nginx:1.26",
+        image_after="nginx:1.27",
+        digest_before="sha256:" + "a" * 64,
+        digest_after="sha256:" + "b" * 64,
+        role_before="user",
+        role_after="administrator",
+        address="ops@example.test",
+    ),
+)
+MINIMAL_EVENT = _webhook_event()
+WEBHOOK_BODY_EVENTS = [
+    pytest.param(
+        MAXIMAL_EVENT, (UnsentNote("user_changed", "User or role changed", 2),), id="maximal"
+    ),
+    pytest.param(MINIMAL_EVENT, (), id="minimal"),
+]
+
+
+@pytest.mark.parametrize(("event", "unsent"), WEBHOOK_BODY_EVENTS)
+def test_a_generic_webhook_body_the_renderer_produces_validates_against_the_published_schema(
+    event: NotificationEvent, unsent: tuple[UnsentNote, ...]
+) -> None:
+    schema = _webhook_schema()
+    rendered = webhook_body("chat", [event], WEBHOOK_SENT_AT, unsent=unsent).rendering
+
+    body = json.loads(rendered)
+
+    assert _violations(body, schema, schema, "$") == []
+
+
+def test_the_published_webhook_schema_rejects_a_body_missing_a_key_or_with_a_wrong_type() -> None:
+    schema = _webhook_schema()
+    body = json.loads(webhook_body("chat", [MINIMAL_EVENT], WEBHOOK_SENT_AT).rendering)
+    del body["events"][0]["actor"]["name"]
+    body["schema_version"] = 2
+    body["events"][0]["details"] = {"address": 5}
+    body["events"][0]["actor"]["type"] = "robot"
+
+    problems = _violations(body, schema, schema, "$")
+
+    assert "$.schema_version: expected 1" in problems
+    assert "$.events[0].actor.name: missing" in problems
+    assert "$.events[0].details.address: expected string" in problems
+    assert any(problem.startswith("$.events[0].actor.type: not one of") for problem in problems)
+
+
+def test_the_published_webhook_schema_lists_anonymous_among_the_actor_types() -> None:
+    schema = _webhook_schema()
+
+    assert schema["$defs"]["ActorType"]["enum"] == [
+        "user",
+        "subsystem",
+        "anonymous",
+    ]
+
+
+@pytest.fixture
+def webhook_schema_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    committed = (SCHEMAS_DIRECTORY / WEBHOOK_SCHEMA_FILE).read_bytes()
+    monkeypatch.setattr(public_schemas, "SCHEMAS_DIRECTORY", tmp_path)
+    monkeypatch.setattr(public_schemas, "build", lambda: {WEBHOOK_SCHEMA_FILE: committed})
+    return tmp_path
+
+
+def test_check_mode_passes_for_a_matching_webhook_schema_and_fails_for_a_drifted_one(
+    webhook_schema_only: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = webhook_schema_only / WEBHOOK_SCHEMA_FILE
+    target.write_bytes((SCHEMAS_DIRECTORY / WEBHOOK_SCHEMA_FILE).read_bytes())
+    matching = public_schemas.main(["--check"])
+    drifted = json.loads(target.read_text("utf-8"))
+    drifted["$defs"]["ActorBody"]["properties"]["extra"] = {"type": "string"}
+    target.write_text(json.dumps(drifted), encoding="utf-8")
+
+    stale = public_schemas.main(["--check"])
+
+    output = capsys.readouterr().out
+    assert (matching, stale) == (0, 1)
+    assert f"stale: schemas/{WEBHOOK_SCHEMA_FILE}" in output
+    assert f"removed property: {WEBHOOK_SCHEMA_FILE}#/$defs/ActorBody/properties/extra" in output
+    assert REGENERATE_COMMAND in output

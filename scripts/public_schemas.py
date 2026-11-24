@@ -12,6 +12,8 @@ from pydantic import TypeAdapter
 from app.api.openapi_metadata import SECURITY_SCHEMES
 from app.backup.manifest import BackupManifestDocument
 from app.main import AppOptions, build_app
+from app.notifications.formats import SCHEMA_VERSION as WEBHOOK_SCHEMA_VERSION
+from app.notifications.formats import WebhookBody
 from app.services.activity_ndjson import ActivityRecord
 from app.services.export_manifest import ExportManifest
 from app.services.log_ndjson import LogFileRecord
@@ -56,6 +58,12 @@ FORMATS: tuple[tuple[str, Any, str, dict[str, Any]], ...] = (
         BackupManifestDocument,
         "dockmin backup manifest, version 1",
         {"format_version": 1, "format": "dockmin-backup"},
+    ),
+    (
+        "notification-webhook-v1.schema.json",
+        WebhookBody,
+        "dockmin notification webhook body, version 1",
+        {"schema_version": WEBHOOK_SCHEMA_VERSION},
     ),
 )
 

@@ -109,6 +109,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Command line](https://github.com/Sphexi/DockMin/wiki/Administration-Backups-Restore-Command-Line) | Restore with python -m app restore |
 | [Certificate](https://github.com/Sphexi/DockMin/wiki/Administration-Certificate) | HTTPS certificate source, supplied and self-signed |
 | [Notifications](https://github.com/Sphexi/DockMin/wiki/Administration-Notifications) | Notification channels and event delivery |
+| [Message bodies](https://github.com/Sphexi/DockMin/wiki/Administration-Notifications-Messages) | Notification message content, webhook body and per-kind limits |
 | [Encryption](https://github.com/Sphexi/DockMin/wiki/Administration-Encryption) | Encryption at rest, key sources, key loss |
 | [Re-key](https://github.com/Sphexi/DockMin/wiki/Administration-Encryption-Re-key) | Re-encrypt stored secrets and re-key |
 | [Instance](https://github.com/Sphexi/DockMin/wiki/Administration-Instance) | Instance page, restart, manual recovery |

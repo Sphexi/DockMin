@@ -21,6 +21,7 @@ from app.auth.throttle import username_subject
 from app.config import Settings
 from app.db.engine import Session
 from app.db.repositories.login_throttle import LoginThrottleRepository
+from app.db.repositories.user import UserRepository
 from app.services.activity import ActivityRecorder
 from tests.auth_support import (
     ADMIN_ID,
@@ -255,10 +256,85 @@ async def test_failures_from_one_address_do_not_refuse_a_correct_login_when_no_p
     assert result.principal.user_id == ADMIN_ID
 
 
+def _lock_marks(events: list[dict[str, Any]]) -> list[bool]:
+    return ["locked" in event["detail"] for event in events]
+
+
+@pytest.mark.parametrize(
+    ("username", "reason"),
+    [
+        pytest.param(ADMIN_USERNAME, "bad_password", id="known-account"),
+        pytest.param(UNKNOWN_USERNAME, "unknown_user", id="unknown-account"),
+    ],
+)
+async def test_only_the_attempt_that_reaches_the_limit_is_marked_locked_and_later_ones_are_not(
+    services: AuthServices, db: Session, username: str, reason: str
+) -> None:
+    await _fail(services, username, CLIENT_ADDRESS, MAX_LOGIN_FAILURES)
+    with pytest.raises(LockedOut):
+        await _login(services, username, WRONG_PASSWORD)
+
+    events = await read_events(db)
+
+    assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES - 1) + [True, False]
+    assert events[MAX_LOGIN_FAILURES - 1]["detail"]["locked"] is True
+    assert events[MAX_LOGIN_FAILURES - 1]["detail"]["reason"] == reason
+    assert events[-1]["detail"]["reason"] == "locked_out"
+
+
+async def test_a_lock_placing_login_whose_commit_fails_marks_the_commit_failed_row_locked(
+    services: AuthServices, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing_record_login(_self: UserRepository, _user_id: int) -> bool:
+        raise RuntimeError("commit refused")
+
+    await _fail(services, ADMIN_USERNAME, CLIENT_ADDRESS, MAX_LOGIN_FAILURES - 1)
+    monkeypatch.setattr(UserRepository, "record_login", failing_record_login)
+
+    with pytest.raises(RuntimeError):
+        await _login(services)
+
+    [*_, last] = await read_events(db)
+    assert last["detail"]["reason"] == "commit_failed"
+    assert last["detail"]["locked"] is True
+
+
+async def test_many_usernames_from_one_address_mark_no_attempt_locked_when_no_proxy_is_trusted(
+    services: AuthServices, db: Session
+) -> None:
+    for number in range(MAX_LOGIN_FAILURES):
+        await _fail(services, f"ghost-{number}", CLIENT_ADDRESS, 1)
+
+    events = await read_events(db)
+
+    assert _lock_marks(events) == [False] * MAX_LOGIN_FAILURES
+
+
+async def test_a_username_lock_across_addresses_marks_the_limit_reaching_attempt_locked(
+    services: AuthServices, db: Session
+) -> None:
+    for address in FRESH_ADDRESSES[:MAX_LOGIN_FAILURES]:
+        await _fail(services, ADMIN_USERNAME, address, 1)
+
+    events = await read_events(db)
+
+    assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
+
+
 class TestBehindATrustedProxy:
     @pytest.fixture
     def env(self, env: dict[str, str]) -> dict[str, str]:
         return env | TRUSTED_PROXY_ENV
+
+    async def test_many_usernames_from_one_address_mark_the_limit_reaching_attempt_locked(
+        self, services: AuthServices, db: Session
+    ) -> None:
+        for number in range(MAX_LOGIN_FAILURES):
+            await _fail(services, f"ghost-{number}", CLIENT_ADDRESS, 1)
+
+        events = await read_events(db)
+
+        assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
 
     async def test_failures_from_one_address_against_many_usernames_lock_the_address(
         self, services: AuthServices
@@ -493,4 +569,5 @@ async def test_attempts_refused_for_lack_of_hashing_capacity_are_recorded_and_ne
     assert [event["detail"]["reason"] for event in events] == ["server_busy"] * (
         MAX_LOGIN_FAILURES + 1
     )
+    assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES + 1)
     assert result.principal.user_id == ADMIN_ID

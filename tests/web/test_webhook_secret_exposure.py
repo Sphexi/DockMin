@@ -89,7 +89,7 @@ async def test_no_log_line_row_run_detail_or_answer_holds_the_secret_while_the_s
         r.status_code for r in answers
     }
     assert (run["trigger"], run["outcome"]) == ("webhook", "success")
-    assert [row["action"] for row in acted] == ["container_recreated"]
+    assert [row["action"] for row in acted] == ["container_recreated", "automation_run_succeeded"]
     assert "webhook_refused" in logged
     assert f"dkwh_{issued.prefix}_{REDACTED}" in logged
     assert leaks(issued.secret, logged) == []

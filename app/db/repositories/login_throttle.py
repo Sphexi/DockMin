@@ -58,14 +58,21 @@ class LoginThrottleRepository(ClockedRepository[LoginThrottle]):
 
     async def increment(
         self, kind: ThrottleKind, subject: str, *, max_failures: int, window: timedelta
-    ) -> LoginThrottle:
-        """Count one failure in a single atomic statement, locking the subject at the limit."""
+    ) -> tuple[LoginThrottle, bool]:
+        """Count one failure, locking the subject at the limit; also say whether it placed a lock.
+
+        A lock is placed when the subject ends holding one and held none, or a lapsed one, before.
+        The prior lock is read first, so callers hold the subject's guard across the call.
+        """
+        before = await self.get(kind, subject)
+        now = self._now()
+        was_unlocked = before is None or before.locked_until is None or before.locked_until <= now
         row = await self._session.fetch_written(
             _INCREMENT,
             {
                 "kind": kind,
                 "subject": subject,
-                "now": self._now(),
+                "now": now,
                 "window_start": self._before_now(window),
                 "limit": max_failures,
                 "lock_until": self._after_now(window),
@@ -73,7 +80,8 @@ class LoginThrottleRepository(ClockedRepository[LoginThrottle]):
         )
         if row is None:
             raise RuntimeError("an upsert with RETURNING produced no row")
-        return self._map_row(row)
+        counted = self._map_row(row)
+        return counted, counted.locked_until is not None and was_unlocked
 
     async def decrement(self, kind: ThrottleKind, subject: str, *, max_failures: int) -> None:
         """Take back one counted failure, lifting the lock if the count drops below the limit."""

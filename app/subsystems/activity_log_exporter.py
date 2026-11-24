@@ -25,6 +25,7 @@ from app.db.repositories.errors import MissingReferenceError
 from app.db.repositories.pagination import MAX_PAGE_SIZE, MAX_ROW_ID
 from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.logging import get_logger
+from app.notifications.catalogue import AUTOMATION_RUN_SUCCEEDED_ACTION
 from app.scheduler.model import RunFailed, RunResult
 from app.services.activity_csv import ExportFormat, ExportRow, export_rows
 from app.services.activity_ndjson import ExportEncoding, export_encoding
@@ -71,6 +72,7 @@ class _Batch:
     first_id: int
     last_id: int
     rows: int
+    foreign_rows: int
 
 
 @dataclass(slots=True)
@@ -220,7 +222,8 @@ class ActivityLogExporter(Subsystem):
                 if batch is None:
                     exhausted = True
                     break
-                progress.attempted += 1
+                if batch.foreign_rows:
+                    progress.attempted += 1
                 await self._store(client, batch)
                 await self._move_cursor(context, cursors, progress.rule_id, batch)
                 last = batch.last_id
@@ -251,6 +254,7 @@ class ActivityLogExporter(Subsystem):
         pieces = [encoding.header()]
         size = len(pieces[0])
         rows = 0
+        foreign = 0
         first: ActivityEvent | None = None
         last = after
         while rows < ROWS_PER_OBJECT:
@@ -272,6 +276,7 @@ class ActivityLogExporter(Subsystem):
             pieces.append(encoded)
             size += len(encoded)
             rows += len(chunk)
+            foreign += sum(not _is_exporter_success(event) for event in chunk)
             first = chunk[0] if first is None else first
             last = chunk[-1].id
             if full or len(chunk) < wanted:
@@ -287,7 +292,9 @@ class ActivityLogExporter(Subsystem):
             progress.export_format,
         )
         body = await asyncio.to_thread(gzip_body, pieces)
-        return _Batch(key=key, body=body, first_id=first.id, last_id=last, rows=rows)
+        return _Batch(
+            key=key, body=body, first_id=first.id, last_id=last, rows=rows, foreign_rows=foreign
+        )
 
     async def _store(self, client: ObjectStorageClient, batch: _Batch) -> None:
         failure = await put_with_retry(client, batch.key, batch.body, sleep=self._sleep)
@@ -361,6 +368,11 @@ def _rows_within(
             break
         count += 1
     return count
+
+
+def _is_exporter_success(event: ActivityEvent) -> bool:
+    """Whether the row is any exporter rule's run-succeeded row, which must not count as work."""
+    return event.action == AUTOMATION_RUN_SUCCEEDED_ACTION and event.actor_subsystem == NAME
 
 
 def _batch_detail(batch: _Batch) -> dict[str, DetailValue]:

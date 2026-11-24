@@ -126,7 +126,14 @@ AUDITED_OPERATIONS = [
         _enable, ("user_enabled", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL), id="enable"
     ),
     pytest.param(
-        _delete, ("user_deleted", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL), id="delete"
+        _delete,
+        (
+            "user_deleted",
+            ADMIN_ID,
+            str(STANDARD_ID),
+            ADDRESS_DETAIL | {"name": STANDARD_USERNAME},
+        ),
+        id="delete",
     ),
     pytest.param(
         _update_profile,

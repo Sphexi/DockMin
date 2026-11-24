@@ -1,0 +1,176 @@
+"""The allow-listed detail fields a notification may carry."""
+
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+
+from app.notifications.details import (
+    ALLOWED_DETAIL_KEYS,
+    MAX_DETAIL_CHARS,
+    MAX_NAME_CHARS,
+    EventDetails,
+    detail_name,
+    detail_rule_name,
+    details_of,
+)
+
+ACTION = "service_updated"
+ADDRESS_ACTIONS = (
+    "login",
+    "user_created",
+    "user_updated",
+    "user_enabled",
+    "user_disabled",
+    "user_deleted",
+    "password_reset",
+    "lockout_cleared",
+    "sessions_revoked",
+)
+DIGEST = "sha256:" + "ab" * 32
+PLANTED_KEYS = ("password", "token", "message", "username", "identity")
+
+
+class ReadRecorder(dict[str, Any]):
+    def __init__(self, items: Mapping[str, Any]) -> None:
+        super().__init__(items)
+        self.read: list[str] = []
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self.read.append(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        self.read.append(key)
+        return super().__getitem__(key)
+
+
+@pytest.mark.parametrize(
+    ("key", "field", "value"),
+    [
+        ("reason", "reason", "locked_out"),
+        ("reason", "reason", "a1_b2"),
+        ("reference", "reference", "registry.example/app:1"),
+        ("image_before", "image_before", "app:1"),
+        ("image_after", "image_after", "app:2"),
+        ("digest_before", "digest_before", DIGEST),
+        ("digest_after", "digest_after", DIGEST),
+        ("old_role", "role_before", "administrator"),
+        ("new_role", "role_after", "standard"),
+    ],
+)
+def test_a_valid_value_is_carried_under_its_field(key: str, field: str, value: str) -> None:
+    carried = details_of(ACTION, {key: value})
+
+    assert getattr(carried, field) == value
+    assert carried == EventDetails(**{field: value})
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param("reason", "Bad Reason", id="reason-with-capitals-and-space"),
+        pytest.param("reason", "x" * 65, id="reason-too-long"),
+        pytest.param("reason", "", id="reason-empty"),
+        pytest.param("reason", "café", id="reason-non-ascii"),
+        pytest.param("digest_before", "sha256:" + "AB" * 32, id="digest-upper-case"),
+        pytest.param("digest_after", "sha256:" + "ab" * 31, id="digest-short"),
+        pytest.param("digest_after", "md5:" + "ab" * 32, id="digest-wrong-algorithm"),
+        pytest.param("old_role", "root", id="role-outside-vocabulary"),
+        pytest.param("new_role", "Administrator", id="role-wrong-case"),
+        pytest.param("address", "not-an-address", id="address-not-an-ip"),
+        pytest.param("address", "192.0.2.1\nX-Injected: 1", id="address-with-newline"),
+        pytest.param("address", "1" * 65, id="address-too-long"),
+        pytest.param("reference", "   ", id="reference-blank"),
+        pytest.param("image_before", "", id="image-empty"),
+    ],
+)
+def test_an_invalid_value_is_dropped(key: str, value: str) -> None:
+    assert details_of(ACTION, {key: value}) == EventDetails()
+
+
+@pytest.mark.parametrize("key", sorted(ALLOWED_DETAIL_KEYS))
+@pytest.mark.parametrize("value", [1, 1.5, True, None, ["a"], {"a": "b"}, b"bytes"])
+def test_a_value_that_is_not_a_string_is_dropped(key: str, value: object) -> None:
+    assert details_of(ACTION, {key: value}) == EventDetails()
+
+
+@pytest.mark.parametrize("key", ["reference", "image_before", "image_after"])
+def test_a_text_value_is_cut_to_the_detail_limit(key: str) -> None:
+    carried = details_of(ACTION, {key: "x" * (MAX_DETAIL_CHARS + 50)})
+
+    assert getattr(carried, key) == "x" * MAX_DETAIL_CHARS
+
+
+def test_an_address_is_carried_in_its_canonical_form() -> None:
+    assert details_of("login", {"address": "2001:0db8:0000::0001"}).address == "2001:db8::1"
+
+
+@pytest.mark.parametrize("action", sorted(ADDRESS_ACTIONS))
+@pytest.mark.parametrize("value", ["192.0.2.7", "2001:db8::1"])
+def test_an_address_is_carried_for_a_sign_in_and_a_user_action(action: str, value: str) -> None:
+    assert details_of(action, {"address": value}) == EventDetails(address=value)
+
+
+@pytest.mark.parametrize(
+    "action", ["registry_credential_created", "registry_credential_updated", ACTION]
+)
+def test_an_address_is_not_carried_for_any_other_action(action: str) -> None:
+    assert details_of(action, {"address": "192.0.2.7"}) == EventDetails()
+
+
+@pytest.mark.parametrize("detail", [None, {}])
+def test_a_row_with_no_detail_carries_nothing(detail: dict[str, Any] | None) -> None:
+    assert details_of(ACTION, detail) == EventDetails()
+
+
+@pytest.mark.parametrize("planted", PLANTED_KEYS)
+def test_a_planted_key_is_never_read_or_carried(planted: str) -> None:
+    detail = ReadRecorder({planted: "secret-value", "reason": "locked_out"})
+
+    carried = details_of(ACTION, detail)
+
+    assert planted not in detail.read
+    assert carried == EventDetails(reason="locked_out")
+    assert "secret-value" not in repr(carried)
+
+
+def test_every_allow_listed_key_is_the_only_one_read() -> None:
+    detail = ReadRecorder({**dict.fromkeys(PLANTED_KEYS, "x"), "name": "n", "rule_name": "r"})
+
+    details_of("login", detail)
+
+    assert set(detail.read) == set(ALLOWED_DETAIL_KEYS)
+
+
+READERS = [(detail_name, "name"), (detail_rule_name, "rule_name")]
+
+
+@pytest.mark.parametrize(("reader", "key"), READERS)
+@pytest.mark.parametrize("value", ["   ", "", 7, ["x"], None])
+def test_a_name_reader_returns_nothing_for_a_blank_or_non_string_value(
+    reader: Any, key: str, value: object
+) -> None:
+    assert reader({key: value}) is None
+
+
+@pytest.mark.parametrize(("reader", "key"), READERS)
+@pytest.mark.parametrize("detail", [None, {}])
+def test_a_name_reader_returns_nothing_for_a_missing_detail_or_key(
+    reader: Any, key: str, detail: dict[str, Any] | None
+) -> None:
+    assert reader(detail) is None
+
+
+@pytest.mark.parametrize(("reader", "key"), READERS)
+def test_a_name_reader_returns_the_value_cut_to_the_name_limit(reader: Any, key: str) -> None:
+    assert reader({key: "web"}) == "web"
+    assert reader({key: "x" * (MAX_NAME_CHARS + 10)}) == "x" * MAX_NAME_CHARS
+
+
+def test_a_name_reader_ignores_the_other_names_key() -> None:
+    detail = {"name": "web", "rule_name": "nightly"}
+
+    assert detail_name(detail) == "web"
+    assert detail_rule_name(detail) == "nightly"
+    assert detail_name({"rule_name": "nightly"}) is None

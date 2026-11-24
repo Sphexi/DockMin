@@ -88,7 +88,7 @@ _notification_hook: NotificationHook | None = None
 
 
 def install_notification_hook(hook: NotificationHook | None) -> None:
-    """Set the callable told that deliveries were queued; None removes it.
+    """Set the callable told that uncapped deliveries were queued; None removes it.
 
     It runs on the event loop after the transaction that queued them committed, at most once per
     transaction, and must not block or raise. One hook serves the process.
@@ -682,7 +682,15 @@ class ActivityRecorder:
             origin = replace(origin, rule_id=None, job_run_id=None)
         if isinstance(actor, SubsystemActor) and actor.rule_id is not None:
             detail = _with_rule(detail, actor)
-        raised = catalogue.match(action, result, origin.subsystem)
+        stamped_reason = None if detail is None else detail.get("reason")
+        raised = catalogue.match(
+            action,
+            result,
+            origin.subsystem,
+            actor_type=origin.actor_type,
+            reason=stamped_reason if isinstance(stamped_reason, str) else None,
+            locked=detail is not None and detail.get("locked") is True,
+        )
 
         async def write() -> None:
             event_id = await self._events.insert(
@@ -717,8 +725,13 @@ class ActivityRecorder:
     async def _enqueue(
         self, event_id: int, raised: tuple[catalogue.EventType, ...], environment_id: int | None
     ) -> None:
-        queued = await self._outbox.enqueue(event_id, [row.key for row in raised], environment_id)
-        if queued and self._disarm_poke is None:
+        uncapped = await self._outbox.enqueue(
+            event_id,
+            [row.key for row in raised],
+            environment_id,
+            capped=frozenset(row.key for row in raised if row.capped),
+        )
+        if uncapped and self._disarm_poke is None:
             self._disarm_poke = self._db.after_commit(self._poke_after_commit)
 
     def _poke_after_commit(self) -> None:

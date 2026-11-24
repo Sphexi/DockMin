@@ -227,6 +227,7 @@ class UserService:
                     raise LastAdministratorError("The last administrator cannot be deleted.")
                 if user.is_enabled:
                     await self._require_another_enabled_administrator(user)
+            current_audit().detail["name"] = user.username
             try:
                 await self._users.delete(user_id)
             except UserHasActivityError:

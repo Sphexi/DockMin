@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "notification-webhook-v1.schema.json",
+  "title": "WebhookBody",
+  "$defs": {
+    "ActorBody": {
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ActorType"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rule"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "rule"
+      ],
+      "title": "ActorBody",
+      "type": "object"
+    },
+    "ActorType": {
+      "enum": [
+        "user",
+        "subsystem",
+        "anonymous"
+      ],
+      "type": "string"
+    },
+    "DetailsBody": {
+      "properties": {
+        "reference": {
+          "title": "Reference",
+          "type": "string"
+        },
+        "image_before": {
+          "title": "Image Before",
+          "type": "string"
+        },
+        "image_after": {
+          "title": "Image After",
+          "type": "string"
+        },
+        "digest_before": {
+          "title": "Digest Before",
+          "type": "string"
+        },
+        "digest_after": {
+          "title": "Digest After",
+          "type": "string"
+        },
+        "role_before": {
+          "title": "Role Before",
+          "type": "string"
+        },
+        "role_after": {
+          "title": "Role After",
+          "type": "string"
+        },
+        "address": {
+          "title": "Address",
+          "type": "string"
+        }
+      },
+      "title": "DetailsBody",
+      "type": "object"
+    },
+    "EnvironmentBody": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "EnvironmentBody",
+      "type": "object"
+    },
+    "EventBody": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "integer"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "result": {
+          "title": "Result",
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/ActorBody"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetBody"
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "title": "Time",
+          "type": "string"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Link"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Run Id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "details": {
+          "$ref": "#/$defs/DetailsBody"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "label",
+        "result",
+        "actor",
+        "target",
+        "environment",
+        "time",
+        "link",
+        "run_id",
+        "reason",
+        "details"
+      ],
+      "title": "EventBody",
+      "type": "object"
+    },
+    "NotSentBody": {
+      "properties": {
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "label",
+        "count"
+      ],
+      "title": "NotSentBody",
+      "type": "object"
+    },
+    "TargetBody": {
+      "properties": {
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Id"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "id"
+      ],
+      "title": "TargetBody",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sent_at": {
+      "title": "Sent At",
+      "type": "string"
+    },
+    "channel": {
+      "title": "Channel",
+      "type": "string"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/EventBody"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "not_sent": {
+      "items": {
+        "$ref": "#/$defs/NotSentBody"
+      },
+      "title": "Not Sent",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "sent_at",
+    "channel",
+    "events",
+    "not_sent"
+  ],
+  "type": "object"
+}

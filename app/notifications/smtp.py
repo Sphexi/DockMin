@@ -16,8 +16,8 @@ from pydantic import SecretStr
 
 from app import netcheck, netpolicy
 from app.logging import get_logger
-from app.notifications import content
-from app.notifications.content import NotificationEvent
+from app.notifications import content, formats
+from app.notifications.content import NotificationEvent, Sent, UnsentNote
 from app.notifications.delivery import DeliveryError, classify_exception
 from app.registry_client.tls import system_trust_context
 
@@ -82,21 +82,21 @@ async def send_email(
     events: Sequence[NotificationEvent],
     *,
     sent_at: datetime | None = None,
+    unsent: Sequence[UnsentNote] = (),
     resolver: netcheck.Resolver | None = None,
     ssl_context: ssl.SSLContext | None = None,
-) -> None:
-    """Send the events as one message; raise DeliveryError when it is not accepted.
-
-    A message accepted for at least one recipient counts as sent.
-    """
+) -> Sent:
+    """Send the events as one message; raise DeliveryError unless a recipient accepts it."""
     try:
         validate_target(target)
-        message = content.email_message(
+        fitted = formats.email_message(
             sender=target.sender,
             recipients=target.recipients,
             events=events,
             sent_at=sent_at or datetime.now(UTC),
+            unsent=unsent,
         )
+        message = fitted.rendering
     except ValueError:
         raise DeliveryError("invalid_target") from None
     code: str | None = None
@@ -118,7 +118,8 @@ async def send_email(
         code = _failure_code(exc, connection.stage)
         _log.info("notification_smtp_failed", extra={"kind": code, "cause": type(exc).__name__})
     if code is not None:
-        raise DeliveryError(code)
+        raise DeliveryError(code, fitted.carried)
+    return Sent(fitted.carried, fitted.reported)
 
 
 class _Connection:

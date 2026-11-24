@@ -201,6 +201,11 @@ class NotificationChannelRepository(ClockedRepository[NotificationChannel]):
                 "SELECT ?, value FROM json_each(?)",
                 (channel_id, json.dumps(keys)),
             )
+        await self._execute(
+            "DELETE FROM notification_unsent_count WHERE channel_id = ? "
+            "AND event_type NOT IN (SELECT value FROM json_each(?))",
+            (channel_id, json.dumps(keys)),
+        )
 
     async def environment_ids(self, channel_id: int) -> frozenset[int]:
         """Return the environments a channel lists; they apply only when its scope is listed."""

@@ -18,14 +18,23 @@ from app.auth.errors import ValidationFailed
 from app.config import Settings
 from app.crypto.vault import Vault
 from app.db.repositories.activity_event import Outcome
+from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.db.repositories.clocked import format_timestamp
-from app.notifications import catalogue
+from app.db.repositories.scheduled_job import ScheduledJobRepository
+from app.notifications import catalogue, formats
 from app.notifications.catalogue import EventType
 from app.notifications.delivery import message_for
 from app.scheduler.model import RunResult
 from app.services import notifications as notification_module
-from app.services.activity import SUBSYSTEMS, ActivityRecorder, SubsystemActor, UserActor
+from app.services.activity import (
+    SUBSYSTEMS,
+    ActivityRecorder,
+    AnonymousActor,
+    SubsystemActor,
+    UserActor,
+)
 from app.services.notifications import ChannelInput, NotificationService, SubscriptionInput
+from app.subsystems import notification_sender as sender_module
 from app.subsystems.notification_sender import NotificationSender
 from tests.job_support import ADMIN
 from tests.notification_fixtures import (  # noqa: F401
@@ -36,7 +45,7 @@ from tests.notification_fixtures import (  # noqa: F401
     sinks,
     trusting,
 )
-from tests.notification_support import SMTP_PASSWORD, SMTP_USER
+from tests.notification_support import SMTP_PASSWORD, SMTP_USER, HttpReceiver, maximal_event
 from tests.scheduler.support import Rig, dispatch_of
 
 HMAC = "hmac-key-sentinel"
@@ -53,6 +62,22 @@ MORE_THAN_ONE_MESSAGE = 25
 FULL_MESSAGE = 20
 LINK_BASE = "https://dock.example.test"
 ABSENT_ENVIRONMENT = 4321
+RESTARTER = "stack-restarter"
+RULE_NAME = "nightly-prune"
+DELETED_USER_ID = 9999
+NAMELESS_DELETED_USER_ID = 9998
+DELETED_NAME = "gone-user"
+BURST = 25
+BURST_TIMEOUT_SECONDS = 30
+CAP = 20
+HELD = BURST - CAP
+TIGHT_CONTENT_LIMIT = 100
+CAPPED_LABEL = "User or role changed"
+MAXIMAL_EVENTS = 20
+ENOUGH_PASSES = 20
+SINGLE_PASS = 1
+WEBHOOK_PATH = "/hook"
+DISCORD_PATH = "/api/webhooks/1/token"
 
 STARTING_EVENTS: list[tuple[str, str, Outcome, str | None]] = [
     ("automation_run_failed", "automation_run_failed", "failure", "stack-restarter"),
@@ -253,7 +278,7 @@ async def test_a_due_event_is_sent_as_one_message_with_only_the_fixed_fields_and
     assert request.headers["x-dockmin-signature"].startswith("sha256=")
     assert sent["type"] == UNREACHABLE and sent["label"] == "Environment unreachable"
     assert sent["actor"] == {"type": "subsystem", "name": REFRESHER, "rule": None}
-    assert sent["target"] == {"type": "environment", "name": "prod-0"}
+    assert sent["target"] == {"type": "environment", "name": "prod", "id": str(bench.environment)}
     assert sent["environment"] == {"id": bench.environment, "name": "prod"}
     assert sent["link"] is None and DETAIL_NOTE not in request.content.decode()
     assert bench.outbox() == [] and bench.channel()["last_success_at"] is not None
@@ -317,9 +342,9 @@ async def test_twenty_five_events_arrive_as_two_messages_oldest_first(
 
     result = await bench.run()
 
-    names = [event["target"]["name"] for body in receiver.bodies() for event in body["events"]]
+    ids = [event["id"] for body in receiver.bodies() for event in body["events"]]
     assert receiver.sizes() == [FULL_MESSAGE, MORE_THAN_ONE_MESSAGE - FULL_MESSAGE]
-    assert names == [f"prod-{number}" for number in range(MORE_THAN_ONE_MESSAGE)]
+    assert ids == sorted(ids) and len(ids) == MORE_THAN_ONE_MESSAGE
     assert dict(result.detail)["delivered"] == 2 and bench.outbox() == []
 
 
@@ -401,7 +426,7 @@ async def test_the_failure_row_is_not_itself_notified_even_to_a_channel_subscrib
     assert bench.outbox() == [] and len(receiver.requests) == 3
 
 
-async def test_rows_with_the_same_number_of_tries_go_together_and_the_others_a_message_later(
+async def test_rows_with_the_same_number_of_tries_go_together_and_the_others_wait_for_the_next_run(
     rig: Rig, settings: Settings, vault: Vault
 ) -> None:
     receiver = Receiver()
@@ -413,9 +438,10 @@ async def test_rows_with_the_same_number_of_tries_go_together_and_the_others_a_m
     await bench.run()
 
     rows = {row["id"]: (row["attempts"], row["next_attempt_at"]) for row in bench.outbox()}
-    assert sorted(receiver.sizes()) == [1, 2]
+    assert receiver.sizes() == [2]
     assert rows[1] == rows[2] == (1, bench.due_after(FIRST_RETRY))
-    assert rows[3] == (2, bench.due_after(SECOND_RETRY))
+    assert rows[3][0] == 1
+    assert rows[3][1] <= format_timestamp(rig.clock())
 
 
 async def test_each_channels_result_is_recorded_on_its_own(
@@ -685,3 +711,331 @@ async def test_events_for_an_email_channel_arrive_as_one_message_over_starttls(
     assert mail.parsed()["Subject"] == "dockmin: 2 events"
     assert (mail.encrypted, mail.authenticated_as) == (True, SMTP_USER)
     assert bench.outbox() == []
+
+
+def discord_form(receiver: HttpReceiver) -> ChannelInput:
+    return ChannelInput(
+        name="chat",
+        kind="discord",
+        values={},
+        secrets={"webhook_url": SecretStr(receiver.url(DISCORD_PATH))},
+    )
+
+
+def event_ids_sent(receiver: HttpReceiver) -> list[int]:
+    return [
+        int(item["value"])
+        for request in receiver.requests
+        for embed in request.json()["embeds"]
+        for item in embed["fields"]
+        if item["name"] == "Event"
+    ]
+
+
+async def user_changes(rig: Rig, count: int) -> None:
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        async with asyncio.timeout(BURST_TIMEOUT_SECONDS):
+            for _ in range(count):
+                await recorder.record_event(
+                    UserActor(1),
+                    action="user_updated",
+                    target_type="user",
+                    target_id="1",
+                    result="success",
+                )
+
+
+def webhook_notes(body: dict[str, Any]) -> list[Any]:
+    return list(body["not_sent"])
+
+
+def discord_notes(body: dict[str, Any]) -> list[Any]:
+    return list(body["content"].splitlines()[1:])
+
+
+def _names_detail(action: str, target_id: str | None) -> dict[str, str] | None:
+    if action == "login":
+        return {"reason": "locked_out"}
+    if target_id == str(DELETED_USER_ID):
+        return {"name": DELETED_NAME}
+    return None
+
+
+async def test_a_target_is_named_by_its_rule_user_or_environment_and_looked_up_once_per_kind(
+    rig: Rig, settings: Settings, vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = Receiver()
+    kinds = {"automation_run_failed", "user_changed", "sign_in_refused", UNREACHABLE}
+    bench = await build(rig, settings, vault, receiver, event_types=kinds)
+    alice = rig.user("alice")
+    rule = await rig.rule(RULE_NAME, subsystem=RESTARTER)
+    rule_job = await rig.job(subsystem=RESTARTER, rule_id=rule)
+    plain_job = await rig.job(subsystem=REFRESHER, rule_id=None)
+    rule_actor = SubsystemActor(RESTARTER, rule)
+    plain_actor = SubsystemActor(REFRESHER, None)
+    lookups = {"rules": 0, "jobs": 0}
+    names, subsystems = AutomationRuleRepository.names, ScheduledJobRepository.subsystems
+
+    async def counted_names(self: AutomationRuleRepository, ids: Any) -> dict[int, str]:
+        lookups["rules"] += 1
+        return await names(self, ids)
+
+    async def counted_subsystems(self: ScheduledJobRepository, ids: Any) -> dict[int, str]:
+        lookups["jobs"] += 1
+        return await subsystems(self, ids)
+
+    monkeypatch.setattr(AutomationRuleRepository, "names", counted_names)
+    monkeypatch.setattr(ScheduledJobRepository, "subsystems", counted_subsystems)
+    events: list[tuple[SubsystemActor | UserActor | AnonymousActor, str, Outcome, str, str | None]]
+    events = [
+        (rule_actor, "automation_run_failed", "failure", "scheduled_job", str(rule_job)),
+        (rule_actor, "automation_run_failed", "failure", "scheduled_job", str(rule_job)),
+        (plain_actor, "automation_run_failed", "failure", "scheduled_job", str(plain_job)),
+        (UserActor(1), "user_updated", "success", "user", str(alice)),
+        (UserActor(1), "user_deleted", "success", "user", str(DELETED_USER_ID)),
+        (UserActor(1), "user_deleted", "success", "user", str(NAMELESS_DELETED_USER_ID)),
+        (AnonymousActor(), "login", "failure", "user", None),
+        (plain_actor, UNREACHABLE, "success", "environment", str(bench.environment)),
+    ]
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        for actor, action, result, target_type, target_id in events:
+            await recorder.record_event(
+                actor,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                result=result,
+                detail=_names_detail(action, target_id),
+            )
+
+    await bench.run()
+
+    uncapped, capped = receiver.bodies()
+    assert [event["target"]["name"] for event in uncapped["events"]] == [
+        RULE_NAME,
+        RULE_NAME,
+        REFRESHER,
+        "prod",
+    ]
+    assert [event["target"]["name"] for event in capped["events"]] == [
+        "alice",
+        DELETED_NAME,
+        "deleted user",
+        "no such account",
+    ]
+    assert lookups == {"rules": 2, "jobs": 2}
+
+
+async def test_twenty_maximal_events_to_discord_send_what_fits_and_the_rest_on_later_passes(
+    rig: Rig,
+    settings: Settings,
+    vault: Vault,
+    receivers: StartReceiver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver = await receivers()
+    monkeypatch.setattr(
+        sender_module,
+        "_notification_event",
+        lambda row, kind, link_base, target: maximal_event(id=row.event.id),
+    )
+    monkeypatch.setattr(sender_module, "MAX_PASSES", SINGLE_PASS)
+    bench = await build(rig, settings, vault, None, form=discord_form(receiver))
+    await bench.emit(MAXIMAL_EVENTS)
+    queued = sorted(row["event_id"] for row in rig.sql("SELECT event_id FROM notification_outbox"))
+
+    await bench.run()
+    fitted = len(receiver.requests[0].json()["embeds"])
+    left = bench.outbox()
+    monkeypatch.setattr(sender_module, "MAX_PASSES", ENOUGH_PASSES)
+    await bench.run()
+
+    assert 0 < fitted < MAXIMAL_EVENTS
+    assert [row["attempts"] for row in left] == [0] * (MAXIMAL_EVENTS - fitted)
+    assert sorted(event_ids_sent(receiver)) == queued
+    assert bench.outbox() == [] and bench.failures() == []
+
+
+async def test_a_retryable_failure_defers_only_the_events_the_message_carried(
+    rig: Rig,
+    settings: Settings,
+    vault: Vault,
+    receivers: StartReceiver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver = await receivers(status=503)
+    monkeypatch.setattr(
+        sender_module,
+        "_notification_event",
+        lambda row, kind, link_base, target: maximal_event(id=row.event.id),
+    )
+    monkeypatch.setattr(sender_module, "MAX_PASSES", SINGLE_PASS)
+    bench = await build(rig, settings, vault, None, form=discord_form(receiver))
+    await bench.emit(MAXIMAL_EVENTS)
+
+    result = await bench.run()
+
+    carried = len(receiver.requests[0].json()["embeds"])
+    rows = bench.outbox()
+    assert 0 < carried < MAXIMAL_EVENTS
+    assert dict(result.detail) == {"delivered": 0, "retried": 1, "failed": 0}
+    assert [row["attempts"] for row in rows] == [1] * carried + [0] * (MAXIMAL_EVENTS - carried)
+    assert {row["next_attempt_at"] for row in rows[:carried]} == {bench.due_after(FIRST_RETRY)}
+    assert bench.failures() == []
+
+
+async def test_a_burst_of_a_capped_type_is_held_at_twenty_and_the_next_message_states_the_rest(
+    rig: Rig, settings: Settings, vault: Vault, receivers: StartReceiver
+) -> None:
+    hook, chat = await receivers(status=503), await receivers(status=503)
+    bench = await build(
+        rig,
+        settings,
+        vault,
+        None,
+        form=webhook_form(name="hook", url=hook.url(WEBHOOK_PATH), hmac_key=HMAC),
+        event_types={"user_changed"},
+    )
+    discord = await bench.create_channel("discord", discord_form(chat), {"user_changed"})
+    await user_changes(rig, BURST)
+    held = "SELECT channel_id, event_type, count FROM notification_unsent_count ORDER BY channel_id"
+    queued = len(bench.outbox())
+
+    await bench.run()
+    kept = [tuple(row) for row in rig.sql(held)]
+    hook.status = chat.status = 204
+    rig.clock.jump(FIRST_RETRY.total_seconds())
+    before = len(hook.requests), len(chat.requests)
+    await bench.run()
+    rig.clock.jump(sender_module.INTERVAL_SECONDS)
+    await bench.run()
+    await user_changes(rig, 1)
+    rig.clock.jump(sender_module.INTERVAL_SECONDS)
+    await bench.run()
+
+    webhook_note = [{"type": "user_changed", "label": CAPPED_LABEL, "count": HELD}]
+    discord_note = [f"{HELD} more {CAPPED_LABEL} events not sent"]
+    assert queued == 2 * CAP
+    assert kept == [
+        (bench.channel_id, "user_changed", HELD),
+        (discord, "user_changed", HELD),
+    ]
+    assert webhook_notes(hook.requests[0].json()) == webhook_note
+    assert webhook_notes(hook.requests[before[0]].json()) == webhook_note
+    assert webhook_notes(hook.requests[-1].json()) == []
+    assert discord_notes(chat.requests[0].json()) == discord_note
+    assert discord_notes(chat.requests[before[1]].json()) == discord_note
+    assert discord_notes(chat.requests[-1].json()) == []
+    assert rig.sql(held) == [] and bench.outbox() == []
+    assert {request.target for request in hook.requests} == {WEBHOOK_PATH}
+    assert {request.target for request in chat.requests} == {DISCORD_PATH}
+
+
+async def test_uncapped_rows_go_first_and_never_share_a_message_with_capped_ones(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    bench = await build(rig, settings, vault, receiver, event_types={UNREACHABLE, "user_changed"})
+    await user_changes(rig, 2)
+    await bench.emit(2)
+
+    await bench.run()
+
+    sent = [[event["type"] for event in body["events"]] for body in receiver.bodies()]
+    assert sent == [[UNREACHABLE] * 2, ["user_changed"] * 2]
+    assert bench.outbox() == []
+
+
+async def test_a_capped_only_channel_gets_at_most_one_message_per_interval(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    bench = await build(rig, settings, vault, receiver, event_types={"user_changed"})
+    await user_changes(rig, 3)
+    await bench.run()
+    await user_changes(rig, 2)
+
+    await bench.run()
+    held_back = (receiver.sizes(), len(bench.outbox()))
+    rig.clock.jump(sender_module.INTERVAL_SECONDS)
+    await bench.run()
+
+    assert held_back == ([3], 2)
+    assert receiver.sizes() == [3, 2]
+    assert bench.outbox() == []
+
+
+async def test_a_failed_channel_is_not_tried_again_in_the_same_run(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    receiver.default_status = 503
+    bench = await build(rig, settings, vault, receiver)
+    await bench.emit(MORE_THAN_ONE_MESSAGE)
+
+    async with asyncio.timeout(BURST_TIMEOUT_SECONDS):
+        await bench.run()
+
+    attempts = [row["attempts"] for row in bench.outbox()]
+    assert len(receiver.requests) == 1
+    assert attempts == [1] * FULL_MESSAGE + [0] * (MORE_THAN_ONE_MESSAGE - FULL_MESSAGE)
+
+
+async def test_only_the_notes_the_message_showed_are_cleared(
+    rig: Rig,
+    settings: Settings,
+    vault: Vault,
+    receivers: StartReceiver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver = await receivers()
+    bench = await build(
+        rig, settings, vault, None, form=discord_form(receiver), event_types={UNREACHABLE}
+    )
+    for key, count in [("backup_sync_failed", 2), ("update_applied", 3)]:
+        rig.sql(
+            "INSERT INTO notification_unsent_count (channel_id, event_type, count) "
+            "VALUES (?, ?, ?)",
+            (bench.channel_id, key, count),
+        )
+    monkeypatch.setattr(formats, "DISCORD_CONTENT_LIMIT", TIGHT_CONTENT_LIMIT)
+    await bench.emit()
+
+    await bench.run()
+
+    assert len(discord_notes(receiver.requests[0].json())) == 1
+    assert [
+        tuple(row) for row in rig.sql("SELECT event_type, count FROM notification_unsent_count")
+    ] == [("update_applied", 3)]
+
+
+async def test_an_anonymous_actor_and_an_operator_command_are_named_in_the_message(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    bench = await build(
+        rig, settings, vault, receiver, event_types={"sign_in_refused", "user_changed"}
+    )
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        await recorder.record_event(
+            AnonymousActor(),
+            action="login",
+            target_type="user",
+            result="failure",
+            detail={"reason": "locked_out"},
+        )
+        await recorder.record_event(
+            AnonymousActor(), action="lockout_cleared", target_type="user", result="success"
+        )
+
+    await bench.run()
+
+    [body] = receiver.bodies()
+    anonymous = {"type": "anonymous", "name": "anonymous", "rule": None}
+    assert [(event["actor"], event["target"]["name"]) for event in body["events"]] == [
+        (anonymous, "no such account"),
+        (anonymous, "operator command"),
+    ]

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import io
+import json
 import logging
 import socket
 import ssl
@@ -17,6 +18,7 @@ from app import netcheck, netpolicy
 from app.logging import PINNED_CLIENT_LOGGERS
 from app.net_transport import policy_transport
 from app.notifications import delivery
+from app.notifications.content import Sent, UnsentNote
 from app.notifications.delivery import (
     DeliveryError,
     DiscordTarget,
@@ -37,7 +39,13 @@ from app.notifications.delivery import (
     validate_topic,
 )
 from tests.notification_fixtures import StartReceiver
-from tests.notification_support import EVENT_TIME, HttpReceiver, Received, sample_event
+from tests.notification_support import (
+    EVENT_TIME,
+    HttpReceiver,
+    Received,
+    maximal_event,
+    sample_event,
+)
 from tests.registry_client.loopback import Certificates, serve_not_tls
 
 HMAC_KEY = "hmac-key-sentinel"
@@ -114,7 +122,7 @@ def slack(receiver: HttpReceiver) -> HttpTarget:
 
 def check_slack(received: Received) -> None:
     assert received.target == "/services/T/B/token"
-    assert received.json()["text"].startswith("*dockmin: Update applied*")
+    assert received.json()["text"] == "dockmin: Update applied"
 
 
 def teams(receiver: HttpReceiver) -> HttpTarget:
@@ -229,6 +237,23 @@ async def test_a_reply_outside_2xx_is_a_status_failure_with_its_number(
 
     assert failure.code == f"status_{status}"
     assert failure.message == f"The receiver answered with HTTP status {status}."
+
+
+async def test_a_status_failure_reports_how_many_events_the_request_carried(
+    receivers: StartReceiver,
+) -> None:
+    receiver = await receivers(status=500)
+    events = [sample_event(id=number + 1) for number in range(MANY)]
+
+    with pytest.raises(DeliveryError) as raised:
+        async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+            await http.deliver(discord(receiver), events, channel_name=CHANNEL)
+
+    assert raised.value.carried == DISCORD_EMBED_CAP
+
+
+async def test_a_failure_before_any_rendering_carries_no_count() -> None:
+    assert DeliveryError("invalid_target").carried is None
 
 
 async def test_a_redirect_is_not_followed(receivers: StartReceiver) -> None:
@@ -534,3 +559,146 @@ def test_the_text_for_a_code_is_fixed_and_an_unknown_code_has_none() -> None:
     assert message_for("status_418").endswith("HTTP status 418.")
     with pytest.raises(ValueError, match="unknown"):
         message_for("status_999")
+
+
+MANY = 20
+DISCORD_EMBED_CAP = 10
+NOTE = UnsentNote("update_applied", "Update applied", 3)
+NOTE_LINE = "3 more Update applied events not sent"
+ENDPOINT = "https://hooks.example.test/path"
+
+
+def carried_in(body: bytes, kind: str) -> int:
+    match kind:
+        case "webhook":
+            return len(json.loads(body)["events"])
+        case "gotify":
+            return len(json.loads(body)["message"].split("\n\n"))
+        case "discord":
+            return len(json.loads(body)["embeds"])
+        case "teams":
+            card = json.loads(body)["attachments"][0]["content"]["body"]
+            return len([block for block in card if block["type"] == "Container"])
+        case "slack":
+            blocks = json.loads(body)["blocks"]
+            return len([block for block in blocks if "fields" in block])
+        case _:
+            return len(body.decode().split("\n\n"))
+
+
+PREPARED = [
+    pytest.param(WebhookTarget(ENDPOINT), "webhook", id="webhook"),
+    pytest.param(NtfyTarget(ENDPOINT, "alerts"), "ntfy", id="ntfy"),
+    pytest.param(GotifyTarget(ENDPOINT, SecretStr(TOKEN)), "gotify", id="gotify"),
+    pytest.param(DiscordTarget(SecretStr(ENDPOINT)), "discord", id="discord"),
+    pytest.param(SlackTarget(SecretStr(ENDPOINT)), "slack", id="slack"),
+    pytest.param(TeamsTarget(SecretStr(ENDPOINT)), "teams", id="teams"),
+]
+UNSENT_TARGETS = [
+    pytest.param(DiscordTarget(SecretStr(ENDPOINT)), id="discord"),
+    pytest.param(NtfyTarget(ENDPOINT, "alerts"), id="ntfy"),
+]
+
+
+@pytest.mark.parametrize(("target", "kind"), PREPARED)
+def test_prepare_returns_the_number_of_events_its_request_actually_carries(
+    target: HttpTarget, kind: str
+) -> None:
+    events = [maximal_event(id=number + 1) for number in range(MANY)]
+
+    request, sent = prepare(target, events, channel_name=CHANNEL, sent_at=EVENT_TIME)
+
+    assert sent.carried == carried_in(request.body, kind)
+    assert 1 <= sent.carried <= MANY
+
+
+@pytest.mark.parametrize(("target", "kind"), PREPARED)
+def test_prepare_carries_every_event_of_a_small_batch(target: HttpTarget, kind: str) -> None:
+    events = [sample_event(id=number + 1) for number in range(3)]
+
+    request, sent = prepare(target, events, channel_name=CHANNEL, sent_at=EVENT_TIME)
+
+    assert sent.carried == len(events) == carried_in(request.body, kind)
+
+
+@pytest.mark.parametrize(
+    ("make", "kind", "expected"),
+    [
+        pytest.param(webhook, "webhook", MANY, id="webhook"),
+        pytest.param(discord, "discord", DISCORD_EMBED_CAP, id="discord"),
+    ],
+)
+async def test_deliver_returns_the_count_of_events_the_receiver_got(
+    receivers: StartReceiver, make: Make, kind: str, expected: int
+) -> None:
+    receiver = await receivers()
+    events = [sample_event(id=number + 1) for number in range(MANY)]
+
+    async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+        sent = await http.deliver(make(receiver), events, channel_name=CHANNEL)
+
+    [received] = receiver.requests
+    assert sent.carried == expected == carried_in(received.body, kind)
+
+
+async def test_deliver_passes_unsent_notes_through_to_the_request(receivers: StartReceiver) -> None:
+    receiver = await receivers()
+
+    async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+        await http.deliver(webhook(receiver), [sample_event()], channel_name=CHANNEL, unsent=[NOTE])
+
+    [received] = receiver.requests
+    assert received.json()["not_sent"] == [
+        {"type": "update_applied", "label": "Update applied", "count": 3}
+    ]
+
+
+@pytest.mark.parametrize("target", UNSENT_TARGETS)
+def test_prepare_renders_an_unsent_note_into_the_request(target: HttpTarget) -> None:
+    request, _ = prepare(
+        target, [sample_event()], channel_name=CHANNEL, sent_at=EVENT_TIME, unsent=[NOTE]
+    )
+
+    assert NOTE_LINE in request.body.decode()
+
+
+@pytest.mark.parametrize("make", [discord, lambda receiver: NtfyTarget(receiver.url(), "alerts")])
+async def test_deliver_reports_the_unsent_notes_the_message_showed(
+    receivers: StartReceiver, make: Make
+) -> None:
+    receiver = await receivers()
+
+    async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+        sent = await http.deliver(
+            make(receiver), [sample_event()], channel_name=CHANNEL, unsent=[NOTE]
+        )
+
+    assert sent == Sent(carried=1, reported=(NOTE,))
+
+
+async def test_deliver_reports_only_the_unsent_notes_that_survived_a_cut(
+    receivers: StartReceiver,
+) -> None:
+    receiver = await receivers()
+    notes = [UnsentNote(f"type_{n}", f"Label {n} " + "l" * 150, 5) for n in range(MANY)]
+
+    async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+        sent = await http.deliver(
+            discord(receiver), [sample_event()], channel_name=CHANNEL, unsent=notes
+        )
+
+    [received] = receiver.requests
+    shown = received.json()["content"].count("events not sent")
+    assert 0 < shown < MANY
+    assert sent.reported == tuple(notes[:shown])
+
+
+async def test_the_webhook_actor_type_carries_an_anonymous_actor(receivers: StartReceiver) -> None:
+    receiver = await receivers()
+    event = sample_event(actor_type="anonymous", actor_name="203.0.113.9")
+
+    async with HttpDeliverer(clock=lambda: EVENT_TIME) as http:
+        await http.deliver(webhook(receiver), [event], channel_name=CHANNEL)
+
+    [received] = receiver.requests
+    assert received.json()["events"][0]["actor"]["type"] == "anonymous"

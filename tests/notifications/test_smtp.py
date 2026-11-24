@@ -12,6 +12,7 @@ from pydantic import SecretStr
 
 from app import netcheck
 from app.notifications import smtp
+from app.notifications.content import Sent, UnsentNote
 from app.notifications.delivery import DeliveryError
 from app.notifications.smtp import SmtpTarget, send_email, validate_target
 from tests.notification_fixtures import StartSink
@@ -256,3 +257,27 @@ def test_a_security_other_than_starttls_or_tls_is_refused(security: str) -> None
 
 def test_the_default_ports_are_587_for_starttls_and_465_for_tls() -> None:
     assert smtp.DEFAULT_PORTS == {"starttls": 587, "tls": 465}
+
+
+BATCH = 3
+NOTE_LINE = "3 more Update applied events not sent"
+
+
+async def test_send_email_returns_the_count_of_events_in_the_message_and_includes_unsent_notes(
+    sinks: StartSink, trusting: ssl.SSLContext
+) -> None:
+    sink = await sinks("starttls")
+    events = [sample_event(id=number + 1) for number in range(BATCH)]
+    note = UnsentNote("update_applied", "Update applied", 3)
+
+    sent = await send_email(
+        target_for(sink.port),
+        events,
+        sent_at=EVENT_TIME,
+        unsent=[note],
+        ssl_context=trusting,
+    )
+
+    [mail] = sink.messages
+    assert sent == Sent(carried=BATCH, reported=(note,))
+    assert NOTE_LINE in mail.text

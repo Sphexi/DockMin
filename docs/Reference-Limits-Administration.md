@@ -118,7 +118,17 @@ Receiving an import upload needs the free space in [Import limits](Reference-Lim
 |Channel name|100 characters|Notification channel|`The name is at most 100 characters.`|
 |Event types per channel|64|Notification channel|—|
 |Environments listed per channel|10,000; the page lists 500|Notification channel|—|
-|Events per message|20|Notification message|—|
+|Events per message|20; 10 for Discord|Notification message|Events beyond the limit stay queued for the next message|
+|Queued, unsent entries per channel and limited type|20, for the 10 limited types|Notification channel|The event is counted and the next message reports `<n> more <label> events not sent`|
+|Messages of limited types only, per channel|1 in 60 s; limited types never trigger an immediate send|Notification delivery|The entries wait for a later sender run|
+|Not-sent lines per message|One for each limited type with a count|Notification message|Lines that do not fit are left out|
+|Message body, ntfy|4096 UTF-8 bytes|Notification message|Optional fields, then events from the end, are left out|
+|Embed text, Discord|6000 UTF-16 units in titles, field names and field values; `content` 2000 UTF-16 units|Notification message|The same|
+|Header, Slack|150 characters|Notification message|The title is cut|
+|Section text and fields, Slack|3000 characters; 10 fields|Notification message|Optional fields are left out; the link is left out when it does not fit|
+|Card size, Microsoft Teams|28,000 bytes as JSON, counted as UTF-16|Notification message|Optional fields, then events from the end, are left out|
+|Link in a message|600 characters|Notification message|The link is left out|
+|Detail text sent|512 characters; names 256|Notification message|Cut|
 |Email recipients|10|Email channel|`Enter 1 to 10 plain mailbox addresses.`|
 |Email address|254 characters|Email channel|—|
 |Address|2048 characters|Notification channel|—|

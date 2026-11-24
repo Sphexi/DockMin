@@ -1,18 +1,21 @@
 """Queuing deliveries: in the event's transaction, per channel, scoped to environments."""
 
+import asyncio
 import json
 
 import pytest
 
-from app.db.repositories.activity_event import Outcome
+from app.db.engine import Session
+from app.db.repositories.activity_event import DetailValue, Outcome
 from app.db.repositories.notification_channel import NotificationChannelRepository
-from app.db.repositories.notification_outbox import NotificationOutboxRepository
+from app.db.repositories.notification_outbox import UNSENT_CAP, NotificationOutboxRepository
 from app.notifications import catalogue
 from app.notifications.catalogue import EventType
 from app.services import notifications as notification_service
 from app.services.activity import (
     SUBSYSTEMS,
     ActivityRecorder,
+    AnonymousActor,
     SubsystemActor,
     UserActor,
     install_notification_hook,
@@ -25,6 +28,10 @@ UPDATER = "container-updater"
 SENDER = "notification-sender"
 RECEIVER = "webhook-receiver"
 ABSENT_ENVIRONMENT = 9999
+REMOVED = "container_removed"
+LOGIN_ADDRESS = "192.0.2.7"
+BURST = 25
+BURST_TIMEOUT_SECONDS = 30
 
 STARTING_EVENTS: list[tuple[str, str, Outcome, str | None]] = [
     ("automation_run_failed", "automation_run_failed", "failure", "stack-restarter"),
@@ -76,6 +83,37 @@ async def emit(
             target_id="1",
             environment_id=environment_id,
             result=result,
+        )
+
+
+async def burst(rig: Rig, actor: UserActor, action: str, result: Outcome) -> None:
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        async with asyncio.timeout(BURST_TIMEOUT_SECONDS):
+            for _ in range(BURST):
+                await recorder.record_event(
+                    actor, action=action, target_type="user", target_id="1", result=result
+                )
+
+
+async def record_logins(rig: Rig, attempts: list[dict[str, DetailValue]]) -> None:
+    async with rig.database.session() as db:
+        for attempt in attempts:
+            await ActivityRecorder(db, rig.clock).record_event(
+                AnonymousActor(),
+                action="login",
+                target_type="user",
+                result="failure",
+                detail={"address": LOGIN_ADDRESS, **attempt},
+            )
+
+
+async def seed_unsent(db: Session, channel_id: int, counts: list[tuple[str, int]]) -> None:
+    for event_type, count in counts:
+        await db.execute(
+            "INSERT INTO notification_unsent_count (channel_id, event_type, count) "
+            "VALUES (?, ?, ?)",
+            (channel_id, event_type, count),
         )
 
 
@@ -336,3 +374,133 @@ async def test_a_row_whose_environment_was_deleted_under_it_is_scoped_by_the_env
     assert stored["environment_id"] is None
     assert json.loads(stored["detail"])["environment_id"] == str(ABSENT_ENVIRONMENT)
     assert queued(rig) == [(everywhere, "environment_unreachable")]
+
+
+async def test_a_removal_by_a_user_is_queued_and_the_same_removal_by_a_subsystem_is_not(
+    rig: Rig,
+) -> None:
+    channel = await add_channel(rig.database, rig.clock, "removals", [REMOVED])
+
+    await emit(rig, REMOVED, subsystem=None)
+    await emit(rig, REMOVED, subsystem=UPDATER)
+
+    assert event_count(rig) == 2
+    assert queued(rig) == [(channel, REMOVED)]
+    assert rig.sql("SELECT event_id FROM notification_outbox")[0]["event_id"] == 1
+
+
+async def test_a_capped_row_waits_for_the_sender_and_an_uncapped_row_wakes_it(
+    rig: Rig, poked: list[int]
+) -> None:
+    await add_channel(rig.database, rig.clock, "both", [REMOVED, "environment_unreachable"])
+
+    await emit(rig, REMOVED, subsystem=None)
+    waiting = list(poked)
+    await emit(rig, "environment_unreachable")
+
+    assert waiting == []
+    assert poked == [1]
+    assert len(queued(rig)) == 2
+
+
+async def test_enqueue_outside_a_transaction_is_refused(rig: Rig) -> None:
+    async with rig.database.session() as db:
+        outbox = NotificationOutboxRepository(db, rig.clock)
+
+        with pytest.raises(RuntimeError):
+            await outbox.enqueue(1, [REMOVED], None)
+
+
+async def test_unsubscribing_from_a_key_drops_its_unsent_count(rig: Rig) -> None:
+    channel_id = await add_channel(rig.database, rig.clock, "both", [REMOVED, "update_applied"])
+    async with rig.database.session() as db:
+        await seed_unsent(db, channel_id, [("update_applied", 3), (REMOVED, 5)])
+        async with db.transaction():
+            await NotificationChannelRepository(db, rig.clock).replace_subscriptions(
+                channel_id, [REMOVED]
+            )
+
+        assert await NotificationOutboxRepository(db, rig.clock).unsent_counts(channel_id) == [
+            (REMOVED, 5)
+        ]
+
+
+async def test_a_sign_in_failure_is_queued_only_when_it_placed_a_lock_or_names_a_refusal_reason(
+    rig: Rig,
+) -> None:
+    channel = await add_channel(rig.database, rig.clock, "sign-ins", ["sign_in_refused"])
+    attempts: list[dict[str, DetailValue]] = [
+        {"reason": "bad_password"},
+        {"reason": "bad_password", "locked": True},
+        {"reason": "unknown_user"},
+        {"reason": "unknown_user", "locked": True},
+        {"reason": "locked_out"},
+        {"reason": "server_busy"},
+    ]
+
+    await record_logins(rig, attempts)
+
+    rows = rig.sql("SELECT event_id, event_type FROM notification_outbox ORDER BY event_id")
+    assert event_count(rig) == len(attempts)
+    assert [(row["event_id"], row["event_type"]) for row in rows] == [
+        (2, "sign_in_refused"),
+        (4, "sign_in_refused"),
+        (5, "sign_in_refused"),
+    ]
+    assert {channel_id for channel_id, _ in queued(rig)} == {channel}
+
+
+async def test_clearing_unsent_counts_subtracts_what_was_reported_and_keeps_later_increments(
+    rig: Rig,
+) -> None:
+    channel_id = await add_channel(rig.database, rig.clock, "everything", [REMOVED])
+    loaded, grown, untouched = 3, 5, 2
+    async with rig.database.session() as db:
+        await seed_unsent(
+            db,
+            channel_id,
+            [("update_applied", loaded), (REMOVED, grown), ("backup_sync_failed", untouched)],
+        )
+        outbox = NotificationOutboxRepository(db, rig.clock)
+
+        await outbox.clear_unsent(channel_id, [("update_applied", loaded), (REMOVED, loaded)])
+
+        assert await outbox.unsent_counts(channel_id) == [
+            ("backup_sync_failed", untouched),
+            (REMOVED, grown - loaded),
+        ]
+
+
+async def test_a_burst_of_a_capped_type_is_held_at_twenty_per_channel_and_a_failure_type_is_not(
+    rig: Rig,
+) -> None:
+    capped, uncapped = "user_changed", "automation_run_failed"
+    both = [capped, uncapped]
+    first = await add_channel(rig.database, rig.clock, "first", both)
+    second = await add_channel(rig.database, rig.clock, "second", both)
+    failures_only = await add_channel(rig.database, rig.clock, "failures", [uncapped])
+    actor = UserActor(rig.user("ops"))
+    await burst(rig, actor, "user_updated", "success")
+    await burst(rig, actor, uncapped, "failure")
+
+    rows = rig.sql(
+        "SELECT channel_id, event_type, count(*) AS total FROM notification_outbox "
+        "GROUP BY channel_id, event_type ORDER BY channel_id, event_type"
+    )
+    async with rig.database.session() as db:
+        held = {
+            channel: await NotificationOutboxRepository(db, rig.clock).unsent_counts(channel)
+            for channel in (first, second, failures_only)
+        }
+    assert [(row["channel_id"], row["event_type"], row["total"]) for row in rows] == [
+        (first, uncapped, BURST),
+        (first, capped, UNSENT_CAP),
+        (second, uncapped, BURST),
+        (second, capped, UNSENT_CAP),
+        (failures_only, uncapped, BURST),
+    ]
+    assert held == {
+        first: [(capped, BURST - UNSENT_CAP)],
+        second: [(capped, BURST - UNSENT_CAP)],
+        failures_only: [],
+    }

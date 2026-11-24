@@ -60,6 +60,7 @@ Rows written by `container-updater` have actor the subsystem, category `automati
 |---|---|---|
 | `trigger`, `remote_digest` | `image_pulled` | `update`; the digest the registry reported |
 | `trigger`, `update_reason`, `reference` | `container_recreated` | `update`; `update_available` or `local_newer`; the canonical reference |
+| `image_before`, `image_after`, `digest_after` | `container_recreated` | The image id before and after the recreate; the digest of the new image. Each is written when known, including on a redeploy |
 | `verify_seconds`, `healthcheck`, `verified` | `container_recreated` | The automation's window; whether the container has a health check; whether verification passed |
 | `verify_failure`, `exit_code` | `container_recreated` failure rows | The verification failure; the exit code for `exited` |
 | `trigger`, `references_updated` | `stack_redeployed` | `update`; the number of references that changed. For a Swarm stack, the number of distinct references with a newer image |
@@ -151,10 +152,11 @@ Actions a run takes are attributed to the subsystem that owns the job. The sched
 | `job_run_interrupted` | The owning subsystem, its automation and the run | `scheduled_job` | A run is interrupted. Result `failure` | `reason`, `trigger` |
 | `automation_run_failed` | The owning subsystem, its automation and the run | `scheduled_job` | A run of an automation ended `failure`. Not written for a dry run | `reason`, `rule_id`, `rule_name` |
 | `automation_run_partial` | The owning subsystem, its automation and the run | `scheduled_job` | A run of an automation ended `partial`. Not written for a dry run. Result `failure` | `reason`, `rule_id`, `rule_name` |
+| `automation_run_succeeded` | The owning subsystem, its automation and the run | `scheduled_job` | A run of an automation ended `success` after attempting at least one action. Not written for a dry run. Raises the notification event of the same name | `attempted`: the number of actions attempted, `rule_id`, `rule_name` |
 | `environment_unreachable` | `environment-snapshot-refresher`; no automation, no run | `environment` | An environment's status moved to `unreachable` | `previous_status`, `failed_stage` when one was recorded |
 | `environment_reachable` | `environment-snapshot-refresher`; no automation, no run | `environment` | An environment's status moved to `reachable` | `previous_status`, `failed_stage` when one was recorded |
 
-- Skipped runs and successful runs write no scheduler-level event. Their run record is the record.
+- Skipped runs, dry runs and successful runs that attempted nothing write no scheduler-level event. Their run record is the record. A successful run that attempted at least one action writes `automation_run_succeeded`.
 - `job_run_interrupted` is written for subsystems that record events, and for a job whose subsystem is not available.
 - The snapshot refresher writes an event only when an environment's status moves between `reachable` and `unreachable`. `notification-sender` writes one only for a message it could not deliver.
 - A change that alters nothing, such as pausing a paused job again, records nothing.

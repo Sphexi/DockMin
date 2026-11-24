@@ -242,12 +242,12 @@ def check_gotify(received: Any) -> None:
 
 def check_discord(received: Any) -> None:
     assert received.target.startswith("/discord/")
-    assert received.json()["embeds"][0]["description"].startswith("**Test notification**")
+    assert received.json()["embeds"][0]["title"].startswith("Test notification")
 
 
 def check_slack(received: Any) -> None:
     assert received.target.startswith("/slack/")
-    assert received.json()["text"].startswith("*dockmin: Test notification*")
+    assert received.json()["text"] == "dockmin: Test notification"
 
 
 def check_teams(received: Any) -> None:

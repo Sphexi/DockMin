@@ -20,8 +20,9 @@ from pydantic import SecretStr
 from app import netpolicy
 from app.logging import get_logger
 from app.net_transport import policy_transport
-from app.notifications import content
-from app.notifications.content import NotificationEvent
+from app.notifications import formats
+from app.notifications.content import NotificationEvent, Sent, UnsentNote
+from app.notifications.formats import Fitted, Rendering
 from app.registry_client.tls import system_trust_context
 
 CONNECT_TIMEOUT: Final = 10.0
@@ -80,17 +81,14 @@ def message_for(code: str) -> str:
 
 
 class DeliveryError(Exception):
-    """A delivery that did not succeed; `code` is a product code and `message` its fixed text.
+    """A failed delivery: `code` is a product code, `carried` the events its message held."""
 
-    Codes: address_refused, dns, tcp, tls, certificate, timeout, protocol, invalid_target,
-    smtp_auth, smtp_refused, and status_<nnn> for a non-2xx reply.
-    """
-
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, carried: int | None = None) -> None:
         text = message_for(code)
         super().__init__(text)
         self.code = code
         self.message = text
+        self.carried = carried
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,24 +213,25 @@ def prepare(
     *,
     channel_name: str,
     sent_at: datetime,
-) -> PreparedRequest:
-    """Render the request for a target; raise ValueError when the target or events are unusable."""
+    unsent: Sequence[UnsentNote] = (),
+) -> tuple[PreparedRequest, Sent]:
+    """Render the request for a target and what it carries; raise ValueError if unusable."""
     match target:
         case WebhookTarget():
-            return _webhook(target, events, channel_name, sent_at)
+            return _webhook(target, events, channel_name, sent_at, unsent)
         case NtfyTarget():
-            return _ntfy(target, events)
+            return _ntfy(target, events, unsent)
         case GotifyTarget():
             validate_token(target.token.get_secret_value())
             url = _joined(target.server_url, "message")
             headers = (("X-Gotify-Key", target.token.get_secret_value()),)
-            return _json_request(url, headers, content.gotify_payload(events))
+            return _json_request(url, headers, formats.gotify_payload(events, unsent=unsent))
         case DiscordTarget():
-            return _chat(target.webhook_url, content.discord_payload(events))
+            return _chat(target.webhook_url, formats.discord_payload(events, unsent=unsent))
         case SlackTarget():
-            return _chat(target.webhook_url, content.slack_payload(events))
+            return _chat(target.webhook_url, formats.slack_payload(events, unsent=unsent))
         case TeamsTarget():
-            return _chat(target.webhook_url, content.teams_payload(events))
+            return _chat(target.webhook_url, formats.teams_payload(events, unsent=unsent))
 
 
 def classify_exception(exc: BaseException) -> str:
@@ -301,13 +300,17 @@ class HttpDeliverer:
         events: Sequence[NotificationEvent],
         *,
         channel_name: str,
-    ) -> None:
+        unsent: Sequence[UnsentNote] = (),
+    ) -> Sent:
         """Send the events as one message; raise DeliveryError unless the receiver answers 2xx."""
         try:
-            request = prepare(target, events, channel_name=channel_name, sent_at=self._clock())
+            request, sent = prepare(
+                target, events, channel_name=channel_name, sent_at=self._clock(), unsent=unsent
+            )
         except ValueError:
             raise DeliveryError("invalid_target") from None
-        await self._post(request)
+        await self._post(request, sent.carried)
+        return sent
 
     def _http_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -323,7 +326,7 @@ class HttpDeliverer:
             )
         return self._client
 
-    async def _post(self, request: PreparedRequest) -> None:
+    async def _post(self, request: PreparedRequest, carried: int) -> None:
         code: str | None = None
         try:
             client = self._http_client()
@@ -346,7 +349,7 @@ class HttpDeliverer:
             if 200 <= status < 300:
                 return
             code = f"status_{status}" if 100 <= status <= 599 else "protocol"
-        raise DeliveryError(code)
+        raise DeliveryError(code, carried)
 
 
 async def _exchange(client: httpx.AsyncClient, request: PreparedRequest) -> int:
@@ -365,9 +368,10 @@ def _webhook(
     events: Sequence[NotificationEvent],
     channel_name: str,
     sent_at: datetime,
-) -> PreparedRequest:
+    unsent: Sequence[UnsentNote],
+) -> tuple[PreparedRequest, Sent]:
     url = validate_endpoint_url(target.url)
-    body = content.webhook_body(channel_name, events, sent_at)
+    body, sent = _unpacked(formats.webhook_body(channel_name, events, sent_at, unsent=unsent))
     headers = [("Content-Type", "application/json")]
     if (target.header_name is None) != (target.header_value is None):
         raise ValueError("header name and value come as a pair")
@@ -377,13 +381,15 @@ def _webhook(
         headers.append((target.header_name, value))
     if target.hmac_key is not None:
         headers.append((SIGNATURE_HEADER, sign(target.hmac_key, body)))
-    return PreparedRequest(url, tuple(headers), body)
+    return PreparedRequest(url, tuple(headers), body), sent
 
 
-def _ntfy(target: NtfyTarget, events: Sequence[NotificationEvent]) -> PreparedRequest:
+def _ntfy(
+    target: NtfyTarget, events: Sequence[NotificationEvent], unsent: Sequence[UnsentNote]
+) -> tuple[PreparedRequest, Sent]:
     validate_topic(target.topic)
     url = _joined(target.server_url, target.topic)
-    message = content.ntfy_message(events)
+    message, sent = _unpacked(formats.ntfy_message(events, unsent=unsent))
     headers = [
         ("Content-Type", "text/plain; charset=utf-8"),
         ("Title", _header_text(message.title)),
@@ -393,19 +399,25 @@ def _ntfy(target: NtfyTarget, events: Sequence[NotificationEvent]) -> PreparedRe
         token = target.token.get_secret_value()
         validate_token(token)
         headers.append(("Authorization", f"Bearer {token}"))
-    return PreparedRequest(url, tuple(headers), message.body.encode("utf-8"))
+    return PreparedRequest(url, tuple(headers), message.body.encode("utf-8")), sent
 
 
-def _chat(webhook_url: SecretStr, payload: content.Rendering) -> PreparedRequest:
-    return _json_request(validate_endpoint_url(webhook_url.get_secret_value()), (), payload)
+def _chat(webhook_url: SecretStr, fitted: Fitted[Rendering]) -> tuple[PreparedRequest, Sent]:
+    return _json_request(validate_endpoint_url(webhook_url.get_secret_value()), (), fitted)
 
 
 def _json_request(
-    url: str, headers: tuple[tuple[str, str], ...], payload: content.Rendering
-) -> PreparedRequest:
-    return PreparedRequest(
-        url, (("Content-Type", "application/json"), *headers), content.encode_json(payload)
+    url: str, headers: tuple[tuple[str, str], ...], fitted: Fitted[Rendering]
+) -> tuple[PreparedRequest, Sent]:
+    payload, sent = _unpacked(fitted)
+    request = PreparedRequest(
+        url, (("Content-Type", "application/json"), *headers), formats.encode_json(payload)
     )
+    return request, sent
+
+
+def _unpacked[T](fitted: Fitted[T]) -> tuple[T, Sent]:
+    return fitted.rendering, Sent(fitted.carried, fitted.reported)
 
 
 def _joined(server_url: str, segment: str) -> str:

@@ -197,7 +197,7 @@ Category `user_action` unless the table says otherwise.
 
 | Action | Written by | Target | Detail keys |
 |---|---|---|---|
-| `login` | Sign-in | `user` | `address`, `method` (`password` or `jwt`). Failures: `reason`, `username` or `identity` |
+| `login` | Sign-in | `user` | `address`, `method` (`password` or `jwt`). Failures: `reason`, `username` or `identity`, and `locked` `true` on the failed attempt that places a lockout |
 | `logout` | Sign-out; an access platform session ended | `user` | `address`, `method`. Platform end: `reason` (`platform_assertion_ended`, `platform_identity_changed`, `session_replaced` or `password_sign_in_disabled`) |
 | `bootstrap` | First-run setup. Category `authentication` | `user`, the new administrator | `address`. Failure by an anonymous actor: `address`, `reason` (`bad_setup_token` or `validation_failed`) and, for `validation_failed`, `fields` |
 | `lockout_cleared` | `Lift the lock`; the `clear-lockout` command | `user` | `address`; the command records `source` and `subject` |
@@ -208,7 +208,8 @@ Category `user_action` unless the table says otherwise.
 | `token_created`, `token_revoked` | Create or revoke a token | The owner | `label`, `prefix`, `address` |
 | `user_created` | Create a user; a just-in-time account from an access platform | `user` | `role`, `address`; from an access platform also `method` |
 | `user_updated` | Username or role change; identity link | `user` | `old_role`, `new_role`, `address`; identity keys `external_identity_set`, `previous_external_identity`, `external_identity_cleared` |
-| `user_enabled`, `user_disabled`, `user_deleted` | Enable, disable, delete | `user` | `address` |
+| `user_enabled`, `user_disabled` | Enable, disable | `user` | `address` |
+| `user_deleted` | Delete | `user` | `name`, `address` |
 | `team_created`, `team_deleted` | Create, delete a team | `team` | `name` |
 | `team_renamed` | Rename | `team` | `old_name`, `new_name` |
 | `team_member_added` | Add a member | `team` | `user_id`, `leader` |

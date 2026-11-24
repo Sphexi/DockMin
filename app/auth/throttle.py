@@ -11,7 +11,11 @@ from functools import partial
 
 from app.db.engine import retry_busy
 from app.db.repositories.clocked import Clock, parse_timestamp
-from app.db.repositories.login_throttle import LoginThrottleRepository, ThrottleKind
+from app.db.repositories.login_throttle import (
+    LoginThrottle,
+    LoginThrottleRepository,
+    ThrottleKind,
+)
 from app.logging import get_logger
 
 logger = get_logger(__name__)
@@ -102,15 +106,19 @@ class LoginThrottleService:
                 remaining = max(remaining, math.ceil(left))
         return max(remaining, 0)
 
-    async def record_failure(self, username: str | None, address: str) -> None:
-        """Count a failure against both subjects, locking either that reaches the limit."""
+    async def record_failure(self, username: str | None, address: str) -> bool:
+        """Count a failure against both subjects; return whether it placed an enforced lock."""
+        placed = False
         for kind, subject in self._subjects(username, address):
-            await retry_busy(partial(self._increment, kind, subject))
+            _, locked_now = await retry_busy(partial(self._increment, kind, subject))
+            if locked_now and (kind != "address" or self._enforce_address):
+                placed = True
         try:
             await self._repository.delete_stale(window=self._window)
         except sqlite3.OperationalError:
             # Pruning is housekeeping; a conflict must not turn a counted attempt into an error.
             logger.debug("login_throttle_prune_skipped")
+        return placed
 
     async def settle_success(self, username: str, address: str) -> None:
         """Forget the username's failures and take back the address's count of this attempt.
@@ -143,7 +151,7 @@ class LoginThrottleService:
             subjects.append(("username", username_subject(username)))
         return subjects
 
-    async def _increment(self, kind: ThrottleKind, subject: str) -> None:
-        await self._repository.increment(
+    async def _increment(self, kind: ThrottleKind, subject: str) -> tuple[LoginThrottle, bool]:
+        return await self._repository.increment(
             kind, subject, max_failures=self._max_failures, window=self._window
         )

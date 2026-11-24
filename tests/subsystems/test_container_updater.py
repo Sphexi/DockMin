@@ -169,6 +169,9 @@ async def test_an_update_pulls_then_recreates_and_both_rows_name_the_rule_and_ru
     assert pulled["detail"]["remote_digest"] == digest(2)
     assert recreated["detail"]["update_reason"] == "update_available"
     assert recreated["detail"]["verified"] is True
+    assert recreated["detail"]["image_before"].startswith("sha256:")
+    assert recreated["detail"]["image_after"] != recreated["detail"]["image_before"]
+    assert recreated["detail"]["digest_after"] == digest(2)
     assert {row["actor_subsystem"] for row in world.rows()} == {UPDATER}
     assert counts(again)["up_to_date"] == 1
 
@@ -514,6 +517,8 @@ async def test_a_local_image_newer_than_the_container_recreates_without_a_pull(
     assert "pulled" not in detail and world.rows("image_pulled") == []
     [recreated] = world.rows("container_recreated")
     assert recreated["detail"]["update_reason"] == "local_newer"
+    assert recreated["detail"]["image_after"] == full_id(2)
+    assert recreated["detail"]["digest_after"] == digest(2)
 
 
 async def test_two_containers_on_one_reference_share_one_pull(world: World) -> None:
@@ -983,6 +988,9 @@ async def test_a_webhook_update_pulls_with_the_bound_set_and_attributes_its_rows
     assert (recreated["actor_subsystem"], recreated["rule_id"]) == (RECEIVER, rule_id)
     assert recreated["detail"]["trigger"] == "webhook"
     assert recreated["detail"]["webhook_action"] == "update"
+    assert recreated["detail"]["image_before"].startswith("sha256:")
+    assert recreated["detail"]["image_after"] != recreated["detail"]["image_before"]
+    assert recreated["detail"]["digest_after"] == digest(2)
     pending = await world.db.fetch_one("SELECT pending_calls FROM webhook")
     assert present(pending)["pending_calls"] == 0
 
@@ -1022,6 +1030,7 @@ async def test_a_webhook_redeploy_recreates_the_container_without_asking_the_reg
     assert recreated["actor_subsystem"] == RECEIVER
     assert recreated["detail"]["trigger"] == "webhook"
     assert recreated["detail"]["webhook_action"] == "redeploy"
+    assert recreated["detail"]["image_before"].startswith("sha256:")
 
 
 async def test_a_webhook_redeploy_dry_run_lists_the_names_it_would_redeploy(world: World) -> None:

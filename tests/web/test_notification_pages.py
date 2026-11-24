@@ -17,6 +17,7 @@ from app.auth.dependencies import get_activity, get_runtime
 from app.auth.services import AuthRuntime
 from app.db.engine import Session, get_session
 from app.db.repositories.notification_channel import NotificationChannelRepository
+from app.notifications.catalogue import CATALOGUE
 from app.services import assembly
 from app.services.activity import ActivityRecorder, SubsystemActor
 from app.services.notifications import NotificationService
@@ -43,6 +44,10 @@ UNPROCESSABLE = 422
 HTMX = {"HX-Request": "true"}
 WAIT_SECONDS = 20.0
 POLL_SECONDS = 0.05
+
+CAPPED_TYPES = [row.key for row in CATALOGUE if row.capped]
+CAPPED_LABELS = [row.label for row in CATALOGUE if row.capped]
+CAPPED_TYPE_COUNT = 10
 
 GETS = [
     "/notifications",
@@ -388,6 +393,24 @@ async def test_subscriptions_are_saved_from_the_catalogue_and_refused_for_an_unk
     assert page.status_code == OK and "Environment unreachable" in page.text
     assert unknown.status_code == UNPROCESSABLE and saved.status_code == SEE_OTHER
     assert sorted(r["event_type"] for r in stored) == ["automation_run_failed", "update_applied"]
+
+
+async def test_the_subscriptions_page_lists_the_capped_types_and_a_save_with_them_persists(
+    admin_client: AsyncClient, started_app: FastAPI
+) -> None:
+    await create(admin_client, "slack")
+
+    page = await admin_client.get("/notifications/1/subscriptions")
+    saved = await admin_client.post(
+        "/notifications/1/subscriptions",
+        data=csrf_form(admin_client, event_type=CAPPED_TYPES, environment_scope="all"),
+    )
+
+    stored = await rows(started_app, "SELECT event_type FROM notification_subscription")
+    assert len(CAPPED_TYPES) == CAPPED_TYPE_COUNT
+    assert all(label in page.text for label in CAPPED_LABELS)
+    assert saved.status_code == SEE_OTHER
+    assert sorted(r["event_type"] for r in stored) == sorted(CAPPED_TYPES)
 
 
 async def test_the_link_base_url_is_validated_and_stored_without_a_trailing_slash(
