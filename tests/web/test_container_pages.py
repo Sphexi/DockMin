@@ -54,6 +54,7 @@ REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 ARIA_LABEL = re.compile(r'aria-label="([^"]+)"')
 ALIAS = container_id(0xD1)
 SATELLITE = container_id(0xE1)
+HEALTHY = container_id(0xE2)
 OVER_THE_CAP = {"Content-Length": "999"}
 SECRETS = (SECRET_ENV_VALUE, SECRET_ARGUMENT, SECRET_LABEL_VALUE, URL_CREDENTIAL, BIND_SOURCE)
 ADMIN_TABS = ["?tab=labels", "?tab=mounts"]
@@ -103,6 +104,7 @@ async def test_the_list_renders_each_state_with_its_badges_ports_stack_and_offer
     container_host.add(
         container_id(0xE1), "markup", image="<img src=x onerror=alert(1)>", labels={"k": "<b>"}
     )
+    container_host.add(HEALTHY, "checked", health="healthy")
     page = await admin_client.get(containers(world))
     container_host.health_listing_status = 500
     without_health = await admin_client.get(containers(world))
@@ -112,20 +114,22 @@ async def test_the_list_renders_each_state_with_its_badges_ports_stack_and_offer
     assert without_health.status_code == OK
     assert "Health could not be read from this host" in without_health.text
     assert badges_of(without_health.text, DB) == ["Running"]
-    assert {id_: badges_of(page.text, id_) for id_ in (WEB, DB, CACHE, WORKER, JOB, WARM)} == {
+    ids = (WEB, DB, CACHE, WORKER, JOB, WARM, HEALTHY)
+    assert {id_: badges_of(page.text, id_) for id_ in ids} == {
         WEB: ["Running"],
         DB: ["Running", "Unhealthy"],
         CACHE: ["Paused"],
         WORKER: ["Restarting"],
         JOB: ["Exited"],
         WARM: ["Running", "Health starting"],
+        HEALTHY: ["Healthy"],
     }
     web = row_of(page.text, WEB)
     assert "8080-&gt;80/tcp" in web and "?stack=shop" in web
     assert 'aria-label="Stop web"' in web and 'aria-label="Start web"' not in web
     assert 'aria-label="Unpause cache"' in row_of(page.text, CACHE)
     assert 'aria-label="Start job"' in row_of(page.text, JOB)
-    assert "7 containers." in page.text
+    assert "8 containers." in page.text
     assert "engine-status-text" not in page.text
 
 
@@ -149,7 +153,7 @@ async def test_filters_paging_and_the_fragment_answer_from_the_server(
     assert "1 container matches these filters." in paused.text
     assert names_in(stopped.text) == ["job"]
     assert invalid.status_code == BAD_REQUEST and "Choose one of the listed states." in invalid.text
-    assert len(container_host.calls("GET", "/containers/json")) == 5 * 3
+    assert len(container_host.calls("GET", "/containers/json")) == 5 * 4
 
 
 async def test_an_unreachable_or_oversized_host_renders_an_error_state_without_internals(

@@ -308,6 +308,10 @@ def _port(port: PortView) -> PortModel:
     )
 
 
+def _listed_health(health: str | None) -> str | None:
+    return None if health == "healthy" else health
+
+
 def _summary_fields(row: ContainerRow) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -315,7 +319,7 @@ def _summary_fields(row: ContainerRow) -> dict[str, Any]:
         "names": list(row.names),
         "image": row.image,
         "state": row.state,
-        "health": row.health,
+        "health": _listed_health(row.health),
         "created_at": row.created_at,
         "ports": [_port(port) for port in row.ports],
         "stack": row.stack,
@@ -525,7 +529,7 @@ async def _state_after(
     except (NotFound, EnvironmentUnavailable, ContainerTooLarge):
         pass
     else:
-        state, health = row.state, row.health
+        state, health = row.state, _listed_health(row.health)
     return ActionModel(
         action=outcome.action,
         result=outcome.result,

@@ -4,9 +4,11 @@
 {# The text names the state, so the tone never carries it alone. #}
 {% macro container_state_badge(status, health=none) -%}
 {% set tone = {"running": "ok", "paused": "info", "restarting": "warn", "removing": "warn", "dead": "danger"}.get(status, "neutral") %}
-{{ badge(container_state_label(status), tone) }}
+{%- if status == "running" and health == "healthy" %}{{ badge("Healthy", "ok") }}
+{%- else %}{{ badge(container_state_label(status), tone) }}
 {%- if health == "unhealthy" %} {{ badge("Unhealthy", "danger") }}
 {%- elif health == "starting" %} {{ badge("Health starting", "info") }}
 {%- elif health == "healthy" %} {{ badge("Healthy", "ok") }}
+{%- endif %}
 {%- endif %}
 {%- endmacro %}

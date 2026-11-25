@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- A running container whose health check passes shows a `Healthy` badge in place of `Running` on the container list, the container page and the environment overview. A running container without a health check still shows `Running`. The overview now also shows `Health starting`. The JSON API still returns `health: null` for a healthy container.
+
 ## 0.4.3 - 2026-11-24
 
 ### Added

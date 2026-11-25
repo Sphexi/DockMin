@@ -148,7 +148,7 @@ Stack states:
 ### Stack grid and container table
 
 - The stack grid shows the managed stacks the viewer may see. Each tile holds the name, a state badge and `Compose` or `Swarm`, linked to the stack page. `and N more.` with an `All stacks` link follows when more exist. With none: `No stack is managed here that you can see.`
-- The container table has the columns `Name`, `Stack`, `Image`, `State` (with the health) and `Status`. `All N containers` opens the [container list](Usage-Containers#container-list). With none: `No container is running or stopped here that you can see.`
+- The container table has the columns `Name`, `Stack`, `Image`, `State` (with the health; `Healthy` replaces `Running`) and `Status`. `All N containers` opens the [container list](Usage-Containers#container-list). With none: `No container is running or stopped here that you can see.`
 - The sidebar links the environment's `Containers`, `Images`, `Volumes`, `Networks` and `Stacks` for every role, and its `Swarm` section on a Swarm manager.
 
 ## See also

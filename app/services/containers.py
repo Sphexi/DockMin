@@ -85,6 +85,7 @@ CONTAINER_STATES: tuple[str, ...] = (
     "dead",
 )
 HEALTH_FILTERS: tuple[str, ...] = ("unhealthy", "starting")
+HEALTH_BADGES: tuple[str, ...] = (*HEALTH_FILTERS, "healthy")
 STOPPED_FILTER = "stopped"
 STOPPED_STATES = frozenset({"exited", "created", "dead"})
 
@@ -794,7 +795,7 @@ class ContainerService:
         size = _check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        loaded = await self._load(actor, environment_id, criteria, kinds=HEALTH_FILTERS)
+        loaded = await self._load(actor, environment_id, criteria, kinds=HEALTH_BADGES)
         shown = ordering.window(loaded.entries, position, size)
         writable = {
             ref.resource_id
@@ -852,7 +853,9 @@ class ContainerService:
 
         EnvironmentUnavailable and ContainerListTooLarge when the host cannot be read.
         """
-        loaded = await self._load(actor, environment_id, _compile(ContainerFilters()))
+        loaded = await self._load(
+            actor, environment_id, _compile(ContainerFilters()), kinds=HEALTH_BADGES
+        )
         return ContainerListing(
             containers=tuple(
                 ContainerBrief(
@@ -1036,7 +1039,7 @@ class ContainerService:
             image=inspected.config.image or inspected.image,
             image_id=image_hex(inspected.image),
             state=state.status,
-            health=health if health in HEALTH_FILTERS else None,
+            health=health if health in HEALTH_BADGES else None,
             created_at=parse_engine_time(inspected.created) or _EPOCH,
             ports=ports,
             ports_hidden=ports_hidden,
@@ -1130,7 +1133,7 @@ class ContainerService:
                 summary=summary,
                 name=display_name(summary.names, summary.id),
                 health=next(
-                    (kind for kind in HEALTH_FILTERS if summary.id in flagged.get(kind, ())), None
+                    (kind for kind in HEALTH_BADGES if summary.id in flagged.get(kind, ())), None
                 ),
                 ref=ResourceRef(environment_id, "container", summary.id, summary.labels),
             )

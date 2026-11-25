@@ -58,7 +58,7 @@ The list is paged; the summary line gives the number of matching containers acro
 |---|---|---|
 | Select | Users holding write access to a container on the page | Checkbox for batch actions, on rows the user may change |
 | Container | All | Name (link to the container) and short id |
-| State | All | State badge; `Unhealthy` or `Health starting` when the health check reports it |
+| State | All | State badge; `Unhealthy` or `Health starting` beside it when the health check reports it. A running container whose health check passes shows `Healthy` in place of `Running` |
 | Image | All | Image reference |
 | Stack | All | Stack name (link to the list filtered by it); `Labels truncated` where a container's labels were cut |
 | Created | All | Age |
@@ -89,7 +89,7 @@ All filters combine; a container must match every one.
 
 ### Health
 
-The list reads health from two extra requests, so only `Unhealthy` and `Health starting` appear on list rows. When those requests fail and the listing succeeds, the list shows the notice `Health could not be read from this host. Health badges and the health filter are incomplete.`
+The list reads health from three extra requests, one each for `unhealthy`, `starting` and `healthy`. The health filter offers `unhealthy` and `starting`; `Running` on a row means the container has no health check or its health could not be read. When those requests fail and the listing succeeds, the list shows the notice `Health could not be read from this host. Health badges and the health filter are incomplete.`
 
 ## Container page
 

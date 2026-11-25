@@ -89,6 +89,7 @@ async def test_only_a_valid_bearer_token_is_accepted_not_a_session_and_the_host_
 async def test_an_administrator_lists_every_container_by_name_with_labels_and_pages_through_them(
     admin_api: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
+    container_host.boxes[WEB].health = "healthy"
     first = (await admin_api.get(base(world), params={"limit": 4})).json()
     second = (
         await admin_api.get(base(world), params={"limit": 4, "cursor": first["next_cursor"]})

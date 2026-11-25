@@ -66,7 +66,7 @@ IDLE = "idle"
 WINDOW = timedelta(hours=24)
 RULE_NAME = "Heal"
 NEGOTIATION = ("GET /_ping", "GET /version")
-CONTAINER_READS = 2
+CONTAINER_READS = 4
 
 
 @dataclass(slots=True)
@@ -419,14 +419,16 @@ async def test_the_page_reads_containers_with_their_health_images_and_services_o
     rig: Rig,
 ) -> None:
     await populate(rig)
+    rig.host.add(container_id(0x4E1), "checked", health="healthy", labels={})
 
-    await rig.overview()
+    data = await rig.overview()
 
     reads = [path for path in rig.host.paths() if path not in NEGOTIATION]
     assert sorted(set(reads)) == ["GET /containers/json", "GET /images/json", "GET /services"]
     assert reads.count("GET /containers/json") == CONTAINER_READS
     assert reads.count("GET /images/json") == 1
     assert reads.count("GET /services") == 1
+    assert {c.name: c.health for c in data.containers}["checked"] == "healthy"
 
 
 async def test_a_standalone_host_or_one_with_no_swarm_stack_makes_no_service_read(rig: Rig) -> None:
