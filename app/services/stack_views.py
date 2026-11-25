@@ -276,7 +276,8 @@ class ContextView:
 class ContainerEntry:
     """A container of a stack, named only when the viewer may see it.
 
-    stale_network is the reason the network it joins is stale, when it is.
+    stale_network is the reason the network it joins is stale, when it is. health is null for a
+    container without a health check and when health could not be read.
     """
 
     id: str
@@ -287,6 +288,7 @@ class ContainerEntry:
     image: str
     service: str | None
     stale_network: str | None = None
+    health: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ### Changed
 
-- A running container whose health check passes shows a `Healthy` badge in place of `Running` on the container list, the container page and the environment overview. A running container without a health check still shows `Running`. The overview now also shows `Health starting`. The JSON API still returns `health: null` for a healthy container.
+- A running container whose health check passes shows a `Healthy` badge in place of `Running` on the container list, the container page, the environment overview and the services table of a stack's Overview tab. A running container without a health check still shows `Running`. The environment overview now also shows `Health starting`, and the stack services table shows `Unhealthy` and `Health starting`; the stack page reads health with three extra container list requests. The JSON API still returns `health: null` for a healthy container.
 
 ## 0.4.3 - 2026-11-24
 

@@ -39,6 +39,7 @@ from app.services.access import (
     stack_of,
 )
 from app.services.authorisation import Authoriser
+from app.services.container_health import HEALTH_BADGES
 from app.services.container_names import display_name as display_name
 from app.services.container_names import parse_engine_time as parse_engine_time
 from app.services.container_names import short_id as short_id
@@ -85,7 +86,6 @@ CONTAINER_STATES: tuple[str, ...] = (
     "dead",
 )
 HEALTH_FILTERS: tuple[str, ...] = ("unhealthy", "starting")
-HEALTH_BADGES: tuple[str, ...] = (*HEALTH_FILTERS, "healthy")
 STOPPED_FILTER = "stopped"
 STOPPED_STATES = frozenset({"exited", "created", "dead"})
 

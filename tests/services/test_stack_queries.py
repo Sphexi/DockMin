@@ -193,8 +193,8 @@ async def test_a_detail_lists_services_and_visible_containers_and_counts_the_hid
         ),
         expected_digest=await digest_of(rig.access, stack_key(SHOP)),
     )
-    owner_box = project_box(rig.host, 1, SHOP, "web")
-    joiner_box = project_box(rig.host, 2, SHOP, "legacy")
+    owner_box = project_box(rig.host, 1, SHOP, "web", health="healthy")
+    joiner_box = project_box(rig.host, 2, SHOP, "legacy", health="unhealthy")
     joiner_box.host_config = {"NetworkMode": f"container:{owner_box.id}"}
     joiner_box.started_at = "2020-01-01T00:00:00.000000000Z"
     secret_box = project_box(rig.host, 3, SHOP, "web")
@@ -224,6 +224,11 @@ async def test_a_detail_lists_services_and_visible_containers_and_counts_the_hid
         joiner_box.name: "owner_restarted",
         secret_box.name: None,
     }
+    assert {c.name: c.health for service in admin.services for c in service.containers} == {
+        owner_box.name: "healthy",
+        joiner_box.name: "unhealthy",
+        secret_box.name: None,
+    }
     assert (reader.hidden_containers, admin.hidden_containers) == (1, 0)
     assert (owner.can_write, reader.can_write, admin.can_write) == (True, True, True)
     assert (owner.can_manage, admin.can_manage) == (False, True)
@@ -233,6 +238,20 @@ async def test_a_detail_lists_services_and_visible_containers_and_counts_the_hid
     }
     assert SECRET_SENTINEL not in repr(admin) + repr(owner) + repr(reader)
     assert admin.containers_available and admin.busy is None
+
+
+async def test_a_detail_whose_health_reads_fail_lists_its_containers_without_health(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    await seed_stack_row(rig, ENV_A, SHOP, TWO_SERVICES)
+    box = project_box(rig.host, 1, SHOP, "web", health="healthy")
+    rig.host.health_listing_status = 500
+
+    detail = await rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+
+    assert [(c.name, c.health) for s in detail.services for c in s.containers] == [(box.name, None)]
+    assert detail.containers_available
 
 
 async def test_a_read_holder_cannot_open_the_editor_or_the_access_panel_but_an_administrator_can(

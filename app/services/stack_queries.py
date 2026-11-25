@@ -54,6 +54,7 @@ from app.services.acting import Acting, is_administrator
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, ComposeStatus, build_target
 from app.services.container_actions import BusyView
+from app.services.container_health import read_health
 from app.services.containers import AccessPanel, build_access_panel, display_name, short_id
 from app.services.grantees import GranteeDirectory
 from app.services.guards import require_administrator
@@ -281,7 +282,9 @@ def _row_of(item: StackSummary | StoredStack) -> StackRow:
 
 
 def _entry_of(
-    container: ContainerSummary, stale: Mapping[str, StaleNetwork] | None = None
+    container: ContainerSummary,
+    stale: Mapping[str, StaleNetwork] | None = None,
+    health: Mapping[str, str] | None = None,
 ) -> ContainerEntry:
     found = None if stale is None else stale.get(container.id)
     return ContainerEntry(
@@ -293,6 +296,7 @@ def _entry_of(
         image=container.image[:MAX_NAME_CHARS],
         service=(container.labels.get(SERVICE_LABEL) or None),
         stale_network=None if found is None else found.reason,
+        health=None if health is None else health.get(container.id),
     )
 
 
@@ -1547,6 +1551,12 @@ class StackQueryService:
         except (EnvironmentUnavailable, EngineError):
             return {}
 
+    async def _health(self, environment_id: int) -> dict[str, str]:
+        try:
+            return await read_health(await self._hosts.client(environment_id))
+        except (EnvironmentUnavailable, EngineError):
+            return {}
+
     async def _services(
         self, actor: Principal, stack: StoredStack, declared: Mapping[str, str | None]
     ) -> tuple[tuple[ServiceView, ...], int, bool]:
@@ -1562,7 +1572,10 @@ class StackQueryService:
         except (EnvironmentUnavailable, ObjectTooLarge):
             available = False
         permitted = await permitted_container_ids(self._authoriser, actor, environment_id, members)
-        stale = await self._stale(environment_id, [c for c in members if c.id in permitted])
+        stale, health = await asyncio.gather(
+            self._stale(environment_id, [c for c in members if c.id in permitted]),
+            self._health(environment_id),
+        )
         by_service: dict[str, list[ContainerSummary]] = {}
         for container in members:
             by_service.setdefault(container.labels.get(SERVICE_LABEL) or "", []).append(container)
@@ -1576,7 +1589,9 @@ class StackQueryService:
                     name=service_name or "(unknown)",
                     image=image,
                     declared=service_name in declared,
-                    containers=tuple(_entry_of(c, stale) for c in seen[:MAX_SHOWN_CONTAINERS]),
+                    containers=tuple(
+                        _entry_of(c, stale, health) for c in seen[:MAX_SHOWN_CONTAINERS]
+                    ),
                     hidden=len(group) - len(seen),
                 )
             )

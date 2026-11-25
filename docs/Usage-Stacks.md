@@ -35,7 +35,7 @@ One name space exists per environment. A Compose project, a Swarm stack and a Sw
 
 ### Stack page
 
-The stack page has these tabs. The services table of the Overview tab has the columns `Service`, `Image` and `Containers`. Each container links to its page and shows its state, with a `Logs` link. `Not in the file` marks a service the file does not declare; `No container` and `{N} containers you cannot see` fill the rest.
+The stack page has these tabs. The services table of the Overview tab has the columns `Service`, `Image` and `Containers`. Each container links to its page and shows its state and health badges as on the [container list](Usage-Containers#container-list), with a `Logs` link. `Not in the file` marks a service the file does not declare; `No container` and `{N} containers you cannot see` fill the rest.
 
 | Tab | Content |
 |---|---|
