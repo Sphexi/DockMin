@@ -879,7 +879,13 @@ async def list_stacks(
 ) -> StackPageModel | JSONResponse:
     async def read() -> StackPageModel:
         page = await services.queries.page(
-            principal, environment_id, limit=limit, cursor=cursor, q=q, include_unmanaged=False
+            principal,
+            environment_id,
+            limit=limit,
+            cursor=cursor,
+            q=q,
+            include_unmanaged=False,
+            live=False,
         )
         return StackPageModel(
             items=[_stack(row) for row in page.items], next_cursor=page.next_cursor

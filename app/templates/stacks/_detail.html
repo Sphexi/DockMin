@@ -24,13 +24,13 @@
       {% if detail.can_write %}
       <a class="btn btn--compact" href="{{ route_path('environment_stack_edit', environment_id=environment_id, stack_name=row.name) }}">Edit</a>
       <a class="btn btn--compact btn--primary" href="{{ route_path('environment_stack_redeploy', environment_id=environment_id, stack_name=row.name) }}">Redeploy</a>
-      {% if row.status != "unknown" and row.status != "active" %}
+      {% if row.shown_status != "unknown" and row.shown_status != "active" %}
       {{ lifecycle_form(route_path('environment_stack_start', environment_id=environment_id, stack_name=row.name), "Start") }}
       {% endif %}
-      {% if row.status != "unknown" and row.status != "inactive" %}
+      {% if row.shown_status != "unknown" and row.shown_status != "inactive" %}
       {{ lifecycle_form(route_path('environment_stack_stop', environment_id=environment_id, stack_name=row.name), "Stop") }}
       {% endif %}
-      {% if row.status in ("active", "partial") and not own_stack %}
+      {% if row.shown_status in ("active", "partial") and not own_stack %}
       <a class="btn btn--compact" href="{{ route_path('environment_stack_restart', environment_id=environment_id, stack_name=row.name) }}">Restart</a>
       {% endif %}
       <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_stack_remove', environment_id=environment_id, stack_name=row.name) }}">Remove</a>

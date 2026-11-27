@@ -10,6 +10,7 @@ import yaml
 
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.db.repositories.environment_access import EnvironmentAccessRepository
+from app.db.repositories.stack import StackRepository
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
 from app.services.containers import short_id
@@ -157,6 +158,58 @@ async def test_a_bad_page_request_is_refused_and_the_unmanaged_read_can_be_skipp
     assert len(rig.host.requests) == before
     with pytest.raises(ValidationFailed):
         await rig.fresh().queries.page(ADMIN, ENV_A, cursor=BAD_CURSOR)
+
+
+async def recorded_running(rig: Rig, name: str) -> None:
+    seeded = await seed_stack_row(rig, ENV_A, name, TWO_SERVICES)
+    await StackRepository(rig.db, rig.registry.vault, rig.clock).record_operation(
+        seeded.stack_id, operation="adopt", outcome="success", status="active"
+    )
+
+
+async def test_the_list_and_the_detail_show_the_status_the_hosts_containers_show(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    for name in ("up", "halted", "half", "gone"):
+        await recorded_running(rig, name)
+    await seed_stack_row(rig, ENV_A, "fresh", TWO_SERVICES)
+    project_box(rig.host, 1, "up", "web")
+    project_box(rig.host, 2, "halted", "web", state="exited")
+    project_box(rig.host, 3, "half", "web")
+    project_box(rig.host, 4, "half", "worker", state="exited")
+
+    admin = await rig.fresh().queries.page(ADMIN, ENV_A)
+    recorded = await rig.fresh().queries.page(ADMIN, ENV_A, include_unmanaged=False, live=False)
+    detail = await rig.fresh().queries.detail(ADMIN, ENV_A, "halted")
+
+    assert {r.name: r.shown_status for r in admin.items} == {
+        "fresh": "unknown",
+        "gone": "inactive",
+        "half": "partial",
+        "halted": "inactive",
+        "up": "active",
+    }
+    assert {r.name: r.status for r in admin.items}["halted"] == "active"
+    assert {r.live_status for r in recorded.items} == {None}
+    assert (detail.row.status, detail.row.shown_status) == ("active", "inactive")
+
+
+async def test_a_list_whose_host_cannot_be_read_shows_the_recorded_status(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    await recorded_running(rig, "halted")
+    await control(rig.access, stack_key("halted"), level="read", users=(MEMBER.user_id,))
+    project_box(rig.host, 1, "halted", "web", state="exited")
+    rig.host.listing_status = ENGINE_ERROR_STATUS
+
+    admin = await rig.fresh().queries.page(ADMIN, ENV_A)
+    member = await rig.fresh().queries.page(MEMBER, ENV_A)
+
+    assert [r.shown_status for r in admin.items] == ["active"]
+    assert [r.shown_status for r in member.items] == ["active"]
+    assert admin.unmanaged_unavailable and not member.unmanaged_unavailable
 
 
 async def test_a_missing_stack_and_a_stack_the_caller_may_not_see_are_indistinguishable(

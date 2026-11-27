@@ -9,10 +9,11 @@
 {% set origin_labels = {"created": "Created here", "adopted": "Adopted"} %}
 
 {% macro status_badge(row) -%}
-{% if row.status == "active" -%}{{ badge("Running", "ok") }}
-{%- elif row.status == "partial" -%}{{ badge("Partly running", "warn") }}
-{%- elif row.status == "inactive" -%}{{ badge("Stopped", "neutral") }}
-{%- elif row.status == "error" -%}{{ badge("Error", "danger") }}
+{% set status = row.shown_status %}
+{%- if status == "active" -%}{{ badge("Running", "ok") }}
+{%- elif status == "partial" -%}{{ badge("Partly running", "warn") }}
+{%- elif status == "inactive" -%}{{ badge("Stopped", "neutral") }}
+{%- elif status == "error" -%}{{ badge("Error", "danger") }}
 {%- else -%}{{ badge("Not deployed" if row.last_operation is none else "Unknown", "neutral") }}
 {%- endif %}
 {%- endmacro %}

@@ -124,6 +124,12 @@ class StackRow:
     last_operation_at: str | None
     last_deployed_at: str | None
     changed_since_deploy: bool
+    live_status: StackStatus | None = None
+
+    @property
+    def shown_status(self) -> StackStatus:
+        """Return the status the host's containers show, or the recorded one when unread."""
+        return self.status if self.live_status is None else self.live_status
 
 
 @dataclass(frozen=True, slots=True)

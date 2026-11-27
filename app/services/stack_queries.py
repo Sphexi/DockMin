@@ -32,6 +32,7 @@ from app.db.repositories.stack import (
     StackKind,
     StackListRepository,
     StackRepository,
+    StackStatus,
     StackSummary,
     StoredStack,
     VariableWrite,
@@ -262,7 +263,22 @@ async def host_projects(client: EngineClient, *, namespaces: bool = True) -> fro
     )
 
 
-def _row_of(item: StackSummary | StoredStack) -> StackRow:
+def _live_status(
+    recorded: StackStatus, members: Sequence[ContainerSummary] | None
+) -> StackStatus | None:
+    if members is None:
+        return None
+    if not members:
+        return "inactive" if recorded in ("active", "partial") else None
+    running = sum(1 for container in members if container.state == "running")
+    if running == len(members):
+        return "active"
+    return "partial" if running else "inactive"
+
+
+def _row_of(
+    item: StackSummary | StoredStack, members: Sequence[ContainerSummary] | None = None
+) -> StackRow:
     return StackRow(
         environment_id=item.environment_id,
         name=item.name,
@@ -278,6 +294,7 @@ def _row_of(item: StackSummary | StoredStack) -> StackRow:
             item.inputs_digest,
             item.deployed_inputs_digest,
         ),
+        live_status=_live_status(item.status, members),
     )
 
 
@@ -303,6 +320,15 @@ def _entry_of(
 def _project_key(labels: Mapping[str, str]) -> str | None:
     value = labels.get(COMPOSE_PROJECT_LABEL)
     return canonical_stack_key(value) if value else None
+
+
+def _by_key(containers: Iterable[ContainerSummary]) -> dict[str, list[ContainerSummary]]:
+    grouped: dict[str, list[ContainerSummary]] = {}
+    for container in containers:
+        key = _project_key(container.labels)
+        if key is not None:
+            grouped.setdefault(key, []).append(container)
+    return grouped
 
 
 def _by_project[T: (Network, Volume)](
@@ -665,11 +691,13 @@ class StackQueryService:
         show_dismissed: bool = False,
         sort: str | None = None,
         direction: str | None = None,
+        live: bool = True,
     ) -> StackPage:
         """List the stacks the caller may see, by name unless `sort` says otherwise.
 
+        With `live`, each row also carries the status its containers on the host show.
         Administrators also get the unmanaged projects found on the host, unless
-        `include_unmanaged` is false, which skips reading the host. A dismissal hides its
+        `include_unmanaged` is false. The host is read only for either. A dismissal hides its
         project from that list; with `show_dismissed` the list holds only the dismissed projects.
         ValidationFailed keyed `cursor`, `limit`, `sort` or `dir` for a bad page request.
         """
@@ -700,14 +728,32 @@ class StackQueryService:
             next_cursor = ordering.encode(
                 str(last.sort_value), last.row_id, str(last.sort_value).casefold()
             )
-        items = tuple(_row_of(item) for item in page.items)
+        want_unmanaged = (
+            include_unmanaged and actor.is_administrator and cursor is None and needle is None
+        )
+        containers: list[ContainerSummary] | None = None
+        unavailable = False
+        if want_unmanaged or (live and page.items):
+            try:
+                containers = await read_project_containers(await self._hosts.client(environment_id))
+            except (EnvironmentUnavailable, ObjectTooLarge):
+                unavailable = want_unmanaged
+        grouped = _by_key(containers or ())
+        items = tuple(
+            _row_of(
+                item,
+                None
+                if containers is None or not live
+                else grouped.get(canonical_stack_key(item.name), ()),
+            )
+            for item in page.items
+        )
         unmanaged: tuple[UnmanagedProject, ...] = ()
         dismissed_hidden = 0
-        unavailable = False
-        if include_unmanaged and actor.is_administrator and cursor is None and needle is None:
+        if want_unmanaged and containers is not None:
             try:
                 unmanaged, dismissed_hidden = await self._unmanaged(
-                    environment_id, "dismissed" if show_dismissed else "active"
+                    environment_id, "dismissed" if show_dismissed else "active", containers
                 )
             except (EnvironmentUnavailable, ObjectTooLarge):
                 unavailable = True
@@ -850,9 +896,15 @@ class StackQueryService:
         raise ResourceNotFound("not found")
 
     async def _unmanaged(
-        self, environment_id: int, listing: _Listing
+        self,
+        environment_id: int,
+        listing: _Listing,
+        containers: Sequence[ContainerSummary] | None = None,
     ) -> tuple[tuple[UnmanagedProject, ...], int]:
-        """Return the projects of the listing, capped, and how many a dismissal covers."""
+        """Return the projects of the listing, capped, and how many a dismissal covers.
+
+        `containers` is the host's Compose-labelled container list when already read.
+        """
         client = await self._hosts.client(environment_id)
         names = await self._stacks.names(environment_id, kind="compose")
         managed = {canonical_stack_key(name) for name in names}
@@ -861,14 +913,17 @@ class StackQueryService:
             for held in await self._dismissals.dismissals(environment_id, "compose")
         }
         async with concurrent() as group:
-            containers_read = group.create_task(read_project_containers(client))
+            containers_read = (
+                None
+                if containers is not None
+                else group.create_task(read_project_containers(client))
+            )
             networks_read = group.create_task(labelled_networks(client))
             volumes_read = group.create_task(labelled_volumes(client))
-        grouped: dict[str, list[ContainerSummary]] = {}
-        for container in containers_read.result():
-            key = _project_key(container.labels)
-            if key is not None and key not in managed:
-                grouped.setdefault(key, []).append(container)
+        listed = containers if containers_read is None else containers_read.result()
+        grouped = {
+            key: members for key, members in _by_key(listed or ()).items() if key not in managed
+        }
         networks = _by_project(networks_read.result(), managed)
         volumes = _by_project(volumes_read.result(), managed)
         projects = [
@@ -905,10 +960,10 @@ class StackQueryService:
         environment = await self._hosts.environment(environment_id)
         variables = await variable_views(self._stacks, stack.id, actor, open_masks=open_masks)
         declared = await asyncio.to_thread(_declared_services, stack.compose_file)
-        services, hidden, available = await self._services(actor, stack, declared)
+        services, hidden, available, members = await self._services(actor, stack, declared)
         holder = self._locks.holder_of(stack_key(environment_id, name))
         return StackDetail(
-            row=_row_of(stack),
+            row=_row_of(stack, members if available else None),
             stack_id=stack.id,
             compose_file=stack.compose_file,
             compose_file_digest=stack.compose_file_digest,
@@ -1559,7 +1614,7 @@ class StackQueryService:
 
     async def _services(
         self, actor: Principal, stack: StoredStack, declared: Mapping[str, str | None]
-    ) -> tuple[tuple[ServiceView, ...], int, bool]:
+    ) -> tuple[tuple[ServiceView, ...], int, bool, list[ContainerSummary]]:
         environment_id = stack.environment_id
         key = canonical_stack_key(stack.name)
         members: list[ContainerSummary] = []
@@ -1595,7 +1650,8 @@ class StackQueryService:
                     hidden=len(group) - len(seen),
                 )
             )
-        return tuple(views), len(members) - sum(len(v.containers) for v in views), available
+        hidden = len(members) - sum(len(v.containers) for v in views)
+        return tuple(views), hidden, available, members
 
 
 @dataclass(frozen=True, slots=True)
