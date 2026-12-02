@@ -116,23 +116,25 @@ class ContainerStateRecorder:
         now = self._monotonic()
         self._flush_dropped_after_window(environment_id, state, now)
         change = state.classifier.classify(event)
-        if change is None or self._replayed(state, change):
+        if change is None:
             return
         self._refresh_services(environment_id, state, change, now)
         key = change.service_key if change.service_key in state.service_ids else None
         window_key = (key or change.container_id, change.action)
         window = state.windows.get(window_key)
-        if window is not None and now - window.recorded_at < WINDOW_SECONDS:
-            window.suppressed += 1
+        live = window if window and now - window.recorded_at < WINDOW_SECONDS else None
+        if self._replayed(state, change):
+            if live is None:
+                self._open_window(state, window_key, now)
+            return
+        if live is not None:
+            live.suppressed += 1
             return
         if len(state.queue) >= QUEUE_SIZE or not self._take_token(state, now):
             self._count_dropped(environment_id, state, now)
             return
         suppressed = 0 if window is None else window.suppressed
-        state.windows[window_key] = _Window(now)
-        state.windows.move_to_end(window_key)
-        while len(state.windows) > MAX_WINDOWS:
-            state.windows.popitem(last=False)
+        self._open_window(state, window_key, now)
         if suppressed:
             change.detail["suppressed"] = suppressed
         state.queue.append(change)
@@ -200,6 +202,13 @@ class ContainerStateRecorder:
         return (
             isinstance(stamp, int) and (change.container_id, change.action, stamp) in state.replayed
         )
+
+    @staticmethod
+    def _open_window(state: _Environment, window_key: _WindowKey, now: float) -> None:
+        state.windows[window_key] = _Window(now)
+        state.windows.move_to_end(window_key)
+        while len(state.windows) > MAX_WINDOWS:
+            state.windows.popitem(last=False)
 
     @staticmethod
     def _take_token(state: _Environment, now: float) -> bool:
