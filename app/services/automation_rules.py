@@ -34,7 +34,12 @@ from app.db.repositories.webhook import WebhookRepository
 from app.scheduler.loop import SchedulerBusy
 from app.scheduler.registry import HandlerRegistry
 from app.scheduler.schedules import Schedule, parse_schedule
-from app.services.access import COMPOSE_PROJECT_LABEL, ResourceKey, is_canonical_id
+from app.services.access import (
+    COMPOSE_PROJECT_LABEL,
+    SWARM_SERVICE_LABEL,
+    ResourceKey,
+    is_canonical_id,
+)
 from app.services.activity import SUBSYSTEMS, ActivityRecorder, audited, current_audit
 from app.services.authorisation import Authoriser
 from app.services.automation_quick_add import (
@@ -50,7 +55,6 @@ from app.services.automation_quick_add import (
     names_services,
     qualify,
 )
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.containers import ContainerService
 from app.services.jobs import (
     NOT_AVAILABLE,

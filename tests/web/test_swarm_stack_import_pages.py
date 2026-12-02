@@ -9,7 +9,9 @@ from httpx import AsyncClient
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.services.stack_import_store import SPOOL_DIRECTORY
+from tests.access_support import container_id
 from tests.auth_support import STANDARD_ID
+from tests.docker_engine.container_engine import Publish
 from tests.object_support import hidden_values, visible_text
 from tests.services.test_stack_import import (
     SWARM_FILE,
@@ -24,6 +26,7 @@ from tests.web.environment_support import World
 from tests.web.test_stack_import_pages import import_fields, rows, upload
 
 OK, SEE_OTHER, NOT_FOUND, UNPROCESSABLE = 200, 303, 404, 422
+HOST_MODE_PORT = 9000
 
 
 @pytest.fixture
@@ -61,10 +64,10 @@ def swarm_base(world: World) -> str:
     return f"/environments/{world.remote_id}/swarm/stacks"
 
 
-async def swarm_archive() -> bytes:
+async def swarm_archive(text: str = SWARM_FILE) -> bytes:
     return await build_archive(
         kind="swarm_stack",
-        text=SWARM_FILE,
+        text=text,
         name=SWARM_NAME,
         secrets=False,
         passphrase=None,
@@ -147,3 +150,28 @@ async def test_a_swarm_archive_is_reviewed_and_imported_and_its_deployment_start
     assert swarm_import_host.files_of(SWARM_VOLUME)[NOTE_FILE].data == NOTE
     [imported] = await rows(world, "stack_imported")
     assert imported["result"] == "success"
+
+
+async def test_the_imported_stacks_first_deployment_job_carries_the_collision_warnings(
+    admin_client: AsyncClient, world: World, swarm_import_host: SwarmImportDaemon
+) -> None:
+    path = f"{swarm_base(world)}/-/import"
+    swarm_import_host.add(container_id(1), "batch", publishes=[Publish(HOST_MODE_PORT)])
+    ports = f"    ports: [{{target: 80, published: {HOST_MODE_PORT}, mode: host}}]\n"
+    text = SWARM_FILE.replace("    image: busybox:latest\n", f"    image: busybox:latest\n{ports}")
+    uploaded = await upload(admin_client, world, await swarm_archive(text), path=path)
+    location = str(uploaded.headers["location"])
+    review = await admin_client.get(location)
+    fields = import_fields(
+        admin_client,
+        review,
+        **{"credential-0-reference": "busybox:latest", "credential-0-choice": "anonymous"},
+    ) | {"name": SWARM_NAME}
+
+    response = await admin_client.post(location, data=fields)
+    job_id = job_id_of(response)
+    await settle_stack_job(world.app, job_id)
+
+    outcome = world.app.state.engine.stack_jobs._jobs[job_id].outcome
+    assert outcome is not None and outcome.ok
+    assert any("batch" in warning for warning in outcome.result.warnings)

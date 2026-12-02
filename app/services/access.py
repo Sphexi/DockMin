@@ -20,6 +20,7 @@ __all__ = [
     "RESERVED_LABELS",
     "RESOURCE_TYPES",
     "SWARM_NAMESPACE_LABEL",
+    "SWARM_SERVICE_LABEL",
     "AccessLevel",
     "Controllable",
     "Decision",
@@ -38,10 +39,11 @@ __all__ = [
 
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 SWARM_NAMESPACE_LABEL = "com.docker.stack.namespace"
+SWARM_SERVICE_LABEL = "com.docker.swarm.service.id"
 
-# The two labels that place an object in a stack. Inheritance believes them, so only the product
-# may write them.
-RESERVED_LABELS = frozenset({COMPOSE_PROJECT_LABEL, SWARM_NAMESPACE_LABEL})
+# The labels that place an object in a stack or under a service. Inheritance believes them, so only
+# the product and the Swarm manager may write them.
+RESERVED_LABELS = frozenset({COMPOSE_PROJECT_LABEL, SWARM_NAMESPACE_LABEL, SWARM_SERVICE_LABEL})
 
 RESOURCE_TYPES: tuple[ResourceType, ...] = get_args(ResourceType)
 # Listed, not derived: a type added to ResourceType must be opted in here before it inherits a
@@ -79,6 +81,7 @@ class Reason(StrEnum):
     UNCONTROLLED_DENIED = "uncontrolled_denied"
     NO_ENVIRONMENT_ACCESS = "no_environment_access"
     LOCAL_SOCKET_READ_ONLY = "local_socket_read_only"
+    SERVICE_READ_ONLY = "service_read_only"
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +146,7 @@ class Decision:
     reasons: tuple[Reason, ...]
     control_id: int | None = None
     inherited_from: str | None = None
+    inherited_from_service: str | None = None
 
     @property
     def visible(self) -> bool:
@@ -174,9 +178,9 @@ def is_canonical_id(resource_type: ResourceType, resource_id: str) -> bool:
 class SubmittedLabels:
     """Labels a caller asked for on a new object.
 
-    Any creation path takes this type for what the caller supplied, so the two stack-membership
-    labels cannot reach Docker from a submission: a caller who could label an object into a stack
-    would inherit that stack's access.
+    Any creation path takes this type for what the caller supplied, so the reserved labels cannot
+    reach Docker from a submission: a caller who could label an object into a stack or a service
+    would inherit that object's access.
     """
 
     values: Mapping[str, str]
@@ -203,6 +207,7 @@ def evaluate(
     *,
     default: AccessLevel | None,
     inherited_from: str | None = None,
+    inherited_from_service: str | None = None,
 ) -> Decision:
     """Decide one object for one non-administrator from its control, or from the default.
 
@@ -214,7 +219,13 @@ def evaluate(
         return Decision(default, (Reason.UNCONTROLLED_DEFAULT,))
     if standing.is_administrators_only:
         # Wins over any grant still attached to the control.
-        return Decision(None, (Reason.ADMINISTRATORS_ONLY,), standing.control_id, inherited_from)
+        return Decision(
+            None,
+            (Reason.ADMINISTRATORS_ONLY,),
+            standing.control_id,
+            inherited_from,
+            inherited_from_service,
+        )
     reasons = tuple(
         reason
         for reason, held in (
@@ -226,5 +237,9 @@ def evaluate(
         if held
     )
     if not reasons:
-        return Decision(None, (Reason.NOT_GRANTED,), standing.control_id, inherited_from)
-    return Decision(standing.access_level, reasons, standing.control_id, inherited_from)
+        return Decision(
+            None, (Reason.NOT_GRANTED,), standing.control_id, inherited_from, inherited_from_service
+        )
+    return Decision(
+        standing.access_level, reasons, standing.control_id, inherited_from, inherited_from_service
+    )

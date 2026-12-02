@@ -11,11 +11,13 @@ With a grant, each container is decided in this order:
 | Order | Source | Result |
 |---|---|---|
 | 1 | The container's own resource control | Its grants decide |
-| 2 | The control of its stack, named by the label `com.docker.compose.project` or `com.docker.stack.namespace` | Inherited |
-| 3 | Neither | The default access policy for uncontrolled objects |
+| 2 | For a Swarm task container: the own control of its service, named by the label `com.docker.swarm.service.id`. Never for a container that carries `com.docker.compose.project` | Inherited, at read access at most |
+| 3 | The control of its stack, named by the label `com.docker.compose.project` or `com.docker.stack.namespace` | Inherited |
+| 4 | None of these | The default access policy for uncontrolled objects |
 
 - A stack is put under its creator's control when it is created. A redeploy recreates the stack's containers with the same project label, so the users who see the stack keep seeing them.
-- A control on a container overrides the stack's.
+- A control on a container overrides its service's and its stack's.
+- A task container reached through its service holds read access even when the service's control grants write. A service with no control of its own passes the decision to the stack control and the default. A service restricted to administrators hides its task containers from standard users.
 - A standard user can redeploy, start, stop or remove a stack only when every container of its project is visible and writable to them ([Stacks](Usage-Stacks#access-and-ownership)).
 - A container the user may not see is indistinguishable from one that does not exist. The list omits it and the total counts only visible containers.
 - A container the user may read but not change shows no action controls.

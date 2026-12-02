@@ -11,7 +11,7 @@ The form fields of a Swarm service, and the host, security, resource limit and l
 | Command | Replaces the image's command. Split as a POSIX shell would. At most 4096 characters |
 | Environment variables | At most 100 rows of name and value. A name is at most 255 characters without `=` or NUL; names are unique; a value has no NUL. Names and values together at most 64 KiB |
 | Labels | At most 64 rows. A key is at most 255 characters without control characters; keys are unique. Service, container and mount-volume labels together at most 64 KiB |
-| Reserved labels | `com.docker.compose.project` and `com.docker.stack.namespace` are refused, whatever their case and surrounding whitespace: `This label is set by the product and cannot be supplied.` |
+| Reserved labels | `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused, whatever their case and surrounding whitespace: `This label is set by the product and cannot be supplied.` |
 | Published ports | At most 64 rows. Container port 1 to 65535. Published port 1 to 65535, blank for Swarm to choose. Protocol `tcp`, `udp` or `sctp`. A published port and protocol pair is used once |
 | Port mode | `ingress` (default) or `host`. Mode `ingress` needs the `vip` endpoint mode |
 | Endpoint mode | `vip` (default) or `dnsrr` |

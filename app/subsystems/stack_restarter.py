@@ -14,11 +14,10 @@ from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.db.repositories.stack import StackRepository
 from app.scheduler.model import RunFailed, RunResult
 from app.self_identity import SelfIdentitySource, no_identity
-from app.services.access import is_canonical_id
+from app.services.access import SWARM_SERVICE_LABEL, is_canonical_id
 from app.services.acting import AutomationAuthority
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectKey
 from app.services.stack_deploy import in_project

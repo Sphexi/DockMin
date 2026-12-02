@@ -28,7 +28,8 @@ Four checks apply in this order. A hidden object is reported as not found. An ac
 | Controlled objects | Containers, Swarm services, configs, secrets, networks, volumes and stacks. A control holds a visibility, an access level, an owner, and user and team grants ([Access panel](#access-panel)) |
 | Visibility | `restricted` (specific users and teams), `public` (everyone who can sign in) or `administrators_only` |
 | Access level | One level for the whole control, `read` or `write`. Every holder of access through it has that level |
-| Inheritance | A container, Swarm service, config, secret, network or volume with no control of its own takes the control of the stack named by its `com.docker.compose.project` or `com.docker.stack.namespace` label. |
+| Inheritance | A container, Swarm service, config, secret, network or volume with no control of its own takes the control of the stack named by its `com.docker.compose.project` or `com.docker.stack.namespace` label. A task container takes its service's control first ([Visibility](Usage-Containers#visibility)) |
+| Reserved labels | `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused on every submission that supplies labels for a new object, so a caller cannot place an object under a stack or a service |
 | Objects no control covers | Visible to administrators only. No page changes this default |
 | Teams | A grant to a team reaches every member. Leaving a team removes the access held through it |
 | Create | A standard user needs a grant on the environment to create objects. In a local socket environment they cannot create ([Local socket read ceiling](#local-socket-read-ceiling)) |
@@ -48,6 +49,7 @@ Four checks apply in this order. A hidden object is reported as not found. An ac
 | `uncontrolled_default` | No control covers the object and the default gives access |
 | `uncontrolled_denied` | No control covers the object and the default gives none |
 | `no_environment_access` | The environment gate refused |
+| `service_read_only` | The access was capped at read because it was inherited from the service of a task container. The page reads `Inherited from the service {name}.`, with the service id when the service is not visible to the page |
 | `local_socket_read_only` | The access was capped at read ([Local socket read ceiling](#local-socket-read-ceiling)) |
 
 ## Access panel

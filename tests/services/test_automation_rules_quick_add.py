@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.access import COMPOSE_PROJECT_LABEL
+from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
 from app.services.assembly import JobServices
 from app.services.authorisation import Authoriser
 from app.services.automation_quick_add import QuickAddObject
@@ -19,7 +19,6 @@ from app.services.automation_rules import (
     PRUNE_NEEDS_ADMINISTRATOR,
     PanelRules,
 )
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.subsystems.base import Subsystem
 from tests.access_support import service_id
 from tests.auth_support import ADMIN_ID, STANDARD_ID

@@ -22,7 +22,7 @@ Docker's own error text is shown to administrators only, under the message, in a
 | `The stack {name} contains the container dockmin runs in. It cannot be exported from dockmin.` | A Swarm stack export names the service that runs dockmin | See [dockmin's own service](Usage-Swarm-Services#dockmins-own-service) |
 | `The confirmation was incomplete. Review it again.` (title `Check the request`) | A confirmation was submitted without its review values | Choose `Review again` |
 | `The manager node of this environment could not be determined.` | `Run on this manager node` could not read the connected manager's id | See [Form fields](Usage-Swarm-Services-Create-Fields#form-fields) |
-| `This label is set by the product and cannot be supplied.` | A label is `com.docker.compose.project` or `com.docker.stack.namespace` | See [Form fields](Usage-Swarm-Services-Create-Fields#form-fields) |
+| `This label is set by the product and cannot be supplied.` | A label is `com.docker.compose.project`, `com.docker.stack.namespace` or `com.docker.swarm.service.id` | See [Form fields](Usage-Swarm-Services-Create-Fields#form-fields) |
 | `A command is required.` | Health check mode `CMD` or `CMD-SHELL` without a command | See [Container settings](Usage-Swarm-Services-Create#container-settings) |
 | `Choose CMD or CMD-SHELL to give a command.` | A health check command with another mode | See [Container settings](Usage-Swarm-Services-Create#container-settings) |
 | `A capability cannot be both added and dropped.` | The same capability in both lists | See [Host, security and logging settings](Usage-Swarm-Services-Create-Fields#host-security-and-logging-settings) |

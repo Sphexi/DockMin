@@ -46,6 +46,7 @@ class SwarmStackOutcome:
     kept: tuple[str, ...] = ()
     unchanged: tuple[str, ...] = ()
     unpinned: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
     failed_object: str | None = None
     interrupted: bool = False
     volumes_kept: int = 0

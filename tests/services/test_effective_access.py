@@ -3,9 +3,9 @@
 import pytest
 
 from app.auth.errors import PermissionDenied, UserNotFound
-from app.services.access import Reason, ResourceKey
+from app.services.access import SWARM_SERVICE_LABEL, Reason, ResourceKey
 from app.services.assembly import AccessServices
-from app.services.effective_access import EffectiveAccess
+from app.services.effective_access import AccessExplanation, EffectiveAccess
 from tests.access_support import (
     ADMIN,
     ENV_A,
@@ -19,6 +19,7 @@ from tests.access_support import (
     compose_labels,
     container_key,
     control,
+    service_id,
     stack_key,
     team_of,
 )
@@ -140,3 +141,47 @@ async def test_explaining_a_user_who_does_not_exist_is_not_found(
 ) -> None:
     with pytest.raises(UserNotFound):
         await access.effective.explain(ADMIN, UNKNOWN_USER_ID, ENV_A, "container", listing)
+
+
+SERVICE_ID = service_id(9)
+SERVICE_NAME = "web"
+TASK = container_key(9)
+TASK_LABELS = {SWARM_SERVICE_LABEL: SERVICE_ID}
+
+
+async def explained_task(
+    access: AccessServices, names: dict[str, str] | None = None
+) -> AccessExplanation:
+    service = ResourceKey(ENV_A, "service", SERVICE_ID)
+    await control(access, service, level="write", users=(STANDARD_ID,))
+    result = await access.effective.explain(
+        ADMIN,
+        STANDARD_ID,
+        ENV_A,
+        "container",
+        [ListedObject.of(TASK, TASK_LABELS)],
+        service_names=names,
+    )
+    return result.entries[0]
+
+
+async def test_a_task_container_is_explained_as_inheriting_from_the_named_service(
+    access: AccessServices,
+) -> None:
+    entry = await explained_task(access, {SERVICE_ID: SERVICE_NAME})
+
+    assert (entry.level, entry.inherited_from, entry.inherited_from_service) == (
+        "read",
+        None,
+        SERVICE_ID,
+    )
+    assert entry.inherited_from_service_name == SERVICE_NAME
+    assert Reason.SERVICE_READ_ONLY in entry.reasons
+
+
+async def test_a_task_container_names_its_service_by_id_when_the_name_is_not_visible(
+    access: AccessServices,
+) -> None:
+    entry = await explained_task(access)
+
+    assert entry.inherited_from_service_name == SERVICE_ID

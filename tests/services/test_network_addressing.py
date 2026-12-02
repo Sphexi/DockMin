@@ -7,15 +7,18 @@ import pytest
 
 from app.docker_engine.models import Network
 from app.services.network_addressing import (
+    MAX_OPTIONS,
     OFFERED_DRIVERS,
     STANDARD_OPTIONS,
     AddressingInvalid,
     NetworkRequest,
+    PluginDrivers,
     Pool,
     is_id_shaped,
     overlapping,
     parse_network_form,
     parse_static_address,
+    plugin_drivers_of,
     pools_of,
     restricted_network_options,
 )
@@ -36,12 +39,26 @@ def form(**fields: str) -> dict[str, str]:
 
 
 def parsed(environment_type: str | None = None, **fields: str) -> NetworkRequest:
-    return parse_network_form(form(**fields), environment_type=environment_type)
+    return parse_network_form(form(**fields), environment_type=environment_type, plugins=None)
 
 
 def refused_fields(environment_type: str | None = None, **fields: str) -> dict[str, str]:
     with pytest.raises(AddressingInvalid) as refused:
-        parse_network_form(form(**fields), environment_type=environment_type)
+        parse_network_form(form(**fields), environment_type=environment_type, plugins=None)
+    return refused.value.errors
+
+
+def parsed_with(
+    plugins: PluginDrivers | None, fields: dict[str, str], environment_type: str | None = None
+) -> NetworkRequest:
+    return parse_network_form(form(**fields), environment_type=environment_type, plugins=plugins)
+
+
+def refused_with(
+    plugins: PluginDrivers | None, fields: dict[str, str], environment_type: str | None = None
+) -> dict[str, str]:
+    with pytest.raises(AddressingInvalid) as refused:
+        parse_network_form(form(**fields), environment_type=environment_type, plugins=plugins)
     return refused.value.errors
 
 
@@ -694,3 +711,138 @@ def test_pools_of_reads_at_most_sixty_four_entries() -> None:
 )
 def test_is_id_shaped_matches_a_64_hex_or_25_base_36_name_only(name: str, expected: bool) -> None:
     assert is_id_shaped(name) is expected
+
+
+WEAVE = "weave:latest"
+PLUGINS = PluginDrivers(network=(WEAVE,), ipam=("infoblox",))
+OFFERED_MESSAGE = "Choose one of the offered drivers."
+MAX_PLUGIN_NAMES = 64
+
+
+def test_plugin_names_drop_builtins_invalid_spellings_and_duplicates_and_sort() -> None:
+    drivers = plugin_drivers_of(
+        ["weave:latest", "bridge", "overlay", "none", "bad name", "", "acme", "acme"],
+        ["infoblox", "default", "-bad", "acme"],
+    )
+
+    assert drivers.network == ("acme", WEAVE)
+    assert drivers.ipam == ("acme", "infoblox")
+
+
+def test_plugin_names_are_capped_after_sorting() -> None:
+    names = [f"p{index:03d}" for index in range(MAX_PLUGIN_NAMES + 5)]
+
+    drivers = plugin_drivers_of(names, names)
+
+    assert drivers.network == tuple(names[:MAX_PLUGIN_NAMES])
+    assert drivers.ipam == tuple(names[:MAX_PLUGIN_NAMES])
+
+
+def test_an_offered_plugin_driver_is_a_plugin_request_that_needs_no_subnet() -> None:
+    request = parsed_with(PLUGINS, {"driver": WEAVE})
+
+    assert (request.driver, request.driver_kind, request.pools) == (WEAVE, "plugin", ())
+
+
+def test_a_builtin_driver_keeps_the_builtin_kind_and_the_default_ipam_driver() -> None:
+    request = parsed_with(PLUGINS, {})
+
+    assert (request.driver_kind, request.ipam_driver, dict(request.ipam_options)) == (
+        "builtin",
+        "default",
+        {},
+    )
+
+
+@pytest.mark.parametrize("plugins", [None, PluginDrivers()])
+def test_a_plugin_driver_is_refused_when_none_are_offered(plugins: PluginDrivers | None) -> None:
+    assert refused_with(plugins, {"driver": WEAVE}) == {"driver": OFFERED_MESSAGE}
+
+
+def test_a_plugin_driver_that_is_not_installed_is_refused() -> None:
+    assert refused_with(PLUGINS, {"driver": "other:latest"}) == {"driver": OFFERED_MESSAGE}
+
+
+@pytest.mark.parametrize("driver", ["host", "none", "null"])
+def test_a_builtin_that_is_not_selectable_is_refused_even_if_a_plugin_claims_it(
+    driver: str,
+) -> None:
+    claimed = PluginDrivers(network=(driver,))
+
+    assert refused_with(claimed, {"driver": driver}) == {"driver": OFFERED_MESSAGE}
+
+
+def test_a_plugin_driver_cannot_be_made_attachable() -> None:
+    fields = refused_with(PLUGINS, {"driver": WEAVE, "attachable": "on"}, SWARM)
+
+    assert fields == {"attachable": "Only overlay networks can be made attachable."}
+
+
+@pytest.mark.parametrize("text", ["", "default"])
+def test_the_default_ipam_driver_needs_no_plugin_list(text: str) -> None:
+    assert parsed(ipam_driver=text).ipam_driver == "default"
+
+
+def test_an_offered_ipam_driver_is_accepted() -> None:
+    assert parsed_with(PLUGINS, {"ipam_driver": "infoblox"}).ipam_driver == "infoblox"
+
+
+@pytest.mark.parametrize("plugins", [None, PLUGINS])
+def test_an_ipam_driver_outside_the_offered_list_is_refused(plugins: PluginDrivers | None) -> None:
+    assert refused_with(plugins, {"ipam_driver": "unknown"}) == {"ipam_driver": OFFERED_MESSAGE}
+
+
+def test_ipam_option_rows_are_parsed_trimmed_and_kept_apart_from_driver_options() -> None:
+    request = parsed(
+        **option(0, MTU, "1400"),
+        **{"ipam-option-0-key": " vlan ", "ipam-option-0-value": " 12 "},
+    )
+
+    assert dict(request.options) == {MTU: "1400"}
+    assert dict(request.ipam_options) == {"vlan": "12"}
+
+
+def test_an_ipam_option_key_outside_the_grammar_is_refused_on_its_row() -> None:
+    fields = refused_fields(**{"ipam-option-2-key": "-bad", "ipam-option-2-value": "x"})
+
+    assert list(fields) == ["ipam-option-2-key"]
+
+
+def test_an_ipam_option_value_is_free_of_driver_option_rules_but_not_of_the_length_limit() -> None:
+    assert parsed(**{"ipam-option-0-key": MTU, "ipam-option-0-value": "not a number"})
+    fields = refused_fields(**{"ipam-option-0-key": "k", "ipam-option-0-value": "v" * 257})
+
+    assert list(fields) == ["ipam-option-0-value"]
+
+
+def test_a_repeated_ipam_option_key_is_refused_on_its_second_row() -> None:
+    fields = refused_fields(
+        **{f"ipam-option-{i}-key": "vlan" for i in range(2)},
+        **{f"ipam-option-{i}-value": "1" for i in range(2)},
+    )
+
+    assert list(fields) == ["ipam-option-1-key"]
+
+
+def test_driver_and_ipam_option_rows_share_one_cap() -> None:
+    driver_rows = 30
+    rows: dict[str, str] = {}
+    for index in range(driver_rows):
+        rows |= option(index, f"k{index}", "v")
+    for index in range(3):
+        rows |= {f"ipam-option-{index}-key": f"i{index}", f"ipam-option-{index}-value": "v"}
+
+    fields = refused_fields(**rows)
+
+    assert fields == {"ipam-options": f"Driver and IPAM options total at most {MAX_OPTIONS}."}
+
+
+def test_ipam_rows_are_refused_with_the_shared_cap_when_driver_options_fill_it() -> None:
+    rows: dict[str, str] = {}
+    for index in range(MAX_OPTIONS):
+        rows |= option(index, f"k{index}", "v")
+    rows |= {"ipam-option-0-key": "i", "ipam-option-0-value": "v"}
+
+    fields = refused_fields(**rows)
+
+    assert fields == {"ipam-options": f"Driver and IPAM options total at most {MAX_OPTIONS}."}

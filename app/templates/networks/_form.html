@@ -20,11 +20,11 @@
 {% endmacro %}
 
 {% macro driver_fields(driver, values, errors, is_admin, option_keys) %}
-{% set driver = choice(driver, ["bridge", "overlay", "macvlan", "ipvlan"]) %}
+{% set builtin = driver in driver_notes %}
 <fieldset id="driver-fields" class="choice-group create-section__body">
-  <legend>{{ driver|capitalize }} settings</legend>
+  <legend>{{ driver|capitalize if builtin else "Plugin driver" }} settings</legend>
   <p class="loading" role="status">Loading&hellip;</p>
-  <p class="field__help">{{ driver_notes[driver] }}</p>
+  <p class="field__help">{{ driver_notes[driver] if builtin else "The " ~ driver ~ " plugin decides how this network behaves. Docker reports the scope." }}</p>
   {{ checkbox_field("internal", "Internal", checked=values.get("internal") == "on", help="Containers on the network cannot reach anything outside it.", error=errors.get("internal")) }}
   {% if driver == "overlay" %}
   {{ checkbox_field("attachable", "Attachable", checked=values.get("attachable") == "on", help="Standalone containers, not only services, may join.", error=errors.get("attachable")) }}
@@ -57,7 +57,7 @@
 </fieldset>
 {% endmacro %}
 
-{% macro driver_select(offered, driver, error, post_href) %}
+{% macro driver_select(offered, driver, error, post_href, plugin_drivers=()) %}
 <div class="field"{% if error %} data-invalid{% endif %}>
   <div class="field__head">
     <label class="field__label" for="field-driver">Driver</label>
@@ -68,6 +68,13 @@
     {% for option in offered %}
     <option value="{{ option }}"{% if option == driver %} selected{% endif %}>{{ option|capitalize }}</option>
     {% endfor %}
+    {% if plugin_drivers %}
+    <optgroup label="Installed plugins">
+      {% for option in plugin_drivers %}
+      <option value="{{ option }}"{% if option == driver %} selected{% endif %}>{{ option }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
   </select>
   {% if error %}
   <p class="field__error" id="field-driver-error">{{ error }}</p>
@@ -84,13 +91,35 @@
     <h2 class="create-section__title" id="network-title">Network</h2>
     <div class="create-section__body">
       {{ form_field("name", "Name", value=values.get("name", ""), error=errors.get("name"), required=true, help="Letters, digits, underscore, period and hyphen, starting with a letter or digit.") }}
-      {{ driver_select(offered, driver, errors.get("driver"), post_href) }}
+      {% if is_admin and network_plugins_unread %}
+      <p class="field__help" role="note">The installed network plugins could not be read from this host. Plugin drivers are not listed.</p>
+      {% endif %}
+      {{ driver_select(offered, driver, errors.get("driver"), post_href, plugin_drivers if is_admin else ()) }}
       <div class="form__actions" data-nojs-only>
         <button type="submit" class="btn btn--compact" name="step" value="driver" formnovalidate>Continue</button>
       </div>
       <p class="field__help" data-nojs-only>Choose a driver, then Continue to see the fields it takes.</p>
       {{ driver_fields(driver, values, errors, is_admin, option_keys) }}
       {{ key_value_rows("option", "Driver options", "Option", none, option_count, row_cap, values, errors, post_href, "option-keys") }}
+      {% if is_admin %}
+      <h3>IPAM driver</h3>
+      <div class="field"{% if errors.get("ipam_driver") %} data-invalid{% endif %}>
+        <div class="field__head">
+          <label class="field__label" for="field-ipam-driver">IPAM driver</label>
+        </div>
+        <select class="field__input" id="field-ipam-driver" name="ipam_driver"
+                {%- if errors.get("ipam_driver") %} aria-invalid="true" aria-describedby="field-ipam-driver-error"{% endif %}>
+          {% for option in ["default"] + (ipam_drivers|default(()))|list %}
+          <option value="{{ option }}"{% if option == values.get("ipam_driver", "default") %} selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.get("ipam_driver") %}
+        <p class="field__error" id="field-ipam-driver-error">{{ errors.get("ipam_driver") }}</p>
+        {% endif %}
+        <p class="field__help">Allocates addresses for the network. The default driver is built in.</p>
+      </div>
+      {{ key_value_rows("ipam-option", "IPAM driver options", "IPAM option", "Passed to the IPAM driver as they are.", ipam_option_count|default(0), row_cap, values, errors, post_href) }}
+      {% endif %}
     </div>
   </section>
 

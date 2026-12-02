@@ -32,6 +32,7 @@ LABEL_LIMIT = 64 * KIB
 SENTINEL = "SENTINEL 'x !"
 STACK_LABEL = "com.docker.compose.project"
 SWARM_LABEL = "com.docker.stack.namespace"
+SERVICE_ID_LABEL = "com.docker.swarm.service.id"
 FRONT_ID, BACK_ID = "f" * 64, "b" * 64
 
 
@@ -470,6 +471,8 @@ def test_a_failed_parse_keeps_every_submitted_value_beside_every_error() -> None
         f"  {SWARM_LABEL}  ",
         f"\t{STACK_LABEL}\n",
         SWARM_LABEL.title(),
+        SERVICE_ID_LABEL,
+        f" {SERVICE_ID_LABEL.upper()} ",
     ],
 )
 def test_a_stack_label_is_refused_on_its_row_whatever_its_case_or_whitespace(key: str) -> None:

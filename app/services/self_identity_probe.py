@@ -7,9 +7,8 @@ from starlette.applications import Starlette
 from app.db.repositories.environment import DashboardQuery, EnvironmentDashboardRepository
 from app.docker_engine.errors import EngineError, NotFound
 from app.self_identity import ContainerFacts, EnvironmentRef
-from app.services.access import COMPOSE_PROJECT_LABEL
+from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
 from app.services.assembly import build_host_clients
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.containers import display_name, short_id
 
 ENVIRONMENT_PAGE_SIZE: Final = 200

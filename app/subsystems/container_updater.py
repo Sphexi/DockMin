@@ -29,6 +29,7 @@ from app.scheduler.model import RunFailed, RunResult, RunSkipped, reason_of
 from app.self_identity import NOT_CONTAINERISED, SelfIdentity, SelfIdentitySource, no_identity
 from app.services.access import (
     COMPOSE_PROJECT_LABEL,
+    SWARM_SERVICE_LABEL,
     ResourceKey,
     ResourceRef,
     canonical_stack_key,
@@ -39,7 +40,6 @@ from app.services.activity import ActivityRecorder
 from app.services.assembly import build_host_clients
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.container_joiners import JoinerFollower
 from app.services.container_provisioning import RecreateFailed, VerifyPolicy
 from app.services.container_recreate import INTERRUPTED_FAILURE, ContainerRecreateService

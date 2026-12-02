@@ -1,6 +1,6 @@
 """The effective-access view: what one user can reach, and the reason for each answer."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from app.auth.errors import PermissionDenied, UserNotFound
@@ -21,6 +21,8 @@ class AccessExplanation:
     reasons: tuple[Reason, ...]
     via_teams: tuple[str, ...]
     inherited_from: str | None
+    inherited_from_service: str | None = None
+    inherited_from_service_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +61,12 @@ class EffectiveAccessService:
         environment_id: int,
         resource_type: ResourceType,
         items: Sequence[Controllable],
+        service_names: Mapping[str, str] | None = None,
     ) -> EffectiveAccess:
         """Explain the user's access to each supplied object; administrators only.
+
+        service_names maps visible Swarm service ids to names; a service inheritance names the
+        service by its id when the id is not in it.
 
         Refusals are listed with their reasons, so a standard user may not call it for themselves.
         """
@@ -84,9 +90,18 @@ class EffectiveAccessService:
                         await self._controls.list_granting_team_names(decision.control_id, user.id)
                     )
                 via = team_names[decision.control_id]
+            service_id = decision.inherited_from_service
             entries.append(
                 AccessExplanation(
-                    item.resource_id, decision.level, decision.reasons, via, decision.inherited_from
+                    item.resource_id,
+                    decision.level,
+                    decision.reasons,
+                    via,
+                    decision.inherited_from,
+                    service_id,
+                    None
+                    if service_id is None
+                    else (service_names or {}).get(service_id, service_id),
                 )
             )
         return EffectiveAccess(

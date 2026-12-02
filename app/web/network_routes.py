@@ -24,7 +24,7 @@ from app.services.host_objects import (
     NetworkListTooLarge,
     ServiceListTooLarge,
 )
-from app.services.network_addressing import OFFERED_DRIVERS, STANDARD_OPTIONS
+from app.services.network_addressing import OFFERED_DRIVERS, STANDARD_OPTIONS, PluginDrivers
 from app.services.network_attachments import AttachInvalid, AttachRefused, DetachRefused
 from app.services.networks import (
     DRIVER_FILTERS,
@@ -116,10 +116,12 @@ NETWORK_FIELDS: Final = frozenset(
         "subnet_v6",
         "gateway_v6",
         "ip_range_v6",
+        "ipam_driver",
         "step",
         "rows",
     }
 )
+IPAM_ROW_KIND: Final = "ipam-option"
 ADMIN_OPTION_KEYS: Final = {
     "bridge": (
         "com.docker.network.bridge.name",
@@ -388,23 +390,28 @@ def _form_arguments(
     actor: Principal,
     values: Mapping[str, str],
     errors: Mapping[str, str],
+    plugins: PluginDrivers,
     *,
     adding: str = "",
 ) -> dict[str, Any]:
     """Collect what the create form renders from the submitted values and the caller's role."""
     offered = _offered_drivers(environment_type, actor)
     chosen = values.get("driver", "")
-    driver = chosen if chosen in offered else offered[0]
+    driver = chosen if chosen in offered or chosen in plugins.network else offered[0]
     return {
         "offered": offered,
         "driver": driver,
         "values": values,
         "errors": errors,
         "is_admin": actor.is_administrator,
-        "option_keys": _option_keys(driver, actor),
+        "option_keys": () if driver in plugins.network else _option_keys(driver, actor),
         "option_count": row_count(values, "option", add=adding == "option"),
         "label_count": row_count(values, "label", add=adding == "label"),
         "row_cap": ROW_CAP,
+        "plugin_drivers": plugins.network,
+        "ipam_drivers": plugins.ipam,
+        "network_plugins_unread": plugins.unread,
+        "ipam_option_count": row_count(values, IPAM_ROW_KIND, add=adding == IPAM_ROW_KIND),
     }
 
 
@@ -414,13 +421,14 @@ def _form_page(
     actor: Principal,
     values: Mapping[str, str],
     errors: Mapping[str, str],
+    plugins: PluginDrivers,
     *,
     status_code: int = 200,
     banner: _Banner | None = None,
     adding: str = "",
 ) -> Response:
     environment_id = environment.id
-    arguments = _form_arguments(environment.type, actor, values, errors, adding=adding)
+    arguments = _form_arguments(environment.type, actor, values, errors, plugins, adding=adding)
     return page_response(
         request,
         "networks/new.html",
@@ -450,7 +458,10 @@ async def new_network(
     """Show the create form; the driver in the query picks the fields it takes."""
     environment = (await environments.environments.get(actor, environment_id)).summary
     await networks.queries.require_create(actor, environment_id)
-    return _form_page(request, environment, actor, {"driver": driver} if driver else {}, {})
+    plugins = await networks.queries.plugin_drivers(actor, environment_id)
+    return _form_page(
+        request, environment, actor, {"driver": driver} if driver else {}, {}, plugins
+    )
 
 
 @router.post("/networks/new", response_class=HTMLResponse, name="environment_network_create")
@@ -466,9 +477,10 @@ async def create_network(
     await networks.queries.require_create(actor, environment_id)
     values = await read_form(request, NETWORK_FIELDS)
     adding = values.get("rows", "")
-    if values.get("step") == "driver" or adding in ROW_KINDS:
+    if values.get("step") == "driver" or adding in (*ROW_KINDS, IPAM_ROW_KIND):
+        plugins = await networks.queries.plugin_drivers(actor, environment_id)
         if is_htmx_request(request) and values.get("step") == "driver":
-            arguments = _form_arguments(environment.type, actor, values, {})
+            arguments = _form_arguments(environment.type, actor, values, {}, plugins)
             return fragment_response(
                 request,
                 FORM,
@@ -479,20 +491,28 @@ async def create_network(
                 is_admin=arguments["is_admin"],
                 option_keys=arguments["option_keys"],
             )
-        return _form_page(request, environment, actor, values, {}, adding=adding)
+        return _form_page(request, environment, actor, values, {}, plugins, adding=adding)
     try:
         created = await networks.actions.create(actor, environment_id, values)
     except NetworkNameInUse as taken:
-        return _form_page(request, environment, actor, values, taken.fields, status_code=409)
+        plugins = await networks.queries.plugin_drivers(actor, environment_id)
+        return _form_page(
+            request, environment, actor, values, taken.fields, plugins, status_code=409
+        )
     except ValidationFailed as invalid:
-        return _form_page(request, environment, actor, values, invalid.fields, status_code=400)
+        plugins = await networks.queries.plugin_drivers(actor, environment_id)
+        return _form_page(
+            request, environment, actor, values, invalid.fields, plugins, status_code=400
+        )
     except NetworkRefused as refused:
+        plugins = await networks.queries.plugin_drivers(actor, environment_id)
         return _form_page(
             request,
             environment,
             actor,
             values,
             {},
+            plugins,
             status_code=502,
             banner=_Banner(
                 "Docker refused this configuration",
@@ -507,6 +527,7 @@ async def create_network(
             actor,
             values,
             {},
+            PluginDrivers(unread=actor.is_administrator),
             status_code=503,
             banner=_Banner(*unreachable_copy(unavailable)),
         )

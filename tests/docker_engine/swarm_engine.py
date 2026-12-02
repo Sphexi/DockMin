@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs
 
-from tests.docker_engine.container_engine import ContainerEngine
+from tests.docker_engine.container_engine import ContainerEngine, plugin_list_reply
 from tests.docker_engine.fake_engine import Reply, json_reply, split_version
 
 MANAGER = "n" + "0" * 23 + "1"
@@ -259,8 +259,10 @@ class SwarmEngine(ContainerEngine):
         head = parts[0]
         if head in SWARM_HEADS and (method, path) in self._routes:
             return None
+        if path == "/plugins" and method == "GET" and (method, path) not in self._routes:
+            return plugin_list_reply(self.plugins, query.get("filters"))
         if path == "/info" and method == "GET":
-            return json_reply(_info())
+            return json_reply(_info(self.network_plugin_names))
         if head in self.outage:
             return json_reply({"message": "This node is not a swarm manager."}, 503)
         if path == "/swarm" and method == "GET":
@@ -563,9 +565,10 @@ def _node(node_id: str, hostname: str, role: str, position: int) -> dict[str, An
     return node
 
 
-def _info() -> dict[str, Any]:
+def _info(network_plugins: list[str]) -> dict[str, Any]:
     return {
         "ID": "daemon",
+        "Plugins": {"Network": network_plugins},
         "Swarm": {
             "NodeID": MANAGER,
             "LocalNodeState": "active",

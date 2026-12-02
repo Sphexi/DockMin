@@ -751,3 +751,51 @@ async def test_the_file_check_warns_and_a_redeploy_review_is_blocked_by_an_ingre
         assert response.status_code == CONFLICT and "Port in use" in text
         assert text.count(HELD_BY_OTHER) == 1 and MANAGER_WARNING in text
     assert 'name="expected_plan"' not in blocked.text
+
+
+async def test_a_create_flashes_the_collision_warnings_and_refuses_a_held_port(
+    admin_client: AsyncClient, swarm_stacks_world: World, swarm_host: SwarmEngine
+) -> None:
+    world, root = swarm_stacks_world, base(swarm_stacks_world)
+    browser = Browser(admin_client)
+    swarm_host.add(container_id(1), "batch", publishes=[Publish(HOST_MODE_PORT)])
+    swarm_host.published_service("other", [ServicePort(INGRESS_PORT)])
+    host_mode_only = PORTS_FILE.replace(f"      - '{INGRESS_PORT}:80'\n", "")
+
+    refused = await browser.post(
+        f"{root}/-/new",
+        data=browser.form(name=NAME, **shop_fields()),
+        files={"compose_upload": ("c.yaml", PORTS_FILE.encode())},
+    )
+    created = await browser.post(
+        f"{root}/-/new",
+        data=browser.form(name=NAME, **shop_fields()),
+        files={"compose_upload": ("c.yaml", host_mode_only.encode())},
+    )
+    job_id = job_id_of(created)
+    await settle_stack_job(world.app, job_id)
+    landed = await browser.get(f"{root}/-/jobs/{job_id}")
+
+    assert refused.status_code == CONFLICT and "Port in use" in visible_text(refused.text)
+    assert created.status_code == SEE_OTHER
+    assert flash_texts(landed.text) == [MANAGER_ONLY, MANAGER_WARNING]
+
+
+async def test_a_job_page_lists_the_collision_warnings_the_deploy_found(
+    admin_client: AsyncClient, swarm_stacks_world: World, swarm_host: SwarmEngine
+) -> None:
+    world, root = swarm_stacks_world, base(swarm_stacks_world)
+    browser = Browser(admin_client)
+    host_mode_only = PORTS_FILE.replace(f"      - '{INGRESS_PORT}:80'\n", "")
+
+    created = await browser.post(
+        f"{root}/-/new",
+        data=browser.form(name=NAME, **shop_fields()),
+        files={"compose_upload": ("c.yaml", host_mode_only.encode())},
+    )
+    job_id = job_id_of(created)
+    await settle_stack_job(world.app, job_id)
+    landed = await browser.get(f"{root}/-/jobs/{job_id}")
+
+    assert 'aria-labelledby="job-warnings"' in landed.text
+    assert MANAGER_ONLY in " ".join(visible_text(landed.text).split())

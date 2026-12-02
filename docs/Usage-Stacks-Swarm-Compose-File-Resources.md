@@ -88,10 +88,14 @@ The published ports of the stack's services are compared with the ports other se
 |---|---|
 | `Check the file` for a new stack, an existing stack and an adoption | Yes |
 | Redeploy confirmation | Yes, on the stored file |
-| Redeploy | Yes, when the confirmation is submitted, before the job starts. The job does not repeat it |
-| `Create and deploy`, including its first deployment | No |
+| Redeploy | Yes, when the confirmation is submitted, and again in the job before anything is sent |
+| `Create and deploy`: creating the stack | Yes. Warnings are shown on the job page |
+| `Create and deploy`: the first deployment job | Yes, before anything is sent |
+| [Swarm stack import](Usage-Export-Import-Stacks-Swarm): creating the stack and its first deployment job | Yes |
 | Save | No |
 | Redeploy by `container-updater` | No |
+
+A port refusal in a job fails the job with reason `port_in_use` and sends nothing to the cluster. Warnings of a job are listed on its job page under `Check these before you deploy`.
 
 | Published port of the stack | Compared with | Result |
 |---|---|---|

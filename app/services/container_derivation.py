@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.auth.errors import ValidationFailed
 from app.logging import DEFAULT_SCRUBBER
-from app.services.access import RESERVED_LABELS
+from app.services.access import RESERVED_LABELS, SWARM_SERVICE_LABEL
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
     ALLOWED_LOG_OPTION_KEYS,
@@ -45,7 +45,6 @@ NoticeKind = Literal[
     "converted",
 ]
 
-SWARM_SERVICE_LABEL: Final = "com.docker.swarm.service.id"
 STACK_LABEL_PREFIXES: Final = ("com.docker.compose.", "com.docker.stack.", "com.docker.swarm.")
 DEFAULT_SHM_BYTES: Final = 64 * 1024 * 1024
 DEFAULT_RUNTIME: Final = "runc"

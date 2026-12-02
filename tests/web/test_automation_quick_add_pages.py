@@ -9,8 +9,8 @@ import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
+from app.services.access import SWARM_SERVICE_LABEL
 from app.services.automation_rules import NO_CREATE_ACCESS, NO_WRITE_ACCESS
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.jobs import NOT_AVAILABLE
 from app.services.object_inspector import EnvironmentUnavailable
 from tests.access_support import container_id, service_id

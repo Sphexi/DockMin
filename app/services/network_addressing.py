@@ -18,20 +18,23 @@ from typing import Final, Literal
 from app.auth.errors import ValidationFailed
 
 __all__ = [
+    "BUILTIN_NETWORK_DRIVERS",
+    "MAX_PLUGIN_NAMES",
     "OFFERED_DRIVERS",
     "STANDARD_OPTIONS",
     "AddressingInvalid",
     "NetworkRequest",
+    "PluginDrivers",
     "Pool",
     "is_id_shaped",
     "overlapping",
     "parse_network_form",
     "parse_static_address",
+    "plugin_drivers_of",
     "pools_of",
     "restricted_network_options",
 ]
 
-Driver = Literal["bridge", "overlay", "macvlan", "ipvlan"]
 AnyNetwork = IPv4Network | IPv6Network
 AnyAddress = IPv4Address | IPv6Address
 
@@ -50,6 +53,11 @@ STANDARD_OPTIONS: Final[Mapping[str, frozenset[str]]] = {
     "overlay": frozenset({ENCRYPTED_OPTION, MTU_OPTION}),
 }
 
+BUILTIN_NETWORK_DRIVERS: Final = frozenset(
+    {"bridge", "host", "ipvlan", "macvlan", "null", "none", "overlay"}
+)
+DEFAULT_IPAM_DRIVER: Final = "default"
+MAX_PLUGIN_NAMES: Final = 64
 MAX_OPTIONS: Final = 32
 MAX_LABELS: Final = 64
 MAX_LABEL_CHARS: Final = 64 * 1024
@@ -69,9 +77,11 @@ _INTERFACE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,14}")
 _DIGITS: Final = re.compile(r"[0-9]{1,5}")
 _ADDRESS: Final = re.compile(r"[0-9A-Fa-f:.]{2,45}")
 _CIDR: Final = re.compile(r"[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}")
-_ROW: Final = re.compile(r"(option|label)-([0-9]{1,4})-(key|value)")
+_ROW: Final = re.compile(r"(option|label|ipam-option)-([0-9]{1,4})-(key|value)")
+_PLUGIN_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")
 _TRUTHY: Final = frozenset({"on", "true", "1", "yes"})
 
+_SELECTABLE_BUILTINS: Final = frozenset({"bridge", "overlay", "macvlan", "ipvlan"})
 _MACVLAN_MODES: Final = frozenset({"bridge", "vepa", "passthru", "private"})
 _IPVLAN_MODES: Final = frozenset({"l2", "l3", "l3s"})
 _IPVLAN_FLAGS: Final = frozenset({"bridge", "private", "vepa"})
@@ -112,17 +122,29 @@ class Pool:
 
 
 @dataclass(frozen=True, slots=True)
+class PluginDrivers:
+    """Enabled plugin driver names an administrator may choose; IPAM excludes `default`."""
+
+    network: tuple[str, ...] = ()
+    ipam: tuple[str, ...] = ()
+    unread: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class NetworkRequest:
     """A validated network create request."""
 
     name: str
-    driver: Driver
+    driver: str
     internal: bool
     attachable: bool
     enable_ipv6: bool
     pools: tuple[Pool, ...]
     options: Mapping[str, str]
     labels: Mapping[str, str]
+    driver_kind: Literal["builtin", "plugin"] = "builtin"
+    ipam_driver: str = DEFAULT_IPAM_DRIVER
+    ipam_options: Mapping[str, str] = MappingProxyType({})
 
 
 class _Rejected(Exception):
@@ -144,12 +166,38 @@ def is_id_shaped(name: str) -> bool:
     return _ID_SHAPED.fullmatch(name) is not None
 
 
-def parse_network_form(form: Mapping[str, str], *, environment_type: str | None) -> NetworkRequest:
-    """Validate a network create form into a request, or raise AddressingInvalid."""
+def plugin_drivers_of(
+    network_names: Collection[str], ipam_names: Collection[str], *, unread: bool = False
+) -> PluginDrivers:
+    """Reduce plugin names read from a host to the sorted, capped, grammar-valid driver lists."""
+    network = _plugin_names(network_names, BUILTIN_NETWORK_DRIVERS)
+    ipam = _plugin_names(ipam_names, frozenset({DEFAULT_IPAM_DRIVER}))
+    return PluginDrivers(network, ipam, unread)
+
+
+def _plugin_names(names: Collection[str], excluded: frozenset[str]) -> tuple[str, ...]:
+    valid = {
+        name for name in names if _PLUGIN_NAME.fullmatch(name) is not None and name not in excluded
+    }
+    return tuple(sorted(valid)[:MAX_PLUGIN_NAMES])
+
+
+def parse_network_form(
+    form: Mapping[str, str], *, environment_type: str | None, plugins: PluginDrivers | None
+) -> NetworkRequest:
+    """Validate a network create form into a request, or raise AddressingInvalid.
+
+    `plugins` lists the plugin drivers on offer; None offers none.
+    """
     errors = _Errors()
     name = form.get("name", "").strip()
     _check_name(name, errors)
-    driver = _check_driver(form.get("driver", "").strip(), environment_type, errors)
+    driver_text = form.get("driver", "").strip()
+    driver = _check_driver(driver_text, environment_type, plugins, errors)
+    kind: Literal["builtin", "plugin"] = (
+        "plugin" if driver is not None and driver not in BUILTIN_NETWORK_DRIVERS else "builtin"
+    )
+    ipam_driver = _check_ipam_driver(form.get("ipam_driver", "").strip(), plugins, errors)
     internal = _checked(form.get("internal", ""))
     attachable = _checked(form.get("attachable", ""))
     enable_ipv6 = _checked(form.get("enable_ipv6", ""))
@@ -164,6 +212,9 @@ def parse_network_form(form: Mapping[str, str], *, environment_type: str | None)
     ipv6 = enable_ipv6 or any(pool.subnet.version == 6 for pool in pools)
     options = _parse_rows(form, "option", errors, ipv6=ipv6)
     labels = _parse_rows(form, "label", errors, ipv6=ipv6)
+    ipam_options = _parse_rows(
+        form, "ipam-option", errors, ipv6=ipv6, cap=MAX_OPTIONS - len(options)
+    )
 
     if errors.fields or driver is None:
         raise AddressingInvalid(errors.fields)
@@ -176,6 +227,9 @@ def parse_network_form(form: Mapping[str, str], *, environment_type: str | None)
         pools=pools,
         options=MappingProxyType(options),
         labels=MappingProxyType(labels),
+        driver_kind=kind,
+        ipam_driver=ipam_driver,
+        ipam_options=MappingProxyType(ipam_options),
     )
 
 
@@ -249,22 +303,31 @@ def _check_name(name: str, errors: _Errors) -> None:
         errors.add("name", "This name is reserved by Docker.")
 
 
-def _check_driver(text: str, environment_type: str | None, errors: _Errors) -> Driver | None:
-    drivers: dict[str, Driver] = {
-        "bridge": "bridge",
-        "overlay": "overlay",
-        "macvlan": "macvlan",
-        "ipvlan": "ipvlan",
-    }
-    driver = drivers.get(text)
-    if driver is None:
-        errors.add("driver", "Choose one of the offered drivers.")
-        return None
+def _check_driver(
+    text: str, environment_type: str | None, plugins: PluginDrivers | None, errors: _Errors
+) -> str | None:
     offered = OFFERED_DRIVERS["swarm" if environment_type == "swarm" else "standalone"]
-    if driver not in offered:
-        errors.add("driver", "This driver is not available on this environment.")
-        return None
-    return driver
+    if text in BUILTIN_NETWORK_DRIVERS:
+        if text not in offered:
+            if text in _SELECTABLE_BUILTINS:
+                errors.add("driver", "This driver is not available on this environment.")
+            else:
+                errors.add("driver", "Choose one of the offered drivers.")
+            return None
+        return text
+    if plugins is not None and text in plugins.network:
+        return text
+    errors.add("driver", "Choose one of the offered drivers.")
+    return None
+
+
+def _check_ipam_driver(text: str, plugins: PluginDrivers | None, errors: _Errors) -> str:
+    if text in ("", DEFAULT_IPAM_DRIVER):
+        return DEFAULT_IPAM_DRIVER
+    if plugins is None or text not in plugins.ipam:
+        errors.add("ipam_driver", "Choose one of the offered drivers.")
+        return DEFAULT_IPAM_DRIVER
+    return text
 
 
 def _build_pools(form: Mapping[str, str], enable_ipv6: bool, errors: _Errors) -> tuple[Pool, ...]:
@@ -376,8 +439,19 @@ def _example_address(family: int) -> str:
     return "10.20.0.1" if family == 4 else "fd00:20::1"
 
 
+def _cap_message(kind: str, noun: str) -> str:
+    if kind == "label":
+        return f"At most {MAX_LABELS} {noun}s are allowed."
+    return f"Driver and IPAM options total at most {MAX_OPTIONS}."
+
+
 def _parse_rows(
-    form: Mapping[str, str], kind: Literal["option", "label"], errors: _Errors, *, ipv6: bool
+    form: Mapping[str, str],
+    kind: Literal["option", "label", "ipam-option"],
+    errors: _Errors,
+    *,
+    ipv6: bool,
+    cap: int | None = None,
 ) -> dict[str, str]:
     rows: dict[int, dict[str, str]] = {}
     for name, value in form.items():
@@ -388,25 +462,27 @@ def _parse_rows(
     result: dict[str, str] = {}
     keys_seen: dict[str, int] = {}
     chars = 0
-    cap = MAX_OPTIONS if kind == "option" else MAX_LABELS
-    noun = "option" if kind == "option" else "label"
+    if cap is None:
+        cap = MAX_LABELS if kind == "label" else MAX_OPTIONS
+    noun = "label" if kind == "label" else "option"
+    stripped = kind != "label"
     for index in sorted(rows):
         raw_key = rows[index].get("key", "")
         raw_value = rows[index].get("value", "")
-        key = raw_key.strip() if kind == "option" else raw_key
-        value = raw_value.strip() if kind == "option" else raw_value
+        key = raw_key.strip() if stripped else raw_key
+        value = raw_value.strip() if stripped else raw_value
         if not key.strip() and not value.strip():
             continue
         key_field = f"{kind}-{index}-key"
         value_field = f"{kind}-{index}-value"
         if len(result) >= cap:
-            errors.add(f"{kind}s", f"At most {cap} {noun}s are allowed.")
+            errors.add(f"{kind}s", _cap_message(kind, noun))
             break
         problem = _row_problem(kind, key, value, ipv6=ipv6)
         if problem is not None:
             errors.add(key_field if problem[0] == "key" else value_field, problem[1])
             continue
-        folded = key.casefold() if kind == "option" else key
+        folded = key.casefold() if stripped else key
         if folded in keys_seen:
             errors.add(
                 key_field, f"This {noun} key is already used in row {keys_seen[folded] + 1}."
@@ -423,7 +499,7 @@ def _parse_rows(
 def _row_problem(
     kind: str, key: str, value: str, *, ipv6: bool
 ) -> tuple[Literal["key", "value"], str] | None:
-    if kind == "option":
+    if kind != "label":
         if not key:
             return ("key", "Enter an option key.")
         if _OPTION_KEY.fullmatch(key) is None:
@@ -434,6 +510,8 @@ def _row_problem(
             )
         if len(value) > MAX_OPTION_VALUE or _has_control(value):
             return ("value", "Use at most 256 characters without control characters.")
+        if kind == "ipam-option":
+            return None
         message = _option_value_problem(key, value, ipv6=ipv6)
         return None if message is None else ("value", message)
     if not key.strip():

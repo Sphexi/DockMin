@@ -8,8 +8,7 @@ from app.auth.errors import ValidationFailed
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.resource_control import ResourceType, canonical_stack_key
 from app.db.repositories.stack import StackKind
-from app.services.access import ResourceKey
-from app.services.container_derivation import SWARM_SERVICE_LABEL
+from app.services.access import SWARM_SERVICE_LABEL, ResourceKey
 from app.subsystems.base import Subsystem
 from app.subsystems.selectors import (
     ALL_KINDS,

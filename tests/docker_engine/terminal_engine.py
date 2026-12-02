@@ -21,6 +21,13 @@ from urllib.parse import parse_qsl, urlsplit
 
 from app.docker_engine.client import EngineClient
 from app.docker_engine.transport import ConnectionSettings, UnixSocketSettings
+from app.services.terminal_hangup import (
+    MARKER_END,
+    MARKER_PREFIX,
+    SIGNAL_SCRIPT,
+    WRAPPER_NAME,
+    WRAPPER_SCRIPT,
+)
 from tests.docker_engine.container_engine import Box
 from tests.docker_engine.fake_engine import (
     FakeEngine,
@@ -76,6 +83,16 @@ class ExecInstance:
     body: dict[str, Any]
     running: bool = False
     exit_code: int | None = None
+    pid: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HangupSignal:
+    """One signal exec the daemon ran: the exec that carried it and the process id it named."""
+
+    exec_id: str
+    body: dict[str, Any]
+    pid: int
 
 
 @dataclass(slots=True)
@@ -163,6 +180,15 @@ async def _read_request(reader: asyncio.StreamReader) -> RecordedRequest:
     return RecordedRequest(method, path, version, dict(parse_qsl(split.query)), headers, None, body)
 
 
+def _is_wrapped(body: dict[str, Any]) -> bool:
+    command: list[str] = body.get("Cmd", [])
+    return command[1:4] == ["-c", WRAPPER_SCRIPT, WRAPPER_NAME]
+
+
+def _is_signal(command: list[str]) -> bool:
+    return command[1:4] == ["-c", SIGNAL_SCRIPT, WRAPPER_NAME] and command[-1].isdigit()
+
+
 def _route(request: RecordedRequest) -> tuple[Call, str] | None:
     for method, pattern, call in _ROUTES:
         match = pattern.fullmatch(request.path)
@@ -183,6 +209,11 @@ class TerminalEngine:
         self.hijack_content_type = RAW_STREAM
         self.malformed_exec_id: str | None = None
         self.inspect_padding_bytes = 0
+        self.first_pid = 4000
+        self.marker_bytes: bytes | None = None
+        self.honour_hangup = True
+        self.signal_exit_code = 0
+        self.signals: list[HangupSignal] = []
         self.unix_path: str | None = None
         self.port: int | None = None
         self._log_script: tuple[tuple[bytes, ...], bool, str, bool] = (
@@ -432,6 +463,14 @@ class TerminalEngine:
         if instance is not None:
             instance.running = True
         try:
+            if instance is not None and await self._signal(instance):
+                return
+            if instance is not None and _is_wrapped(instance.body):
+                instance.pid = self.first_pid + len(self.sessions)
+                marker = self.marker_bytes
+                if marker is None:
+                    marker = MARKER_PREFIX + str(instance.pid).encode() + MARKER_END
+                await session.send(marker)
             await self._pty(session, instance, reader)
         finally:
             session.ended.set()
@@ -457,6 +496,24 @@ class TerminalEngine:
                         instance.running = False
                         instance.exit_code = session.exit_code
                     return
+
+    async def _signal(self, instance: ExecInstance) -> bool:
+        command = instance.body.get("Cmd", [])
+        if not _is_signal(command):
+            return False
+        pid = int(command[-1])
+        self.signals.append(HangupSignal(instance.id, instance.body, pid))
+        instance.running = False
+        instance.exit_code = self.signal_exit_code
+        if self.honour_hangup and self.signal_exit_code == 0:
+            for target in self.execs.values():
+                if target.pid == pid and target.running:
+                    target.running = False
+                    target.exit_code = 129
+                    for session in self.sessions:
+                        if session.target == target.id:
+                            session.writer.close()
+        return True
 
     @staticmethod
     async def _burst(session: Session, count: int) -> None:

@@ -175,7 +175,7 @@ async def test_a_ticket_that_is_missing_replayed_or_meant_for_something_else_clo
 
     assert set(closes.values()) == {POLICY}
     assert len(closes) == 7
-    assert len(terminal_daemon.execs) == 1
+    assert len(terminal_daemon.execs) - len(terminal_daemon.signals) == 1
 
 
 async def test_an_exec_session_echoes_resizes_survives_a_burst_and_reports_the_exit(
@@ -210,7 +210,7 @@ async def test_an_exec_session_echoes_resizes_survives_a_burst_and_reports_the_e
     assert closed.code == NORMAL
     assert created["ConsoleSize"] == [30, 100]
     assert created["WorkingDir"] == "/srv"
-    assert created["Cmd"] == ["/bin/sh", "-c", "ok"]
+    assert created["Cmd"][-3:] == ["/bin/sh", "-c", "ok"]
     assert "Privileged" not in created
     assert terminal_daemon.resizes[-1].rows == 40
     assert len(terminal_daemon.resizes) <= 3
@@ -232,6 +232,7 @@ async def leave_after_ready(live: Live, world: World, how: str) -> int:
 async def test_leaving_the_page_closes_the_engine_stream_and_leaves_no_task_slot_or_connection(
     live: Live, world: World, terminal_daemon: TerminalEngine
 ) -> None:
+    terminal_daemon.honour_hangup = False
     polite = await leave_after_ready(live, world, "close")
     dropped = await leave_after_ready(live, world, "abort")
 
@@ -574,3 +575,30 @@ async def test_with_the_access_log_off_no_connection_line_is_written_accepted_or
     await ended_rows(live.app)
     assert refused == REFUSED
     assert logged("websocket_connection") == []
+
+
+async def test_leaving_a_shell_session_hangs_up_its_process_group_without_showing_the_marker(
+    live: Live, world: World, terminal_daemon: TerminalEngine
+) -> None:
+    ticket = await issue(live, world.local_id)
+
+    async with connect(live, ticket.websocket_path) as socket:
+        await redeem(socket, ticket)
+        await socket.send(b"hello\r")
+        echoed = await read_until(socket, b"hello\r")
+        await leave(socket, "close")
+
+    ended = await ended_rows(live.app)
+    session_exec = next(e for e in terminal_daemon.execs.values() if e.pid is not None)
+    assert echoed == b"hello\r"
+    assert [(s.pid, s.body["Cmd"]) for s in terminal_daemon.signals] == [
+        (
+            session_exec.pid,
+            ["/bin/sh", "-c", 'kill -HUP "-$1"', "dockmin", str(session_exec.pid)],
+        )
+    ]
+    assert "User" not in terminal_daemon.signals[0].body
+    assert ended[0]["detail"]["hangup_sent"] is True
+    assert "process_running" not in ended[0]["detail"]
+    assert str(session_exec.pid) not in json.dumps(ended)
+    await terminal_daemon.wait_for_no_connections()

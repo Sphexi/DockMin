@@ -124,11 +124,14 @@ Every action is written for success and for failure.
 |---|---|
 | `name` | `network_created`, `network_removed`: the network's name. `network_connected`, `network_disconnected`: the container's name |
 | `driver` | `network_created`, `network_removed` |
-| `scope`, `internal`, `attachable`, `ipv6` | `network_created` |
+| `scope` | `network_created`: `local` or `swarm`. Absent for a plugin driver, whose scope the Engine decides |
+| `internal`, `attachable`, `ipv6` | `network_created` |
 | `subnets`, `gateways`, `ip_ranges` | `network_created`: comma-separated, empty when none |
 | `option_keys` | `network_created`: the option keys, comma-separated. Values are never recorded |
+| `ipam_option_keys` | `network_created`: the IPAM driver option keys, comma-separated, empty when none. Values are never recorded |
+| `ipam_driver` | `network_created`: the IPAM driver, present when it is not `default` |
 | `labels` | `network_created`: the number of labels. Keys and values are never recorded |
-| `restricted` | `network_created` by an administrator: `driver` (macvlan or ipvlan), `addressing`, and the option keys outside the standard list |
+| `restricted` | `network_created` by an administrator: `driver` (macvlan, ipvlan or a plugin driver), `addressing`, `ipam_driver`, `ipam_options`, and the option keys outside the standard list |
 | `network_id`, `network_name` | `network_connected`, `network_disconnected` |
 | `aliases` | `network_connected`: the number of aliases |
 | `ipv4_address`, `ipv6_address` | `network_connected`: the address typed, or `null` |

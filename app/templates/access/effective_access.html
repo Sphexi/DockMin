@@ -17,6 +17,7 @@
   "not_granted": "A control covers it, but nothing in that control reaches this user.",
   "uncontrolled_denied": "No control covers it, and the default for uncontrolled objects is to refuse.",
   "no_environment_access": "They have no access to the environment these objects are in.",
+  "service_read_only": "A task container is read-only for anyone who reaches it through its service.",
   "local_socket_read_only": "The environment is the Docker host this product runs on, where a standard user has read access at most.",
 } %}
 {% set default_text = {
@@ -73,6 +74,9 @@
               {% endfor %}
               {% if entry.inherited_from %}
               <li class="reason"><span class="reason__detail">Inherited from the stack <span class="mono">{{ entry.inherited_from }}</span>.</span></li>
+              {% endif %}
+              {% if entry.inherited_from_service %}
+              <li class="reason"><span class="reason__detail">Inherited from the service <span class="mono">{{ entry.inherited_from_service_name | e }}</span>.</span></li>
               {% endif %}
             </ul>
           </td>

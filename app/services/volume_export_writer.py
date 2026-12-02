@@ -40,6 +40,7 @@ _EXTENSION_TYPES: Final = (
 _PAX_TEXT: Final = ("path", "linkpath", "uname", "gname")
 _PAX_INTEGER: Final = ("uid", "gid", "size")
 _PAX_SPARSE_PREFIX: Final = "GNU.sparse."
+_PAX_GLOBAL_REFUSED: Final = frozenset({"path", "linkpath", "size"})
 
 
 class StreamMalformed(Exception):
@@ -48,6 +49,14 @@ class StreamMalformed(Exception):
 
 class UnsupportedMember(StreamMalformed):
     """A member uses a tar feature the readers refuse: a sparse file."""
+
+    def __init__(self, message: str, member: str | None = None) -> None:
+        super().__init__(message)
+        self.member = member
+
+
+class HeaderTooLarge(StreamMalformed):
+    """An extension header is over the byte cap, or a member has more of them than the cap."""
 
 
 class TooManyHeaders(StreamMalformed):
@@ -149,13 +158,26 @@ class TarReader:
 
     Extension headers are held at most `EXTENSION_MAX_BYTES` and `MAX_ENTRY_EXTENSIONS` for one
     member, and `max_extensions` bounds them over the whole stream when it is given.
+
+    `stdlib_rules` accepts what the standard library's stream reader accepts: an archive that
+    ends on a block boundary without an end marker, a short or unreadable block after the first
+    member as the end, and invalid pax numbers read as zero. A global pax header that sets
+    `path`, `linkpath` or `size` is refused.
     """
 
-    def __init__(self, source: ChunkSource, *, max_extensions: int | None = None) -> None:
+    def __init__(
+        self,
+        source: ChunkSource,
+        *,
+        max_extensions: int | None = None,
+        stdlib_rules: bool = False,
+    ) -> None:
         self._source = source
         self._current: EntryBody | None = None
         self._max_extensions = max_extensions
+        self._stdlib_rules = stdlib_rules
         self._extensions = 0
+        self._started = False
 
     def next(self) -> ReadEntry | None:
         """Return the next member, or None after the end-of-archive marker."""
@@ -168,21 +190,28 @@ class TarReader:
         held = 0
         count = 0
         while True:
+            ends_here = self._stdlib_rules and self._started and count == 0
             block = self._source.read_exact(BLOCK)
             if len(block) < BLOCK:
+                if ends_here:
+                    return None
                 raise StreamMalformed("the archive has no end marker")
             if block == _ZERO_BLOCK:
+                if self._stdlib_rules and count > 0:
+                    raise StreamMalformed("the archive ends after an extension header")
                 return None
             try:
                 info = tarfile.TarInfo.frombuf(block, "utf-8", "surrogateescape")
             except tarfile.HeaderError:
+                if ends_here:
+                    return None
                 raise StreamMalformed("the archive has a header that cannot be read") from None
             if info.type not in _EXTENSION_TYPES:
                 return self._entry(info, long_name, long_link, records)
             count += 1
             self._extensions += 1
             if count > MAX_ENTRY_EXTENSIONS:
-                raise StreamMalformed("the archive has too many headers for one member")
+                raise HeaderTooLarge("the archive has too many headers for one member")
             if self._max_extensions is not None and self._extensions > self._max_extensions:
                 raise TooManyHeaders("the archive has more headers than the limit allows")
             data = self._extension(info, EXTENSION_MAX_BYTES - held)
@@ -194,11 +223,17 @@ class TarReader:
                 else:
                     long_link = text
             elif info.type in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE):
-                records.update(_pax_records(data))
+                records.update(_pax_records(data, self._stdlib_rules))
+            elif (
+                info.type == tarfile.XGLTYPE
+                and self._stdlib_rules
+                and _PAX_GLOBAL_REFUSED.intersection(_pax_records(data, True))
+            ):
+                raise StreamMalformed("the archive has a global header that names a member")
 
     def _extension(self, info: tarfile.TarInfo, allowance: int) -> bytes:
         if info.size < 0 or info.size > allowance:
-            raise StreamMalformed("the archive has a header that is too large")
+            raise HeaderTooLarge("the archive has a header that is too large")
         data = self._source.read_exact(info.size)
         if len(data) < info.size:
             raise StreamMalformed("the archive ends inside a header")
@@ -216,7 +251,10 @@ class TarReader:
             info.name = long_name
         if long_link is not None:
             info.linkname = long_link
-        _apply_pax(info, records)
+        _apply_pax(info, records, self._stdlib_rules)
+        self._started = True
+        if self._stdlib_rules:
+            info.uid, info.gid = max(0, info.uid), max(0, info.gid)
         if info.size < 0 or info.uid < 0 or info.gid < 0:
             raise StreamMalformed("the archive has a header with a negative number")
         info.mtime = max(0, info.mtime)
@@ -229,7 +267,7 @@ class TarReader:
         return ReadEntry(info, body)
 
 
-def _pax_records(data: bytes) -> dict[str, str]:
+def _pax_records(data: bytes, lenient: bool = False) -> dict[str, str]:
     records: dict[str, str] = {}
     position = 0
     try:
@@ -239,30 +277,41 @@ def _pax_records(data: bytes) -> dict[str, str]:
             if end <= space + 1 or end > len(data) or data[end - 1 : end] != b"\n":
                 raise StreamMalformed("the archive has a header that cannot be read")
             key, _, value = data[space + 1 : end - 1].partition(b"=")
-            records[key.decode("utf-8")] = value.decode("utf-8", "surrogateescape")
+            records[key.decode("utf-8", "surrogateescape" if lenient else "strict")] = value.decode(
+                "utf-8", "surrogateescape"
+            )
             position = end
     except ValueError:
         raise StreamMalformed("the archive has a header that cannot be read") from None
     return records
 
 
-def _apply_pax(info: tarfile.TarInfo, records: dict[str, str]) -> None:
+def _apply_pax(info: tarfile.TarInfo, records: dict[str, str], lenient: bool) -> None:
     if any(key.startswith(_PAX_SPARSE_PREFIX) for key in records):
-        raise UnsupportedMember("the archive holds a sparse file")
+        raise UnsupportedMember("the archive holds a sparse file", records.get("path", info.name))
     try:
         for key in _PAX_TEXT:
             if key in records:
                 setattr(info, {"path": "name", "linkpath": "linkname"}.get(key, key), records[key])
         for key in _PAX_INTEGER:
             if key in records:
-                setattr(info, key, int(records[key]))
-        if "mtime" in records:
+                setattr(info, key, _pax_integer(records[key], lenient))
+        if "mtime" in records and not lenient:
             info.mtime = float(records["mtime"])
             if not math.isfinite(info.mtime):
                 raise ValueError("mtime")
     except ValueError:
         raise StreamMalformed("the archive has a header that cannot be read") from None
     info.pax_headers = {k: v for k, v in records.items() if k.startswith(XATTR_PREFIX)}
+
+
+def _pax_integer(value: str, lenient: bool) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        if lenient:
+            return 0
+        raise
 
 
 class _Sink:

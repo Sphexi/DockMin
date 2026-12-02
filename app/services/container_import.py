@@ -1,6 +1,7 @@
 """Imports a container export archive: its networks and volumes, then the create form's state."""
 
 import asyncio
+import re
 import secrets
 import unicodedata
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -24,7 +25,7 @@ from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, NotFound
 from app.docker_engine.models import Network, Volume
 from app.logging import get_logger
-from app.services.access import ResourceKey, SubmittedLabels
+from app.services.access import RESERVED_LABELS, ResourceKey, SubmittedLabels
 from app.services.activity import (
     ActivityRecorder,
     UserActor,
@@ -134,6 +135,9 @@ _SPOOL_TEXT: Final = {
     "insufficient_space": "There is not enough free space on the data volume for this upload.",
 }
 _PATH_VOLUME: Final = "hostpath"
+_LABEL_KEY_FIELD: Final = re.compile(r"label-([0-9]+)-key")
+_LABEL_ROW_FIELD: Final = re.compile(r"label-([0-9]+)-(?:key|value)")
+_RESERVED: Final = frozenset(label.casefold() for label in RESERVED_LABELS)
 
 
 class ContainerImportFailed(ProductError):
@@ -222,6 +226,19 @@ def _volume_name_problem(name: str) -> str | None:
     return None
 
 
+def form_without_reserved_labels(form: Mapping[str, str]) -> dict[str, str]:
+    held = {
+        match.group(1)
+        for key, value in form.items()
+        if (match := _LABEL_KEY_FIELD.fullmatch(key)) and value.strip().casefold() in _RESERVED
+    }
+    return {
+        key: value
+        for key, value in form.items()
+        if (match := _LABEL_ROW_FIELD.fullmatch(key)) is None or match.group(1) not in held
+    }
+
+
 def _network_form(entry: NetworkEntry) -> dict[str, str]:
     form: dict[str, str] = {"name": entry.name, "driver": entry.driver}
     for key, on in (
@@ -254,7 +271,9 @@ def _network_request(entry: NetworkEntry, environment_type: str | None) -> Netwo
     """Validate an archived network as a create form would; ValidationFailed otherwise."""
     if entry.ipam_driver not in ("", "default"):
         raise ValidationFailed({"ipam": "Only the default address management driver is created."})
-    request = parse_network_form(_network_form(entry), environment_type=environment_type)
+    request = parse_network_form(
+        _network_form(entry), environment_type=environment_type, plugins=None
+    )
     SubmittedLabels(request.labels)
     return request
 
@@ -724,7 +743,7 @@ class ContainerImportService:
     ) -> dict[str, str]:
         manifest = held.summary.manifest
         section = _section(manifest)
-        values = dict(section.form)
+        values = form_without_reserved_labels(section.form)
         _, known = self._environment(held, choices)
         for index, entry in enumerate(section.environment):
             values[f"env-{index}-key"] = entry.name

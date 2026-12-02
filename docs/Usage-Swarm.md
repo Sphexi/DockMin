@@ -129,7 +129,9 @@ Services, configs, secrets and networks are decided in this order, as containers
 | 3 | Neither | The default access policy for uncontrolled objects |
 
 - Stack names are compared case-insensitively. A Compose project and a Swarm namespace created outside dockmin whose names fold to the same key share one control: changing the control on either changes it for both ([Stack names](Usage-Stacks-Swarm#stack-names)).
-- A task container follows container visibility: its own control, then the stack control named by its labels, then the default policy. It does not inherit its service's control.
+- A task container follows container visibility: its own control, then its service's own control, then the stack control named by its labels, then the default policy ([Visibility](Usage-Containers#visibility)).
+- A task container inherits only the control of its service, at read access at most. The effective-access page gives the reason `A task container is read-only for anyone who reaches it through its service.` and names the service.
+- A container that carries a `com.docker.compose.project` label never inherits from a service. A service with no control of its own passes the decision to the stack control and the default.
 - A task is visible exactly when its service is.
 - A standard user sees the container link of a task only when the task ran on the manager dockmin is connected to and the user may see that container.
 - A container managed by a service cannot be recreated ([Recreate and duplicate](Usage-Containers-Recreate-and-Duplicate)).

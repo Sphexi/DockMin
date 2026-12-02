@@ -523,6 +523,12 @@ class SwarmInfo(_EngineModel):
         return value
 
 
+class PluginsInfo(_EngineModel):
+    """The Plugins block of the system info."""
+
+    network: list[str] = Field(default_factory=list, alias="Network")
+
+
 class SystemInfo(_EngineModel):
     """Host-level facts from `GET /info`."""
 
@@ -544,6 +550,7 @@ class SystemInfo(_EngineModel):
     containers_stopped: int = Field(default=0, alias="ContainersStopped")
     images: int = Field(default=0, alias="Images")
     swarm: SwarmInfo = Field(default_factory=SwarmInfo, alias="Swarm")
+    plugins: PluginsInfo = Field(default_factory=PluginsInfo, alias="Plugins")
 
 
 class ImageDiskUsage(_EngineModel):

@@ -57,6 +57,9 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `readiness_check_failed` | error | `check`, with a traceback |
 | `unhandled_exception` | error | A traceback. The request id is on the line |
 | `outbound_address_refused` | warning | `address` |
+| `plain_listener_sign_in_refused` | warning | `path`, `method`. A guarded sign-in or setup path reached the plain listener ([HTTP modes](Reference-Deployment#http-modes)). Written only when `DOCKMIN_ACCESS_LOG` is `false` |
+| `terminal_hangup_failed` | warning | `error`: the exception class of the failed hang-up at the end of a terminal session |
+| `network_plugins_unread` | warning | `error`: the exception class of a failed or oversized read of a host's network plugins |
 | `access_refused` | info | A request answered `403` or `404`, which writes no activity row |
 | `http_request`, `websocket_connection` | info | Written only when `DOCKMIN_ACCESS_LOG` is `true`: [Access log lines](Reference-Log-Format#access-log-lines) |
 

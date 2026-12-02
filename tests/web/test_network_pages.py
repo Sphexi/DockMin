@@ -188,6 +188,103 @@ async def test_the_create_form_adapts_to_the_driver_with_and_without_script(
     assert "option-3-key" in more_rows.text
 
 
+PLUGIN_DRIVER = "weave:latest"
+IPAM_PLUGIN = "ipam-one:latest"
+IPAM_KEY = "ipam-key"
+IPAM_VALUE = "ipam-value"
+
+
+def install_plugins(host: ContainerEngine) -> None:
+    host.network_plugin_names = ["bridge", PLUGIN_DRIVER]
+    host.plugins = [
+        {"Name": IPAM_PLUGIN, "Enabled": True, "Capabilities": ["ipamdriver"]},
+    ]
+
+
+def select_options(response: Response, name: str) -> list[str]:
+    tags = parse_tags(response.text)
+    start = next(
+        i for i, t in enumerate(tags) if t.name == "select" and t.attrs.get("name") == name
+    )
+    values: list[str] = []
+    for tag in tags[start + 1 :]:
+        if tag.name == "select":
+            break
+        if tag.name == "option":
+            values.append(tag.attrs["value"])
+    return values
+
+
+async def test_the_create_form_lists_installed_plugins_and_ipam_drivers_for_an_administrator(
+    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    install_plugins(container_host)
+
+    form = await admin_client.get(networks_path(world, "/new"))
+
+    assert 'label="Installed plugins"' in form.text
+    assert PLUGIN_DRIVER in select_options(form, "driver")
+    assert select_options(form, "ipam_driver") == ["default", IPAM_PLUGIN]
+    assert 'name="rows" value="ipam-option"' in form.text
+    assert "ipam-option-0-key" in form.text
+
+
+async def test_the_create_form_says_when_the_plugin_list_could_not_be_read(
+    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    install_plugins(container_host)
+    container_host.route("GET", "/plugins", Reply(500, b"{}", {"Content-Type": "application/json"}))
+
+    form = await admin_client.get(networks_path(world, "/new"))
+
+    assert "could not be read from this host" in form.text
+    assert select_options(form, "ipam_driver") == ["default"]
+
+
+async def test_a_standard_user_sees_no_plugin_or_ipam_controls_on_the_create_form(
+    standard_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    await share_with_standard_user(world, container_host)
+    install_plugins(container_host)
+
+    form = await standard_client.get(networks_path(world, "/new"))
+
+    assert form.status_code == OK
+    assert "Installed plugins" not in form.text and PLUGIN_DRIVER not in form.text
+    assert "ipam_driver" not in form.text and "ipam-option" not in form.text
+    assert "could not be read" not in form.text
+
+
+async def test_an_ipam_option_row_and_driver_survive_a_validation_error_and_an_add_rows_post(
+    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    install_plugins(container_host)
+    fields = {
+        "driver": PLUGIN_DRIVER,
+        "ipam_driver": IPAM_PLUGIN,
+        "ipam-option-0-key": IPAM_KEY,
+        "ipam-option-0-value": IPAM_VALUE,
+    }
+
+    invalid = await admin_client.post(
+        networks_path(world, "/new"), data=csrf_form(admin_client, name="", **fields)
+    )
+    added = await admin_client.post(
+        networks_path(world, "/new"),
+        data=csrf_form(admin_client, name="made", rows="ipam-option", **fields),
+    )
+
+    assert invalid.status_code == BAD_REQUEST and "Enter a name" in invalid.text
+    assert f'value="{IPAM_VALUE}"' in invalid.text and f'value="{IPAM_KEY}"' in invalid.text
+    assert any(
+        t.name == "option" and t.attrs["value"] == IPAM_PLUGIN and "selected" in t.attrs
+        for t in parse_tags(invalid.text)
+    )
+    assert added.status_code == OK and f'value="{IPAM_VALUE}"' in added.text
+    assert "ipam-option-3-key" in added.text
+    assert container_host.network_bodies("create") == []
+
+
 async def test_the_create_form_reports_each_refusal_where_it_belongs(
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:

@@ -12,7 +12,7 @@ How dockmin turns a Compose file into Swarm objects: names and labels, key trans
 | External network, config, secret, volume | The name the file gives (`name:`, else the key) | Not created or removed by dockmin |
 
 - `com.docker.stack.namespace` is set to the stack name on each service, on its container specification, on each network, config and secret dockmin creates, and in the volume options of each mount of a project volume. A node-local volume that already exists keeps its own labels.
-- dockmin is the only writer of that label. A file that sets `com.docker.compose.project` or `com.docker.stack.namespace`, in any case, on `labels` or `deploy.labels` of a service or on `labels` of a network, volume, config or secret is refused for everyone.
+- dockmin is the only writer of that label. A file that sets `com.docker.compose.project`, `com.docker.stack.namespace` or `com.docker.swarm.service.id`, in any case, on `labels` or `deploy.labels` of a service or on `labels` of a network, volume, config or secret is refused for everyone.
 - Names must satisfy Docker. Service and network names: at most 63 characters, letters, digits, `-` and `_`, starting and ending with a letter or digit, no `.`. Config and secret names: at most 64 characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit. Config and secret names leave room for 13 characters of suffix. A key that makes a name invalid is refused at the key's path.
 - Two keys that resolve to one Docker object are refused.
 - An explicit `name:` on a network, volume, config or secret the stack creates is refused. A `name:` equal to the lower-case stack name, `_` and the key is the default Compose writes and is accepted. External objects may carry a `name:`.

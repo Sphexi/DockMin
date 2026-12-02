@@ -10,7 +10,7 @@ from app.db.engine import Session
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.resource_control import _SCAN_PAGE as SCAN_PAGE
 from app.db.repositories.resource_control import ResourceControlRepository
-from app.services.access import ResourceKey, ResourceRef
+from app.services.access import SWARM_SERVICE_LABEL, Reason, ResourceKey, ResourceRef
 from app.services.assembly import AccessServices
 from app.services.authorisation import Authoriser
 from tests.access_support import (
@@ -606,3 +606,124 @@ async def test_without_a_grant_on_the_environment_creating_is_not_found_and_not_
         await access.authoriser.require_create(STANDARD, ENV_A)
 
     assert await access.authoriser.may_create(STANDARD, ENV_A) is False
+
+
+TASK_SERVICE = service_id(7)
+OTHER_TASK_SERVICE = service_id(8)
+SWARM_TASK_LABELS = swarm_labels(STACK_NAME)
+
+
+def task_container(
+    inspector: FakeInspector, number: int, service: str, **extra: str
+) -> ResourceKey:
+    key = container_key(number)
+    inspector.add(key, {SWARM_SERVICE_LABEL: service, **extra})
+    return key
+
+
+async def test_a_task_container_is_read_only_through_a_write_grant_on_its_service(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, TASK_SERVICE)
+    await control(
+        access, ResourceKey(ENV_A, "service", TASK_SERVICE), level="write", users=(STANDARD_ID,)
+    )
+    visibility = await access.authoriser.resolve_visibility(
+        STANDARD, ENV_A, "container", (task.resource_id,)
+    )
+
+    decision = visibility.decide(task.resource_id, {SWARM_SERVICE_LABEL: TASK_SERVICE})
+    await access.authoriser.require_access(STANDARD, task, "read")
+    with pytest.raises(PermissionDenied):
+        await access.authoriser.require_access(STANDARD, task, "write")
+
+    assert (decision.level, decision.inherited_from_service) == ("read", TASK_SERVICE)
+    assert Reason.SERVICE_READ_ONLY in decision.reasons
+
+
+async def test_a_read_grant_on_the_service_adds_no_cap_reason(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, TASK_SERVICE)
+    await control(access, ResourceKey(ENV_A, "service", TASK_SERVICE), users=(STANDARD_ID,))
+    visibility = await access.authoriser.resolve_visibility(
+        STANDARD, ENV_A, "container", (task.resource_id,)
+    )
+
+    decision = visibility.decide(task.resource_id, {SWARM_SERVICE_LABEL: TASK_SERVICE})
+
+    assert (decision.level, decision.reasons) == ("read", (Reason.USER_GRANT,))
+
+
+async def test_a_service_restricted_to_administrators_hides_its_task_from_a_stack_grantee(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, TASK_SERVICE, **SWARM_TASK_LABELS)
+    await control(access, stack_key(STACK_NAME), level="write", users=(STANDARD_ID,))
+    await control(access, ResourceKey(ENV_A, "service", TASK_SERVICE), administrators_only=True)
+
+    with pytest.raises(ResourceNotFound):
+        await access.authoriser.require_access(STANDARD, task)
+
+
+async def test_a_task_container_with_its_own_control_ignores_its_service(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, TASK_SERVICE)
+    await control(access, task, level="write", users=(STANDARD_ID,))
+    await control(access, ResourceKey(ENV_A, "service", TASK_SERVICE), administrators_only=True)
+
+    await access.authoriser.require_access(STANDARD, task, "write")
+
+
+async def test_a_service_without_a_control_leaves_its_task_to_the_stack_control(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, TASK_SERVICE, **SWARM_TASK_LABELS)
+    await control(access, stack_key(STACK_NAME), level="write", users=(STANDARD_ID,))
+
+    await access.authoriser.require_access(STANDARD, task, "write")
+
+
+async def test_a_compose_container_with_a_forged_service_id_follows_its_stack_not_the_service(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    container = task_container(inspector, 1, TASK_SERVICE, **STACK_LABELS)
+    await control(access, stack_key(STACK_NAME), level="write", users=(STANDARD_ID,))
+    await control(access, ResourceKey(ENV_A, "service", TASK_SERVICE), administrators_only=True)
+    visibility = await access.authoriser.resolve_visibility(
+        STANDARD, ENV_A, "container", (container.resource_id,)
+    )
+
+    decision = visibility.decide(
+        container.resource_id, {SWARM_SERVICE_LABEL: TASK_SERVICE, **STACK_LABELS}
+    )
+    await access.authoriser.require_access(STANDARD, container, "write")
+
+    assert (decision.level, decision.inherited_from_service) == ("write", None)
+
+
+async def test_a_padded_service_label_is_not_looked_up_as_a_service(
+    access: AccessServices, inspector: FakeInspector
+) -> None:
+    task = task_container(inspector, 1, f"{TASK_SERVICE} ")
+    await control(access, ResourceKey(ENV_A, "service", TASK_SERVICE), users=(STANDARD_ID,))
+
+    with pytest.raises(ResourceNotFound):
+        await access.authoriser.require_access(STANDARD, task)
+
+
+async def test_service_controls_are_read_once_for_a_listing_of_tasks(
+    recorded: tuple[Authoriser, RecordingControls],
+) -> None:
+    authoriser, repository = recorded
+    listed = [
+        ListedObject(ENV_A, "container", container_id(number), {SWARM_SERVICE_LABEL: service})
+        for number, service in ((1, TASK_SERVICE), (2, TASK_SERVICE), (3, OTHER_TASK_SERVICE))
+    ]
+
+    await authoriser.filter_visible(STANDARD, listed)
+
+    assert [scan for scan in repository.scans if scan.resource_type == "service"] == [
+        Scan("service", None)
+    ]

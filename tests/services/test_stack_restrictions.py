@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.db.repositories.stack import StackKind
 from app.logging import REDACTED
 from app.services import stack_restrictions as sr
 from app.services.container_restrictions import OPTION_IDS, find_restricted, option_label
@@ -18,6 +19,7 @@ SECRET = "alpha-secret-value"
 OTHER_SECRET = "bravo-secret-value"
 RESERVED_PROJECT_LABEL = "com.docker.compose.project"
 RESERVED_STACK_LABEL = "com.docker.stack.namespace"
+RESERVED_SERVICE_LABEL = "com.docker.swarm.service.id"
 DEFAULT_RUNTIME = "runc"
 
 INTERPOLATED_SOURCES = [
@@ -738,6 +740,16 @@ class TestReservedLabels:
     )
     def test_a_membership_label_on_a_service_is_found_in_any_spelling(self, key: str) -> None:
         result = sr.reserved_labels(model(web_doc({"labels": {key: "x"}})))
+
+        assert result == (StackFinding("reserved_label", "services.web.labels"),)
+
+    @pytest.mark.parametrize("kind", ["compose", "swarm"])
+    def test_the_swarm_service_label_on_a_service_is_found_in_either_stack_kind(
+        self, kind: StackKind
+    ) -> None:
+        doc = web_doc({"labels": {RESERVED_SERVICE_LABEL: "x"}})
+
+        result = sr.reserved_labels(model(doc), kind=kind)
 
         assert result == (StackFinding("reserved_label", "services.web.labels"),)
 

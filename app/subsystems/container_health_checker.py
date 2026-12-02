@@ -24,6 +24,7 @@ from app.scheduler.model import RunFailed, RunResult, reason_of
 from app.self_identity import SelfIdentity, SelfIdentitySource, no_identity
 from app.services.access import (
     COMPOSE_PROJECT_LABEL,
+    SWARM_SERVICE_LABEL,
     canonical_stack_key,
     is_canonical_id,
     stack_of,
@@ -32,7 +33,6 @@ from app.services.acting import AutomationAuthority
 from app.services.activity import ActivityRecorder
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.services.containers import display_name, parse_engine_time
 from app.services.network_joiners import StaleNetwork, joined_reference, stale_network_of
 from app.services.object_inspector import EnvironmentUnavailable, unavailable_from

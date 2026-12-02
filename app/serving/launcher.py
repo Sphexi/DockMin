@@ -14,6 +14,7 @@ from typing import Any, Final
 import uvicorn
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.auth.dependencies import LOGIN_PATH, SETUP_PATH
 from app.config import TLS_SELF_SIGNED_VAR, ConfigError, Settings, load_settings
 from app.logging import AccessLogMiddleware, configure_logging, get_logger
 from app.main import create_app
@@ -24,6 +25,7 @@ from app.selfcheck import (
     from_config_error,
     log_check_failure,
 )
+from app.serving.plain_guard import PlainSignInGuard
 from app.serving.redirect import REDIRECT_LISTENER, HttpsRedirectApp
 from app.tls import (
     TLS_LISTENER_SCOPE_KEY,
@@ -34,6 +36,7 @@ from app.tls import (
     load_server_tls,
 )
 from app.tls_self_signed import SelfSignedPair, ensure_self_signed
+from app.web.auth_routes import ACCOUNT_PASSWORD_PATH, ACCOUNT_PATH, LOGIN_CONTINUE_PATH
 
 EXIT_OK: Final = 0
 EXIT_CONFIGURATION: Final = 2
@@ -43,6 +46,9 @@ GRACEFUL_SHUTDOWN_SECONDS: Final = 10
 STARTUP_POLL_SECONDS: Final = 0.05
 WILDCARD_PROXY: Final = "*"
 SOCKET_STALL_TIMEOUT_MS: Final = 120_000
+PLAIN_GUARDED_PATHS: Final = frozenset(
+    {LOGIN_PATH, LOGIN_CONTINUE_PATH, SETUP_PATH, ACCOUNT_PATH, ACCOUNT_PASSWORD_PATH}
+)
 
 logger = get_logger(__name__)
 
@@ -98,19 +104,28 @@ def server_configs(
     ]
     match settings.effective_http_mode:
         case "serve":
-            configs.append(_config(settings, app, port=settings.port, lifespan="off"))
-        case "redirect":
-            redirect: ASGIApp = HttpsRedirectApp(
-                public_port=settings.redirect_port, trusted_origins=settings.trusted_origins
+            guarded = PlainSignInGuard(
+                app,
+                _redirect_app(settings),
+                PLAIN_GUARDED_PATHS,
+                log_refusals=not settings.access_log,
             )
-            if settings.access_log:
-                redirect = AccessLogMiddleware(
-                    redirect, listener=REDIRECT_LISTENER, refusals_only=True
-                )
+            configs.append(_config(settings, guarded, port=settings.port, lifespan="off"))
+        case "redirect":
+            redirect = _redirect_app(settings)
             configs.append(
                 _config(settings, redirect, port=settings.port, lifespan="off", proxy_headers=False)
             )
     return configs
+
+
+def _redirect_app(settings: Settings) -> ASGIApp:
+    redirect: ASGIApp = HttpsRedirectApp(
+        public_port=settings.redirect_port, trusted_origins=settings.trusted_origins
+    )
+    if settings.access_log:
+        redirect = AccessLogMiddleware(redirect, listener=REDIRECT_LISTENER, refusals_only=True)
+    return redirect
 
 
 def _config(settings: Settings, app: ASGIApp, *, port: int, **overrides: Any) -> uvicorn.Config:

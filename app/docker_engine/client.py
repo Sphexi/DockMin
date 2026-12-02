@@ -5,6 +5,7 @@ from typing import Self
 
 from app.docker_engine.engine_http import EngineHttp
 from app.docker_engine.models import DaemonInfo
+from app.docker_engine.plugins import PluginsApi
 from app.docker_engine.resources import (
     ConfigsApi,
     ContainersApi,
@@ -38,6 +39,7 @@ class EngineClient:
         self.images = ImagesApi(self._http)
         self.networks = NetworksApi(self._http)
         self.volumes = VolumesApi(self._http)
+        self.plugins = PluginsApi(self._http)
         self.system = SystemApi(self._http)
         self.swarm = SwarmApi(self._http)
         self.swarm_services = ServicesApi(self._http)

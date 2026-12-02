@@ -85,7 +85,7 @@ When the host cannot be read, an error replaces the list. Messages: [Lifecycle a
 | Labels | Up to 64 key and value rows, 64 KiB in all. Key at most 255 characters. No NUL in a value | None | Labels on the volume | Everyone |
 
 - The `local` options `type`, `device` and `o` bind a host path or mount a remote filesystem. A standard user may set no option.
-- Labels with the keys `com.docker.compose.project` and `com.docker.stack.namespace` are refused, whatever their case and surrounding whitespace. `com.docker.volume.anonymous` is refused as set by Docker.
+- Labels with the keys `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused, whatever their case and surrounding whitespace. `com.docker.volume.anonymous` is refused as set by Docker.
 - A name that exists is never adopted. dockmin checks first and refuses.
 - If a volume of the name appears between that check and the create, and differs from the request in driver, options or labels, no ownership is recorded for it. The result page says so. A plain volume with identical settings that another client creates in that interval is claimed by the creator.
 - A resource control left on the name by a volume that was removed outside dockmin is replaced by the new owner's.

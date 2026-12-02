@@ -1,5 +1,6 @@
 {% from "partials/badge.html" import badge %}
 {% from "swarm/stacks/_parts.html" import object_items %}
+{% from "stacks/_validation.html" import collision_notice %}
 
 {% set kind_labels = {"create": "Create and deploy", "redeploy": "Redeploy", "remove": "Remove"} %}
 
@@ -62,6 +63,7 @@
     {% if result.kept %}
     <p class="field__help">Kept objects were not removed because a service still uses them.</p>
     {% endif %}
+    {{ collision_notice(result.warnings, "job-warnings") }}
     {% if result.unpinned %}
     <div class="panel panel--notice" role="note">
       <p>The digest of these images could not be looked up, so they were deployed as written and nodes may run different images of the same tag:</p>

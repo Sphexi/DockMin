@@ -45,6 +45,8 @@ from app.web.templating import render_page
 router = APIRouter()
 
 ACCOUNT_PATH = "/account"
+ACCOUNT_PASSWORD_PATH = f"{ACCOUNT_PATH}/password"
+LOGIN_CONTINUE_PATH = f"{LOGIN_PATH}/continue"
 SESSION_REPLACED = "session_replaced"
 # Bounds the work a form field can request before validation; far above any real value.
 FIELD_MAX = MAX_PASSWORD_LENGTH + 1
@@ -179,7 +181,7 @@ def _rotate_csrf(request: Request, response: Response) -> None:
     attach_csrf_cookie(request, response)
 
 
-@router.post("/login/continue", name="login_continue")
+@router.post(LOGIN_CONTINUE_PATH, name="login_continue")
 async def login_continue(
     request: Request,
     services: Services,
@@ -368,7 +370,7 @@ async def account_update(
     return redirect(request, ACCOUNT_PATH, flashes=[Flash("ok", "Profile updated.")])
 
 
-@router.post(f"{ACCOUNT_PATH}/password", name="account_password")
+@router.post(ACCOUNT_PASSWORD_PATH, name="account_password")
 async def account_password(
     request: Request,
     services: Services,

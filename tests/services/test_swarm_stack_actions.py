@@ -11,7 +11,8 @@ import pytest
 import app.services.swarm_stack_actions as actions_module
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.services.access import ResourceKey
-from app.services.activity import UserActor
+from app.services.acting import AutomationAuthority
+from app.services.activity import SubsystemActor, UserActor
 from app.services.assembly import start_stack_job
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import ChangedSinceReview, StackNameInUse, StackRejected
@@ -23,11 +24,13 @@ from tests.access_support import (
     ENV_B,
     PEER,
     STANDARD,
+    container_id,
     control,
     stack_key,
     volume_key,
 )
-from tests.docker_engine.swarm_engine import MANAGER
+from tests.docker_engine.container_engine import Publish
+from tests.docker_engine.swarm_engine import MANAGER, ServicePort
 from tests.environment_support import RecordingPoker
 from tests.image_support import REFERENCE, REFERENCE_KEY, binding_rows, decode_auth, register
 from tests.object_support import drain_background
@@ -58,6 +61,9 @@ SETTLE_BEYOND_THE_WINDOW = -19.9
 SHORT_DEADLINE_SECONDS = 0.2
 FAST_RETRY_SECONDS = 0.01
 ENGINE_DETAIL = "engine detail"
+PORT = 8080
+HOST_MODE_PORT = 9000
+PORT_IN_USE = "port_in_use"
 NETWORK_NAME = "Shop_default"
 
 
@@ -1090,3 +1096,130 @@ class TestInterruption:
         final = present(await rig.db.fetch_one("SELECT status FROM stack"))
         assert final["status"] == "active"
         assert rig.engine.locks.holder_of(stack_lock_key()) is None
+
+
+class TestCollisionChecks:
+    async def test_a_create_that_checks_refuses_a_port_another_service_holds_before_any_row(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        rig = swarm_stack_rig
+        stack_daemon.published_service("other", [ServicePort(PORT)])
+        text = simple_file(ports=[f"{PORT}:80"])
+
+        with pytest.raises(StackRejected) as refused:
+            await rig.fresh().swarm_actions.create(
+                ADMIN, ENV_A, name=NAME, compose_text=text, variables=[], check_collisions=True
+            )
+        unchecked = await rig.fresh().swarm_actions.create(
+            ADMIN, ENV_A, name=NAME, compose_text=text, variables=[]
+        )
+
+        assert refused.value.reason == PORT_IN_USE
+        assert unchecked.warnings == ()
+        assert await count(rig, "stack") == 1
+
+    async def test_a_checked_create_carries_the_warnings_of_the_report(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        stack_daemon.add(container_id(1), "batch", publishes=[Publish(HOST_MODE_PORT)])
+        host_mode = {"target": 80, "published": HOST_MODE_PORT, "mode": "host"}
+
+        created = await swarm_stack_rig.fresh().swarm_actions.create(
+            ADMIN,
+            ENV_A,
+            name=NAME,
+            compose_text=simple_file(ports=[host_mode]),
+            variables=[],
+            check_collisions=True,
+        )
+
+        assert len(created.warnings) == 2 and "batch" in created.warnings[1]
+
+    async def test_a_checked_deploy_is_refused_before_any_engine_write_and_recorded(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        rig = swarm_stack_rig
+        await create_stack(rig, simple_file(ports=[f"{PORT}:80"]), [])
+        stack_daemon.published_service("other", [ServicePort(PORT)])
+        before = list(stack_daemon.mutating())
+
+        with pytest.raises(StackRejected) as refused:
+            await rig.fresh().swarm_actions.deploy(ADMIN, ENV_A, NAME, check_collisions=True)
+
+        assert refused.value.reason == PORT_IN_USE
+        assert stack_daemon.mutating() == before
+        [failed] = await rows(rig, "stack_deployed")
+        assert failed["result"] == "failure"
+
+    async def test_a_checked_deploy_job_reports_the_warnings_in_its_outcome(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        rig = swarm_stack_rig
+        host_mode = {"target": 80, "published": HOST_MODE_PORT, "mode": "host"}
+        await create_stack(rig, simple_file(ports=[host_mode]), [])
+        stack_daemon.add(container_id(1), "batch", publishes=[Publish(HOST_MODE_PORT)])
+
+        view = await wait_job(
+            rig,
+            ADMIN,
+            start_stack_job(
+                rig.app,
+                ADMIN,
+                ENV_A,
+                "create",
+                NAME,
+                lambda svc, progress: svc.swarm_actions.deploy(
+                    ADMIN, ENV_A, NAME, sink=progress, check_collisions=True
+                ),
+                stack_kind="swarm",
+            ),
+        )
+
+        assert view.state == "succeeded"
+        assert len(view.outcome.result.warnings) == 2 and "batch" in view.outcome.result.warnings[1]
+
+    async def test_a_checked_redeploy_is_refused_before_any_engine_write(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        rig = swarm_stack_rig
+        await create_stack(rig, simple_file(ports=[f"{PORT}:80"]), [])
+        await deploy_stack(rig)
+        row, plan = await reviewed_plan(rig)
+        stack_daemon.published_service("other", [ServicePort(PORT)])
+        before = list(stack_daemon.mutating())
+        bound = {
+            "expected_file_digest": row.compose_file_digest,
+            "expected_inputs_digest": row.inputs_digest or "",
+            "expected_plan": plan.digest,
+        }
+
+        with pytest.raises(StackRejected) as refused:
+            await rig.fresh().swarm_actions.redeploy(
+                ADMIN, ENV_A, NAME, check_collisions=True, **bound
+            )
+        unchecked = await rig.fresh().swarm_actions.redeploy(ADMIN, ENV_A, NAME, **bound)
+
+        assert refused.value.reason == PORT_IN_USE
+        assert unchecked.warnings == ()
+        assert before == stack_daemon.mutating()[: len(before)]
+
+    async def test_an_automation_redeploy_cannot_ask_for_the_check(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        async def allow(*_: Any) -> None:
+            return None
+
+        authority = AutomationAuthority(
+            actor=SubsystemActor("container-updater", 1, 1, "rule"),
+            authorise=allow,
+            hold=lambda *_: None,  # type: ignore[arg-type]
+            lock_wait=1.0,
+            authorise_read=allow,
+            owner_is_administrator=True,
+            authorise_credential_set=lambda _: allow(),
+        )
+
+        with pytest.raises(ValueError):
+            await swarm_stack_rig.fresh().swarm_actions.redeploy(
+                authority, ENV_A, NAME, check_collisions=True
+            )

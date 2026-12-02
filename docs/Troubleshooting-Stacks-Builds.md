@@ -44,6 +44,7 @@ Messages and reasons for stack builds: who may build, refusals, build contexts, 
 | `No build context named `{name}` is added to this stack.` / `Name a build context added to this stack, as `name` or `./name`.` | `build.context` names no stored context, or is not a reference | Upload the context or correct the name |
 | `The file is not a readable .tar or .tar.gz archive.` / `The archive holds no files.` | Malformed or empty context upload | Upload a valid archive |
 | `The archive holds more entries than the limit allows.` / `A file in the archive is larger than the extracted size limit.` | Upload over a limit | Reduce the archive |
+| `The archive holds an entry header larger than the limit allows.` | One entry carries more than 16 pax or GNU long name headers, or those headers total more than 1 MiB. Refusal code `header_too_large` | Rebuild the archive with shorter names and fewer extended attributes |
 | `The archive extracts to more than the extracted size limit.` / `The archive is larger than 16 MiB.` | Upload over a limit | Reduce the archive |
 | `The archive holds an entry that is not a regular file or a directory.` / `The archive holds an entry with an absolute name.` / ``The archive holds an entry whose name contains `..`.`` | Archive rule broken. `Entry: {name}` follows | Rebuild the archive |
 | `The archive holds an entry with a name that is too long.` / `The archive holds an entry with an unusable name.` | Archive rule broken. `Entry: {name}` follows | Rebuild the archive |

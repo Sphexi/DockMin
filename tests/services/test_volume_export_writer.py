@@ -14,8 +14,10 @@ from app.docker_engine.errors import EnvironmentUnreachable
 from app.services.volume_export_writer import (
     EXTENSION_MAX_BYTES,
     SKIPPED_LIST_MAX,
+    ChunkSource,
     RewriteStream,
     StreamMalformed,
+    TarReader,
 )
 from tests.archive_support import Member, build_tar
 from tests.volume_export_support import (
@@ -279,3 +281,15 @@ async def test_output_chunks_stay_far_smaller_than_the_member_that_produced_them
     await stream.aclose()
 
     assert max(sizes) <= MIB and sum(sizes) > 3 * MIB
+
+
+def test_the_default_reader_ends_the_archive_at_a_zero_block_after_an_extension_header() -> None:
+    header = tarfile.TarInfo("ext")
+    header.type = tarfile.GNUTYPE_LONGNAME
+    header.size = 2
+    data = header.tobuf(tarfile.USTAR_FORMAT, "utf-8", "surrogateescape") + b"n\0".ljust(512, b"\0")
+    chunks = iter([data + bytes(1024)])
+
+    reader = TarReader(ChunkSource(lambda: next(chunks, None)))
+
+    assert reader.next() is None

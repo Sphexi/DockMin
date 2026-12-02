@@ -70,6 +70,7 @@ from app.web.stack_read_pages import TOKEN, HostReads, prefilled_state
 from app.web.stack_routes import (
     FILE_NOTICES,
     FILES_TAB,
+    MAX_FLASHED,
     STACK_ERRORS,
     ComposeNotice,
     FileName,
@@ -361,6 +362,7 @@ async def create_stack(
                 variables=variables,
                 choices=choices,
                 files=files,
+                check_collisions=True,
             )
     except SWARM_ERRORS as error:
         problem = problem_of(error, stacks, actor)
@@ -374,7 +376,12 @@ async def create_stack(
                 "create",
                 name,
                 lambda services, progress: services.swarm_actions.deploy(
-                    actor, environment_id, name, sink=progress, choices=choices
+                    actor,
+                    environment_id,
+                    name,
+                    sink=progress,
+                    choices=choices,
+                    check_collisions=True,
                 ),
                 stack_kind="swarm",
             )
@@ -391,7 +398,11 @@ async def create_stack(
                 back_label="Open the stack",
                 region=None,
             )
-        return redirect(request, _job_path(request, environment_id, job_id))
+        return redirect(
+            request,
+            _job_path(request, environment_id, job_id),
+            [Flash("warn", warning) for warning in created.warnings[:MAX_FLASHED]],
+        )
     state = await problem_state(stacks, actor, environment_id, form, problem)
     return await _new_page(
         request, stacks, environments, actor, environment_id, state, problem.status
@@ -1071,6 +1082,7 @@ async def redeploy_run(
                 remove_orphans=orphans,
                 sink=progress,
                 choices=choices,
+                check_collisions=True,
             ),
             stack_kind="swarm",
         )

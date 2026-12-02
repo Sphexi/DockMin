@@ -2,6 +2,26 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Network create form for administrators: installed network driver plugins in the driver list, an IPAM driver list, and IPAM driver option rows. Driver options and IPAM driver options share a limit of 32 rows. `Attachable` stays overlay only, and a plugin driver needs no subnet. Standard users are unchanged, and container import does not create plugin-driver networks. Activity: `network_created` gains `ipam_driver` and `ipam_option_keys`, omits `scope` for a plugin driver, and `restricted` gains `ipam_driver` and `ipam_options`. [Usage-Networks](https://github.com/Sphexi/DockMin/wiki/Usage-Networks), [Reference-Activity-Events-Usage](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Usage).
+- Closing a terminal whose program is `sh`, `bash`, `ash` or `dash` sends `SIGHUP` to the process group of the command. `container_exec_started` carries `hangup_ready` and the ended rows carry `hangup_sent`. Other programs are unchanged and keep the `may still be running` message. [Usage-Containers-Terminal](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Terminal).
+- A Swarm task container with no control of its own inherits the control of its service, at read access at most. The effective-access page names the service. [Usage-Swarm](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm), [Usage-Access-Control](https://github.com/Sphexi/DockMin/wiki/Usage-Access-Control).
+- Log events `plain_listener_sign_in_refused`, `terminal_hangup_failed` and `network_plugins_unread`. [Reference-Log-Format-Events](https://github.com/Sphexi/DockMin/wiki/Reference-Log-Format-Events).
+
+### Changed
+
+- With TLS and `DOCKMIN_HTTP_MODE=serve`, `/login`, `/login/continue`, `/setup`, `/account` and `/account/password` on the plain listener are redirected to the HTTPS listener with `308` without reading the request body. A request marked as HTTPS by a trusted proxy is not redirected. Other forms still post over plain HTTP when `DOCKMIN_COOKIE_SECURE` is `false`: [Reference-Deployment](https://github.com/Sphexi/DockMin/wiki/Reference-Deployment), [Reference-Security-Exposure](https://github.com/Sphexi/DockMin/wiki/Reference-Security-Exposure).
+- Concurrent access platform requests with one token from one browser open one session. The session is reused for 5 seconds after it opens, checked active and with the account's current role. [Usage-Teams-and-Users-Access-Platform](https://github.com/Sphexi/DockMin/wiki/Usage-Teams-and-Users-Access-Platform).
+- Swarm stack create, the first deployment job, redeploy jobs and Swarm stack import check published-port collisions, and the warnings are shown on the job page. [Usage-Stacks-Swarm-Compose-File-Resources](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Compose-File-Resources).
+- `com.docker.swarm.service.id` is a reserved label: it is refused on every submission that supplies labels, as `com.docker.compose.project` and `com.docker.stack.namespace` are.
+
+### Fixed
+
+- A build context archive is read with its own tar reader. One entry may carry at most 16 metadata headers and 1 MiB of them, and a longer chain is refused as `header_too_large` instead of ending the read with an internal error. A global pax header that sets `path`, `linkpath` or `size` is refused. [Troubleshooting-Stacks-Builds](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Builds).
+
 ## 0.4.4 - 2026-11-27
 
 ### Changed

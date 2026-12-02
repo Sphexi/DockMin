@@ -32,7 +32,8 @@ A webhook URL is a bearer secret. Anyone holding the token can start the automat
 | Command | Run as an argument list. No shell interprets it. Only an administrator may choose the user |
 
 - A command started by a terminal can keep running in the container after the session ends: closing the page, an idle or session-length limit, a lost connection or lost access.
-- dockmin does not stop an exec process when the session closes. It checks once for up to 1 second whether the process is still running and records the answer on the ended session.
+- When the program is `sh`, `bash`, `ash` or `dash`, dockmin sends `SIGHUP` to its process group at the end of the session. Processes that ignore `SIGHUP`, or that left the process group, keep running.
+- For every other program dockmin does not stop the exec process. It checks for up to 1 second whether the process is still running and records the answer on the ended session.
 
 ## Withheld from standard users
 
@@ -70,6 +71,14 @@ A webhook URL is a bearer secret. Anyone holding the token can start the automat
 | `health-checker` | Never copies text a healthcheck printed into an event or run detail |
 | `container-log-exporter` | Counts and names, never log text |
 | Settings and targets | An automation cannot hold a secret in its settings or target |
+
+## Plain HTTP listener
+
+| Setting | Exposure |
+|---|---|
+| TLS on, `DOCKMIN_HTTP_MODE=serve` | `/login`, `/login/continue`, `/setup`, `/account` and `/account/password` are redirected to the HTTPS listener without reading the body ([HTTP modes](Reference-Deployment#http-modes)) |
+| TLS on, `serve`, `DOCKMIN_COOKIE_SECURE=false` | Every other form still posts over plain HTTP: user creation and password forms, restore confirmation, and registry, S3 and TLS key forms. The session cookie travels unencrypted. dockmin logs `cookie_secure_disabled` at start |
+| TLS on, `redirect` or `off` | No form is served over plain HTTP |
 
 ## See also
 

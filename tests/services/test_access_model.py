@@ -7,6 +7,7 @@ from app.db.repositories.resource_control import AccessLevel, ControlStanding
 from app.services.access import (
     COMPOSE_PROJECT_LABEL,
     SWARM_NAMESPACE_LABEL,
+    SWARM_SERVICE_LABEL,
     Decision,
     Reason,
     ResourceType,
@@ -228,3 +229,11 @@ def test_a_decision_made_through_a_stack_names_the_stack() -> None:
 async def test_the_placeholder_inspector_fails_the_request_instead_of_reporting_no_labels() -> None:
     with pytest.raises(RuntimeError):
         await UnavailableInspector().labels_of(ENV_A, "container", container_id(1))
+
+
+@pytest.mark.parametrize(
+    "key", [SWARM_SERVICE_LABEL, SWARM_SERVICE_LABEL.upper(), f" {SWARM_SERVICE_LABEL}\t"]
+)
+def test_submitted_labels_refuse_the_swarm_service_label_in_any_spelling(key: str) -> None:
+    with pytest.raises(ValidationFailed):
+        SubmittedLabels({key: service_id(1)})

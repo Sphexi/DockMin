@@ -320,6 +320,23 @@ class Failure:
     times: int | None = None
 
 
+def plugin_list_reply(plugins: list[dict[str, Any]], filters: str | None) -> Reply:
+    wanted = json.loads(filters) if filters else {}
+    capabilities = wanted.get("capability")
+    only_enabled = "true" in wanted.get("enable", [])
+    chosen = [
+        plugin
+        for plugin in plugins
+        if (not capabilities or set(capabilities) & set(plugin.get("Capabilities", [])))
+        and (not only_enabled or plugin.get("Enabled"))
+    ]
+    documents = [
+        {"Id": "p" * 64, "Name": plugin["Name"], "Enabled": plugin.get("Enabled", False)}
+        for plugin in chosen
+    ]
+    return json_reply(documents)
+
+
 class ContainerEngine(FakeEngine):
     """Serves container, volume, network, image and info endpoints; other routes are scripted."""
 
@@ -347,6 +364,8 @@ class ContainerEngine(FakeEngine):
         self.system_time: str | None = None
         self.logging_driver = "json-file"
         self.cgroup_version = "2"
+        self.plugins: list[dict[str, Any]] = []
+        self.network_plugin_names: list[str] = []
         self._gates: dict[str, Gate] = {}
         self._hooks: dict[str, Callable[[], Awaitable[None] | None]] = {}
         self._failures: dict[str, Failure] = {}
@@ -614,6 +633,8 @@ class ContainerEngine(FakeEngine):
             return await self._image_push("/".join(parts[1:-1]), query, scope)
         if parts[0] == "images" and len(parts) >= 2 and method == "DELETE":
             return self._image_delete("/".join(parts[1:]), query)
+        if path == "/plugins" and method == "GET" and ("GET", "/plugins") not in self._routes:
+            return plugin_list_reply(self.plugins, query.get("filters"))
         if path == "/info" and method == "GET" and ("GET", "/info") not in self._routes:
             await self._pass_gate("info")
             return self._info()
@@ -1006,6 +1027,7 @@ class ContainerEngine(FakeEngine):
             "DefaultRuntime": self.default_runtime,
             "LoggingDriver": self.logging_driver,
             "CgroupVersion": self.cgroup_version,
+            "Plugins": {"Network": self.network_plugin_names},
         }
         if self.system_time is not None:
             info["SystemTime"] = self.system_time

@@ -85,6 +85,7 @@ from app.services.object_locks import (
     StreamSlots,
     TooManyStreams,
 )
+from app.services.terminal_hangup import HangupPlan, signal_command, wrapped_command
 
 logger = get_logger(__name__)
 
@@ -758,7 +759,9 @@ class TerminalBridge:
         record_end: Callable[[str, int, int | None, bool], Awaitable[None]],
         limits: TerminalLimits,
         size: tuple[int, int],
+        hangup: HangupPlan | None = None,
     ) -> None:
+        self._hangup = hangup
         self._mode = mode
         self._environment_id = environment_id
         self._container_id = container_id
@@ -846,7 +849,22 @@ class TerminalBridge:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         final = ending or TerminalEnd("environment_closed", None, CLOSE_NORMAL)
+        await self._hang_up_survivor(final)
         return await self._close_out(final, peer)
+
+    async def _hang_up_survivor(self, ending: TerminalEnd) -> None:
+        if (
+            self._exec_id is None
+            or ending.process_running
+            or ending.reason in ("process_exited", "container_stopped")
+            or self._client.closed
+        ):
+            return
+        try:
+            async with asyncio.timeout(CONCLUDE_SECONDS):
+                await self._hung_up(await self._settled_exec(self._exec_id))
+        except (TimeoutError, EngineError):
+            return
 
     async def _close_out(self, ending: TerminalEnd, peer: TerminalPeer | None) -> TerminalEnd:
         with suppress(Exception):
@@ -907,14 +925,24 @@ class TerminalBridge:
                 data = await self._hijack.read(OUTPUT_CHUNK_BYTES)
             except OSError:
                 return self._hijack_failure()
-            if not data:
+            ended = not data
+            data = self._without_marker(data)
+            if ended and not data:
                 return await self._conclude()
+            if not data:
+                continue
             self._unacked += len(data)
             self._peak = max(self._peak, self._unacked)
             try:
                 await peer.send_bytes(data)
             except PeerClosed as closed:
                 return _peer_ending(closed)
+
+    def _without_marker(self, data: bytes) -> bytes:
+        reader = self._hangup.reader if self._hangup is not None else None
+        if reader is None or reader.settled:
+            return data
+        return reader.feed(data) if data else reader.flush()
 
     async def _pump_input(self, peer: TerminalPeer) -> TerminalEnd:
         loop = asyncio.get_running_loop()
@@ -1034,7 +1062,7 @@ class TerminalBridge:
             return TerminalEnd("container_stopped", None, CLOSE_NORMAL)
         if self._exec_id is None:
             return TerminalEnd("detached", None, CLOSE_NORMAL)
-        info = await self._settled_exec(self._exec_id)
+        info = await self._hung_up(await self._settled_exec(self._exec_id))
         if info.running:
             return TerminalEnd("detached", None, CLOSE_NORMAL, process_running=True)
         return TerminalEnd("process_exited", info.exit_code, CLOSE_NORMAL)
@@ -1052,6 +1080,41 @@ class TerminalBridge:
             if not info.running or loop.time() >= deadline:
                 return info
             await asyncio.sleep(PROCESS_POLL_SECONDS)
+
+    async def _hung_up(self, info: ExecInspect) -> ExecInspect:
+        """Send the hang-up when the process still runs and its id is known, then re-settle."""
+        plan = self._hangup
+        if (
+            not info.running
+            or plan is None
+            or plan.attempted
+            or plan.reader.pid is None
+            or self._exec_id is None
+            or self._client.closed
+        ):
+            return info
+        try:
+            async with asyncio.timeout(CONCLUDE_SECONDS):
+                await self._signal_exec(plan, plan.reader.pid)
+        except Exception as error:
+            logger.warning("terminal_hangup_failed", extra={"error": type(error).__name__})
+            return info
+        return await self._settled_exec(self._exec_id)
+
+    async def _signal_exec(self, plan: HangupPlan, pid: int) -> None:
+        rows, cols = self._size
+        body = exec_create_body(
+            signal_command(plan.shell, pid), rows=rows, cols=cols, user=plan.user
+        )
+        exec_id = await self._client.containers.create_exec(self._container_id, body)
+        connection = await self._client.execs.start(exec_id)
+        plan.attempted = True
+        try:
+            while await connection.read(OUTPUT_CHUNK_BYTES):
+                pass
+        finally:
+            await connection.close()
+        plan.sent = (await self._client.execs.inspect(exec_id)).exit_code == 0
 
     async def _with_process_state(self, ending: TerminalEnd) -> TerminalEnd:
         """Mark an ending whose exec process is still running; ending a session cannot stop it."""
@@ -1257,6 +1320,10 @@ class TerminalService:
             raise ValidationFailed({"user": "Only administrators may choose the user."})
         audit.detail["command"] = spec.command[0][:MAX_PROGRAM_CHARS]
         audit.detail["argument_count"] = len(spec.command) - 1
+        sent_command, wrapped = wrapped_command(spec.command)
+        hangup = HangupPlan(spec.command[0], spec.user) if wrapped else None
+        if wrapped:
+            audit.detail["hangup_ready"] = True
         audit.detail["working_dir_set"] = spec.working_dir is not None
         if spec.user is not None:
             audit.detail["user"] = spec.user
@@ -1267,7 +1334,7 @@ class TerminalService:
         client = evaluation.client
         try:
             body = exec_create_body(
-                spec.command,
+                sent_command,
                 rows=spec.rows,
                 cols=spec.cols,
                 working_dir=spec.working_dir,
@@ -1293,6 +1360,7 @@ class TerminalService:
                 exec_id,
                 slot,
                 holds,
+                hangup,
             )
         except BaseException as error:
             await self._abandon(
@@ -1400,6 +1468,7 @@ class TerminalService:
         duration_seconds: int,
         exit_code: int | None,
         process_running: bool = False,
+        hangup_sent: bool | None = None,
     ) -> None:
         """Write the ended row of a session; makes no Engine call and opens no transaction.
 
@@ -1414,6 +1483,8 @@ class TerminalService:
             detail["exit_code"] = exit_code
         if process_running:
             detail["process_running"] = True
+        if hangup_sent is not None:
+            detail["hangup_sent"] = hangup_sent
 
     async def recheck_access(
         self,
@@ -1470,6 +1541,7 @@ class TerminalService:
         exec_id: str | None,
         slot: StreamSlot,
         holds: AsyncExitStack,
+        hangup: HangupPlan | None = None,
     ) -> TerminalBridge:
         return TerminalBridge(
             mode=spec.mode,
@@ -1497,9 +1569,11 @@ class TerminalService:
                 spec.mode,
                 evaluation.name,
                 session_id,
+                hangup=hangup,
             ),
             limits=self._limits,
             size=(spec.rows, spec.cols),
+            hangup=hangup,
         )
 
     async def _recheck(
@@ -1535,6 +1609,8 @@ class TerminalService:
         duration_seconds: int,
         exit_code: int | None,
         process_running: bool,
+        *,
+        hangup: HangupPlan | None = None,
     ) -> None:
         try:
             async with self._scope() as fresh:
@@ -1549,6 +1625,7 @@ class TerminalService:
                     duration_seconds,
                     exit_code,
                     process_running,
+                    hangup_sent=hangup.sent if hangup is not None and hangup.attempted else None,
                 )
         except Exception as error:
             logger.error(

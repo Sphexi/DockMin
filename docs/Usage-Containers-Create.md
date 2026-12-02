@@ -158,7 +158,7 @@ Every problem is reported at once: a `Check the form` summary lists them, each b
 
 ### Refused labels
 
-The label keys `com.docker.compose.project` and `com.docker.stack.namespace` are refused, whatever their case and surrounding whitespace: `This label is set by the product and cannot be supplied.`
+The label keys `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused, whatever their case and surrounding whitespace: `This label is set by the product and cannot be supplied.`
 
 ## Options restricted to administrators
 

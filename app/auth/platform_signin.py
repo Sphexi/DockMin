@@ -1,11 +1,12 @@
 """Sign-in from an access platform token: session exchange, binding and linked accounts."""
 
+import asyncio
 import secrets
 import ssl
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from app.auth.jwt_identity import Assertion, JwtConfig, JwtRefused, JwtVerifier
@@ -13,7 +14,7 @@ from app.auth.jwt_keys import KeyStore
 from app.auth.passwords import PasswordHasher
 from app.auth.policy import USERNAME_PATTERN
 from app.auth.principal import Principal
-from app.auth.sessions import IssuedSession, SessionService
+from app.auth.sessions import IssuedSession, SessionService, hash_token
 from app.config import Settings
 from app.db.engine import Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
@@ -31,6 +32,28 @@ IDENTITY_CHANGED: Final = "platform_identity_changed"
 REFUSAL_LOG_INTERVAL: Final = 60.0
 REMEMBERED_REFUSALS: Final = 1000
 UNUSABLE_PASSWORD_BYTES: Final = 32
+COALESCE_SECONDS: Final = 5.0
+REMEMBERED_SESSIONS: Final = 1000
+
+CoalesceKey = tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class PlatformSession:
+    """A session opened from an assertion, and the principal it belongs to."""
+
+    principal: Principal
+    session: IssuedSession
+
+
+class _OpenerCancelled(Exception):
+    pass
+
+
+@dataclass(slots=True)
+class _Coalesced:
+    future: "asyncio.Future[PlatformSession | None]"
+    settled_at: float | None = None
 
 
 class PlatformIdentity:
@@ -50,6 +73,7 @@ class PlatformIdentity:
         self._monotonic = monotonic
         self._logged: dict[str, float] = {}
         self._recorded: OrderedDict[str, None] = OrderedDict()
+        self._coalesced: OrderedDict[CoalesceKey, _Coalesced] = OrderedDict()
 
     @classmethod
     def from_settings(
@@ -101,6 +125,44 @@ class PlatformIdentity:
             self._recorded.popitem(last=False)
         return True
 
+    def coalesced(self, key: CoalesceKey) -> tuple[_Coalesced, bool]:
+        """Return the entry for a key and whether the caller must open the session for it."""
+        now = self._monotonic()
+        for stale in [
+            k
+            for k, e in self._coalesced.items()
+            if e.settled_at is not None and now - e.settled_at >= COALESCE_SECONDS
+        ]:
+            del self._coalesced[stale]
+        entry = self._coalesced.get(key)
+        if entry is not None:
+            return entry, False
+        entry = _Coalesced(asyncio.get_running_loop().create_future())
+        self._coalesced[key] = entry
+        while len(self._coalesced) > REMEMBERED_SESSIONS:
+            self._coalesced.popitem(last=False)
+        return entry, True
+
+    def settle(
+        self, key: CoalesceKey, entry: _Coalesced, outcome: "PlatformSession | None"
+    ) -> None:
+        """Release waiters with the opener's result; only a session is held afterwards."""
+        entry.future.set_result(outcome)
+        if outcome is None:
+            self.forget(key, entry)
+        else:
+            entry.settled_at = self._monotonic()
+            asyncio.get_running_loop().call_later(COALESCE_SECONDS, self.forget, key, entry)
+
+    def fail(self, key: CoalesceKey, entry: _Coalesced, error: Exception) -> None:
+        entry.future.set_exception(error)
+        entry.future.exception()
+        self.forget(key, entry)
+
+    def forget(self, key: CoalesceKey, entry: _Coalesced) -> None:
+        if self._coalesced.get(key) is entry:
+            del self._coalesced[key]
+
     def _log_refusal(self, reason: str, *, unexpected: bool = False) -> None:
         now = self._monotonic()
         last = self._logged.get(reason)
@@ -111,14 +173,6 @@ class PlatformIdentity:
             logger.error("jwt_verifier_failed", extra={"reason": reason}, exc_info=True)
             return
         logger.warning("jwt_refused", extra={"reason": reason})
-
-
-@dataclass(frozen=True, slots=True)
-class PlatformSession:
-    """A session opened from an assertion, and the principal it belongs to."""
-
-    principal: Principal
-    session: IssuedSession
 
 
 class _Refused(Exception):
@@ -211,6 +265,52 @@ class PlatformLogin:
         `may_create` false refuses an identity with no linked account even when accounts are
         created on first sign-in.
         """
+        key = (assertion.digest, remote_address, user_agent or "")
+        while True:
+            entry, opener = self._platform.coalesced(key)
+            if opener:
+                break
+            held = entry.future.done()
+            try:
+                shared = await asyncio.shield(entry.future)
+            except _OpenerCancelled:
+                continue
+            if shared is None:
+                return None
+            if not held:
+                return shared
+            current = await self._still_active(shared)
+            if current is not None:
+                return PlatformSession(current, shared.session)
+            self._platform.forget(key, entry)
+        try:
+            opened = await self._open_for(assertion, remote_address, user_agent, may_create)
+        except Exception as error:
+            self._platform.fail(key, entry, error)
+            raise
+        except BaseException:
+            self._platform.fail(key, entry, _OpenerCancelled())
+            raise
+        self._platform.settle(key, entry, opened)
+        return opened
+
+    async def _still_active(self, shared: PlatformSession) -> Principal | None:
+        principal = await self._sessions.check(hash_token(shared.session.token))
+        if (
+            principal is None
+            or principal.user_id != shared.principal.user_id
+            or principal.session_id != shared.session.session_id
+        ):
+            return None
+        return replace(principal, sign_in_method=JWT_METHOD)
+
+    async def _open_for(
+        self,
+        assertion: Assertion,
+        remote_address: str,
+        user_agent: str | None,
+        may_create: bool,
+    ) -> PlatformSession | None:
         try:
             user = await self._account_of(assertion, remote_address, may_create)
         except _Refused as refused:

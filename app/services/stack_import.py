@@ -605,6 +605,7 @@ class StackImportService:
                                 files=files,
                                 contexts=contexts,
                                 before_store=before_store,
+                                check_collisions=True,
                             )
                     except BaseException as error:
                         removed, kept = await self._roll_back(

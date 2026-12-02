@@ -40,7 +40,7 @@ Messages and reasons from the Compose file checks: names, the create form, refus
 | `Docker Compose rejected this file.` | Step 3: Compose could not resolve the file. Compose's own text follows in `Docker Compose output` | Read the output and correct the file |
 | `Docker Compose did not finish checking this file in time.` | Step 3 passed its 30 second limit | See [Checks](Usage-Stacks-Compose-File-Checks#checks) |
 | `A volume or network name is not a valid Docker name.` | A project object name is not a valid Docker name | Rename the volume or network |
-| `The stack membership labels are set by the product.` | A `com.docker.compose.project` or `com.docker.stack.namespace` label is set | Remove the label |
+| `The stack membership labels are set by the product.` | A `com.docker.compose.project`, `com.docker.stack.namespace` or `com.docker.swarm.service.id` label is set | Remove the label |
 | `Only administrators may use {restricted use}.` | A standard user's file uses a restricted option | See [Standard user restrictions](Usage-Stacks-Compose-File#standard-user-restrictions) |
 | `This option is not recognised, so only administrators may use it.` | A key outside the standard user allow-list | See [Standard user restrictions](Usage-Stacks-Compose-File#standard-user-restrictions) |
 | `No volume with this name is available to you.` | An external volume is missing or not accessible to a standard user | See [Standard user restrictions](Usage-Stacks-Compose-File#standard-user-restrictions) |

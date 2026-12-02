@@ -62,15 +62,21 @@ The terminal page states the escape above the screen: `Press Ctrl+Shift+F6 to mo
 
 ## Processes that outlive a terminal
 
-**A command can keep running in the container after its session ends.** dockmin does not stop an exec process when the session closes, whatever the reason: closing the page, an idle or session-length limit, a lost connection or lost access.
+**A command can keep running in the container after its session ends.** The session closing does not stop an exec process, whatever the reason: closing the page, an idle or session-length limit, a lost connection or lost access. Only a program named `sh`, `bash`, `ash` or `dash` receives a hang-up.
 
 | Item | Detail |
 |---|---|
-| Page | `The session ended, but the command may still be running in the container.` |
+| Programs hung up | `sh`, `bash`, `ash` and `dash`, by the name of the program's file. Every other program is unchanged |
+| Start | The shell runs with `-c`, prints a marker, `ESC ] 5379 ; <pid> BEL`, and replaces itself with the command |
+| Marker | Removed from the start of the output before the browser sees it. The output is held for at most 32 bytes and 1 second while it could still be the marker |
+| Signal | When the session ends and the process is still running, a second exec in the same container sends `SIGHUP` to the process group of the recorded process id, as the user the session chose, or the container's default user |
+| Not sent | The process already exited, the container stopped, the environment closed, or no marker was read |
+| Not stopped | A process that ignores `SIGHUP`, or that left the process group |
+| Page | `The session ended, but the command may still be running in the container.` Shown when the process is still running after the hang-up, or when no hang-up applies |
 | Detection | After the session closes, dockmin asks the Engine for up to 1 second whether the process is still running |
 | Stopping it | Open a new terminal and stop it, or [stop or kill](Usage-Containers-Lifecycle#lifecycle-actions) the container |
 
-A process that has exited is not flagged. The activity row of the ended session records whether the process was still running ([Activity](Reference-Activity-Events-Containers#terminal-and-attach)).
+A process that has exited is not flagged. The activity rows record `hangup_ready` when the command was wrapped, `hangup_sent` when a hang-up was attempted, and whether the process was still running ([Activity](Reference-Activity-Events-Containers#terminal-and-attach)).
 
 ## Attach
 

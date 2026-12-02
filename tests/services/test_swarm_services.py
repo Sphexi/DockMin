@@ -10,7 +10,7 @@ import pytest
 import app.docker_engine.resources as engine_resources
 import app.services.swarm_services as services_module
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
-from app.services.access import ResourceKey
+from app.services.access import SWARM_SERVICE_LABEL, ResourceKey
 from app.services.activity import UserActor
 from app.services.object_inspector import (
     EnvironmentUnavailable,
@@ -1006,6 +1006,32 @@ async def test_only_a_task_on_the_connected_manager_whose_container_is_visible_l
 
     links = {t.node_id: t.container_link for g in table.groups for t in g.tasks}
     assert links == {MANAGER: True, WORKER: False}
+
+
+async def test_a_service_grantee_sees_the_task_container_link_and_may_open_it_read_only(
+    swarm: SwarmRig,
+) -> None:
+    service_id = swarm.host.add_service(plain_spec("shared"))
+    task = swarm.host.tasks[swarm.host.service_tasks(service_id)[0]]
+    container_id = task["Status"]["ContainerStatus"]["ContainerID"]
+    swarm.host.add(
+        container_id, "task-box", state="running", labels={SWARM_SERVICE_LABEL: service_id}
+    )
+    await control(
+        swarm.access,
+        ResourceKey(ENV_A, "service", service_id),
+        level="write",
+        users=(STANDARD.user_id,),
+    )
+    swarm.fresh()
+    container = ResourceKey(ENV_A, "container", container_id)
+
+    table = await swarm.sw.services.tasks(STANDARD, ENV_A, service_id)
+    await swarm.access.authoriser.require_access(STANDARD, container, "read")
+    with pytest.raises(PermissionDenied):
+        await swarm.access.authoriser.require_access(STANDARD, container, "write")
+
+    assert [t.container_link for g in table.groups for t in g.tasks] == [True]
 
 
 LEGACY = [{"Target": "a" * 25}]

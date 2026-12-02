@@ -42,7 +42,7 @@ from tests.docker_engine.container_engine import (
     created_network_id,
     swarm_network_id,
 )
-from tests.docker_engine.fake_engine import Stall
+from tests.docker_engine.fake_engine import Stall, json_reply
 from tests.object_support import (
     STACK_LABEL,
     SWARM_LABEL,
@@ -553,6 +553,7 @@ async def test_an_administrator_creates_a_network_with_addressing_options_and_la
         "gateways": GATEWAY,
         "ip_ranges": "10.77.0.128/25",
         "option_keys": f"{BRIDGE_NAME_KEY},{MTU_KEY}",
+        "ipam_option_keys": "",
         "labels": 1,
         "control_created": True,
     }
@@ -560,6 +561,146 @@ async def test_an_administrator_creates_a_network_with_addressing_options_and_la
     assert BRIDGE_NAME_VALUE not in str(row)
     owned = await rig.access.controls.get(ADMIN, ResourceKey(ENV_A, "network", created.network_id))
     assert owned is not None and owned.owner_user_id == ADMIN.user_id
+
+
+def install_plugins(host: ContainerEngine) -> None:
+    host.network_plugin_names = ["bridge", "weave:latest", "managed:latest"]
+    host.plugins = [
+        {"Name": "managed:latest", "Enabled": True, "Capabilities": ["networkdriver"]},
+        {"Name": "sleeping:latest", "Enabled": False, "Capabilities": ["networkdriver"]},
+        {"Name": "ipam-one:latest", "Enabled": True, "Capabilities": ["ipamdriver"]},
+        {"Name": "storage:latest", "Enabled": True, "Capabilities": ["volumedriver"]},
+    ]
+
+
+async def test_an_administrator_is_offered_the_union_of_info_and_managed_plugins(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+
+    drivers = await nets.queries.plugin_drivers(ADMIN, ENV_A)
+
+    assert drivers.network == ("managed:latest", "weave:latest")
+    assert drivers.ipam == ("ipam-one:latest",)
+    assert not drivers.unread
+
+
+async def test_a_standard_user_is_offered_no_plugins_and_the_host_is_not_asked(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+
+    drivers = await nets.queries.plugin_drivers(STANDARD, ENV_A)
+
+    assert (drivers.network, drivers.ipam) == ((), ())
+    assert host.calls("GET", "/plugins") == [] and host.calls("GET", "/info") == []
+
+
+async def test_a_failed_plugin_read_leaves_that_source_empty_and_marks_the_read_unread(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+    failure = json_reply({"message": "boom"}, 500)
+    host.route("GET", "/plugins", failure)
+
+    drivers = await nets.queries.plugin_drivers(ADMIN, ENV_A)
+
+    assert drivers.network == ("managed:latest", "weave:latest")
+    assert drivers.ipam == () and drivers.unread
+
+
+async def test_an_administrator_creates_a_plugin_network_with_ipam_driver_and_options(
+    rig: ContainerRig, nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+    form = {
+        "name": "plug-net",
+        "driver": "weave:latest",
+        "ipam_driver": "ipam-one:latest",
+        "ipam-option-0-key": "vlan",
+        "ipam-option-0-value": "12",
+    }
+
+    await nets.actions.create(ADMIN, ENV_A, form)
+
+    (body,) = host.network_bodies("create")
+    assert body["Driver"] == "weave:latest"
+    assert body["IPAM"] == {"Driver": "ipam-one:latest", "Options": {"vlan": "12"}}
+    (row,) = await rows_of(rig.db, "network_created")
+    detail = dict(row["detail"])
+    assert "scope" not in detail
+    assert detail["ipam_driver"] == "ipam-one:latest"
+    assert detail["ipam_option_keys"] == "vlan"
+    assert detail["restricted"] == "driver,ipam_driver,ipam_options"
+    assert "12" not in str(detail)
+
+
+async def test_a_plugin_removed_before_submit_is_the_same_field_error_for_an_administrator(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    form = {"name": "gone", "driver": "weave:latest"}
+
+    with pytest.raises(ValidationFailed) as refused:
+        await nets.actions.create(ADMIN, ENV_A, form)
+
+    assert refused.value.fields == {"driver": "Choose one of the offered drivers."}
+    assert host.network_bodies("create") == []
+
+
+async def test_a_builtin_admin_submit_makes_no_plugin_read(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+
+    await nets.actions.create(ADMIN, ENV_A, {"name": "plain", "driver": "bridge"})
+
+    assert host.calls("GET", "/plugins") == [] and host.calls("GET", "/info") == []
+
+
+async def test_an_invalid_builtin_form_on_an_unreachable_host_returns_field_errors(
+    nets: NetworkServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreachable(*args: object, **kwargs: object) -> None:
+        raise EnvironmentUnavailable("unreachable")
+
+    monkeypatch.setattr("app.services.networks.audited_client", unreachable)
+
+    with pytest.raises(ValidationFailed) as refused:
+        await nets.actions.create(ADMIN, ENV_A, {"name": "", "driver": "bridge"})
+
+    assert "name" in refused.value.fields
+
+
+async def test_a_standard_user_posting_a_plugin_driver_gets_the_offered_drivers_message(
+    rig: ContainerRig, nets: NetworkServices, host: ContainerEngine
+) -> None:
+    install_plugins(host)
+
+    with pytest.raises(ValidationFailed) as refused:
+        await nets.actions.create(STANDARD, ENV_A, {"name": "nope", "driver": "weave:latest"})
+
+    assert refused.value.fields == {"driver": "Choose one of the offered drivers."}
+    assert host.network_bodies("create") == []
+    assert host.calls("GET", "/plugins") == []
+    (row,) = await rows_of(rig.db, "network_created")
+    assert row["detail"]["reason"] == "invalid"
+
+
+async def test_a_standard_user_posting_ipam_options_is_restricted_on_that_row(
+    nets: NetworkServices, host: ContainerEngine
+) -> None:
+    form = {
+        "name": "nope",
+        "driver": "bridge",
+        "ipam-option-0-key": "vlan",
+        "ipam-option-0-value": "1",
+    }
+
+    with pytest.raises(RestrictedNetwork) as refused:
+        await nets.actions.create(STANDARD, ENV_A, form)
+
+    assert list(refused.value.fields) == ["ipam-option-0-key"]
+    assert host.network_bodies("create") == []
 
 
 async def test_a_standard_user_creates_a_plain_bridge_network_and_owns_it(

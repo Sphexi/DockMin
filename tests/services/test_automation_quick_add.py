@@ -8,7 +8,7 @@ import pytest
 
 from app.auth.errors import ValidationFailed
 from app.db.repositories.automation_rule import AutomationRule
-from app.services.access import COMPOSE_PROJECT_LABEL
+from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
 from app.services.automation_quick_add import (
     Addition,
     Declined,
@@ -18,7 +18,6 @@ from app.services.automation_quick_add import (
     names_services,
     qualify,
 )
-from app.services.container_derivation import SWARM_SERVICE_LABEL
 from app.subsystems.base import Subsystem, SubsystemDeps
 from app.subsystems.container_health_checker import ContainerHealthChecker
 from app.subsystems.container_log_exporter import ContainerLogExporter

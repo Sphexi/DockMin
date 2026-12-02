@@ -97,10 +97,14 @@ from app.services.host_objects import (
 )
 from app.services.list_order import ListOrder, Ordering, text_key
 from app.services.network_addressing import (
+    BUILTIN_NETWORK_DRIVERS,
+    DEFAULT_IPAM_DRIVER,
     AddressingInvalid,
     NetworkRequest,
+    PluginDrivers,
     overlapping,
     parse_network_form,
+    plugin_drivers_of,
     restricted_network_options,
 )
 from app.services.object_inspector import (
@@ -150,6 +154,7 @@ __all__ = [
     "RestrictedNetwork",
     "clip_text",
     "container_joins_networks",
+    "network_drivers",
     "network_engine_body",
     "network_kind",
 ]
@@ -697,6 +702,39 @@ def _prune_candidates(
     return found
 
 
+def _names_plugin_driver(form: Mapping[str, str]) -> bool:
+    ipam_driver = form.get("ipam_driver", "").strip()
+    return form.get("driver", "").strip() not in BUILTIN_NETWORK_DRIVERS or ipam_driver not in (
+        "",
+        DEFAULT_IPAM_DRIVER,
+    )
+
+
+async def network_drivers(client: EngineClient) -> PluginDrivers:
+    """Read the enabled network and IPAM plugin drivers; a failed or oversized read yields none."""
+    results = await asyncio.gather(
+        client.system.info(),
+        client.plugins.list("networkdriver"),
+        client.plugins.list("ipamdriver"),
+        return_exceptions=True,
+    )
+    unread = False
+    for result in results:
+        if isinstance(result, BaseException):
+            if not isinstance(result, EngineError):
+                raise result
+            unread = True
+            logger.warning("network_plugins_unread", extra={"error": type(result).__name__})
+    info, managed, ipam = results
+    network_names: list[str] = []
+    if not isinstance(info, BaseException):
+        network_names.extend(info.plugins.network)
+    if not isinstance(managed, BaseException):
+        network_names.extend(plugin.name for plugin in managed)
+    ipam_names = [] if isinstance(ipam, BaseException) else [plugin.name for plugin in ipam]
+    return plugin_drivers_of(network_names, ipam_names, unread=unread)
+
+
 def network_engine_body(request: NetworkRequest) -> dict[str, Any]:
     config: list[dict[str, str]] = []
     for pool in request.pools:
@@ -706,9 +744,11 @@ def network_engine_body(request: NetworkRequest) -> dict[str, Any]:
         if pool.ip_range is not None:
             entry["IPRange"] = str(pool.ip_range)
         config.append(entry)
-    ipam: dict[str, Any] = {"Driver": "default"}
+    ipam: dict[str, Any] = {"Driver": request.ipam_driver}
     if config:
         ipam["Config"] = config
+    if request.ipam_options:
+        ipam["Options"] = dict(request.ipam_options)
     body: dict[str, Any] = {
         "Name": request.name,
         "Driver": request.driver,
@@ -725,11 +765,11 @@ def network_engine_body(request: NetworkRequest) -> dict[str, Any]:
     return body
 
 
-def _option_field(form: Mapping[str, str], key: str) -> str:
+def _option_field(form: Mapping[str, str], key: str, prefix: str = "option") -> str:
     for name, value in form.items():
-        if name.startswith("option-") and name.endswith("-key") and value.strip() == key:
+        if name.startswith(f"{prefix}-") and name.endswith("-key") and value.strip() == key:
             return name
-    return "options"
+    return f"{prefix}s"
 
 
 def _standard_refusals(request: NetworkRequest, form: Mapping[str, str]) -> dict[str, str]:
@@ -746,6 +786,10 @@ def _standard_refusals(request: NetworkRequest, form: Mapping[str, str]) -> dict
             fields[f"ip_range_v{version}"] = message
     for key in restricted_network_options(request):
         fields[_option_field(form, key)] = f"Only administrators can set the option {key}."
+    for key in request.ipam_options:
+        fields[_option_field(form, key, "ipam-option")] = (
+            f"Only administrators can set the address management option {key}."
+        )
     return fields
 
 
@@ -755,6 +799,10 @@ def _restricted_tokens(request: NetworkRequest) -> str:
         tokens.append("driver")
     if request.pools:
         tokens.append("addressing")
+    if request.ipam_driver != "default":
+        tokens.append("ipam_driver")
+    if request.ipam_options:
+        tokens.append("ipam_options")
     tokens.extend(restricted_network_options(request))
     return ",".join(tokens)
 
@@ -1059,6 +1107,21 @@ class NetworkQueryService:
         visible = sorted(await self._visible(actor, entries), key=_order)
         return [e.network.name for e in visible[:limit]]
 
+    async def plugin_drivers(self, actor: Principal, environment_id: int) -> PluginDrivers:
+        """Return the plugin drivers the create form offers; administrators only, else none.
+
+        An unreachable host yields no drivers and `unread` set, so the form still renders.
+        """
+        if not actor.is_administrator:
+            return PluginDrivers()
+        await self._authoriser.require_environment(actor, environment_id)
+        try:
+            client = await self._hosts.client(environment_id)
+        except EnvironmentUnavailable:
+            logger.warning("network_plugins_unread", extra={"error": "EnvironmentUnavailable"})
+            return PluginDrivers(unread=True)
+        return await network_drivers(client)
+
     async def attach_offer(
         self, actor: Principal, environment_id: int, container_id: str
     ) -> AttachOffer:
@@ -1237,11 +1300,15 @@ class NetworkService:
         audit = current_audit()
         await self._authoriser.require_create(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
-        request = self._validated(actor, form, environment.type)
+        client: EngineClient | None = None
+        plugins: PluginDrivers | None = None
+        if actor.is_administrator and _names_plugin_driver(form):
+            client = await audited_client(self._hosts, environment_id)
+            plugins = await network_drivers(client)
+        request = self._validated(actor, form, environment.type, plugins)
         audit.detail.update(
             name=request.name,
             driver=request.driver,
-            scope="swarm" if request.driver == "overlay" else "local",
             internal=request.internal,
             attachable=request.attachable,
             ipv6=request.enable_ipv6,
@@ -1249,12 +1316,18 @@ class NetworkService:
             gateways=",".join(str(p.gateway) for p in request.pools if p.gateway is not None),
             ip_ranges=",".join(str(p.ip_range) for p in request.pools if p.ip_range is not None),
             option_keys=",".join(request.options),
+            ipam_option_keys=",".join(request.ipam_options),
             labels=len(request.labels),
         )
+        if request.driver_kind == "builtin":
+            audit.detail["scope"] = "swarm" if request.driver == "overlay" else "local"
+        if request.ipam_driver != "default":
+            audit.detail["ipam_driver"] = request.ipam_driver
         restricted = _restricted_tokens(request)
         if restricted and actor.is_administrator:
             audit.detail["restricted"] = restricted
-        client = await audited_client(self._hosts, environment_id)
+        if client is None:
+            client = await audited_client(self._hosts, environment_id)
         existing = await audited_list_read(read_networks(client))
         self._refuse_conflicts(request, existing)
         run = _CreateRun()
@@ -1422,11 +1495,15 @@ class NetworkService:
         return NetworkPruneItem(candidate.id, candidate.short_id, candidate.name, status)
 
     def _validated(
-        self, actor: Principal, form: Mapping[str, str], environment_type: str | None
+        self,
+        actor: Principal,
+        form: Mapping[str, str],
+        environment_type: str | None,
+        plugins: PluginDrivers | None,
     ) -> NetworkRequest:
         audit = current_audit()
         try:
-            request = parse_network_form(form, environment_type=environment_type)
+            request = parse_network_form(form, environment_type=environment_type, plugins=plugins)
             SubmittedLabels(request.labels)
         except ValidationFailed as invalid:
             audit.reason = "invalid"

@@ -1,8 +1,9 @@
 """The visibility predicate and the enforcement helpers every service reaches objects through."""
 
+import re
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from app.auth.errors import PermissionDenied, ResourceNotFound
@@ -19,7 +20,9 @@ from app.db.repositories.visibility_filter import (
 )
 from app.logging import get_logger
 from app.services.access import (
+    COMPOSE_PROJECT_LABEL,
     INHERITING_TYPES,
+    SWARM_SERVICE_LABEL,
     AccessLevel,
     Controllable,
     Decision,
@@ -37,6 +40,8 @@ from app.services.access_policy import AccessPolicyService
 logger = get_logger(__name__)
 
 _ADMINISTRATOR = Decision(level="write", reasons=(Reason.ADMINISTRATOR,))
+
+_SERVICE_ID = re.compile(r"[0-9a-z]{25}")
 
 type _VisibilityKey = tuple[int, int, ResourceType]
 
@@ -81,6 +86,7 @@ class Visibility:
     covered: frozenset[str] | None = None
     environment_denied: bool = False
     ceiling: AccessLevel = "write"
+    services: Mapping[str, ControlStanding] = field(default_factory=dict)
 
     def decide(self, resource_id: str, labels: Mapping[str, str]) -> Decision:
         """Decide one object: its environment first, then its control, its stack's, the default."""
@@ -101,6 +107,13 @@ class Visibility:
         own = self.own.get(self._own_key(resource_id))
         if own is not None:
             return evaluate(own, default=self.default)
+        if self.resource_type == "container" and COMPOSE_PROJECT_LABEL not in labels:
+            service_id = labels.get(SWARM_SERVICE_LABEL, "")
+            service = self.services.get(service_id) if _SERVICE_ID.fullmatch(service_id) else None
+            if service is not None:
+                return _cap_at_read(
+                    evaluate(service, default=self.default, inherited_from_service=service_id)
+                )
         if self.resource_type in INHERITING_TYPES:
             stack = stack_of(labels)
             inherited = None if stack is None else self.stacks.get(stack)
@@ -379,6 +392,11 @@ class Authoriser:
             if resource_type in INHERITING_TYPES
             else {}
         )
+        services = (
+            await self._standing(principal, environment_id, "service")
+            if resource_type == "container"
+            else {}
+        )
         return Visibility(
             principal.user_id,
             environment_id,
@@ -389,6 +407,7 @@ class Authoriser:
             stacks,
             wanted,
             ceiling="read" if gate.is_local else "write",
+            services=services,
         )
 
     async def _labels(self, key: ResourceKey) -> Mapping[str, str]:
@@ -434,6 +453,12 @@ class Authoriser:
                 "branch": branch,
             },
         )
+
+
+def _cap_at_read(decision: Decision) -> Decision:
+    if decision.level != "write":
+        return decision
+    return replace(decision, level="read", reasons=(*decision.reasons, Reason.SERVICE_READ_ONLY))
 
 
 def _covers(held: Visibility, wanted: frozenset[str] | None) -> bool:

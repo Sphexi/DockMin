@@ -339,7 +339,7 @@ def _label_problem(name: str, text: str | None) -> str | None:
     if _LABEL_KEY.fullmatch(name) is None:
         return "use letters, digits and '.', '_', ':', '/' or '-', starting with a letter or digit."
     if folded in _RESERVED_LABELS or folded.startswith(_RESERVED_LABEL_PREFIXES):
-        return "the stack membership labels are set by the product."
+        return "the stack and service membership labels are set by the product."
     if text is None:
         return "give the label a value, as key=value."
     if len(text.encode("utf-8", "replace")) > MAX_VARIABLE_VALUE_BYTES:

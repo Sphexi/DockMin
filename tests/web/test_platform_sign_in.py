@@ -1,5 +1,6 @@
 """Sign-in from an access platform: exchange on safe requests, binding, and sign-out."""
 
+import asyncio
 import io
 from collections.abc import Callable
 
@@ -467,3 +468,56 @@ async def test_no_token_value_reaches_a_log_line_a_row_or_a_page(
     assert [fragment for fragment in fragments if fragment in searchable] == []
     assert '"message": "jwt_refused"' in searchable
     assert '"message": "login_succeeded"' in searchable
+
+
+COALESCED_REQUESTS = 6
+COALESCE_TIMEOUT = 30
+OTHER_AGENT = {"User-Agent": "another-browser"}
+
+
+async def test_simultaneous_first_requests_share_one_session_and_one_login_row(
+    started_app: FastAPI, browsers: Browsers, signer: Signer
+) -> None:
+    await link(started_app, STANDARD_ID, EMAIL)
+    token = signer.token()
+    clients = [browsers.open() for _ in range(COALESCED_REQUESTS)]
+    for client in clients:
+        client.cookies.clear()
+
+    async with asyncio.timeout(COALESCE_TIMEOUT):
+        responses = await asyncio.gather(
+            *(client.get(ACCOUNT_PATH, headers={HEADER: token}) for client in clients)
+        )
+
+    cookies = {cookie_set_by(response, SESSION_COOKIE).value for response in responses}
+    assert [response.status_code for response in responses] == [OK] * COALESCED_REQUESTS
+    assert len(cookies) == 1
+    assert await session_count(started_app, JWT_SESSIONS) == 1
+    assert len(await events_of(started_app, "login")) == 1
+
+
+async def test_another_user_agent_opens_its_own_session_and_a_revoked_one_is_not_reused(
+    started_app: FastAPI, browsers: Browsers, signer: Signer
+) -> None:
+    await link(started_app, STANDARD_ID, EMAIL)
+    token = signer.token()
+    first_client = browsers.open()
+    first_client.cookies.clear()
+    first = await first_client.get(ACCOUNT_PATH, headers={HEADER: token})
+    other_client = browsers.open()
+    other_client.cookies.clear()
+
+    other = await other_client.get(ACCOUNT_PATH, headers={HEADER: token} | OTHER_AGENT)
+
+    assert await session_count(started_app, JWT_SESSIONS) == 2
+    assert cookie_set_by(first, SESSION_COOKIE).value != cookie_set_by(other, SESSION_COOKIE).value
+
+    async with started_app.state.database.session() as db:
+        await db.execute("DELETE FROM session WHERE sign_in_method = 'jwt'")
+    again_client = browsers.open()
+    again_client.cookies.clear()
+    again = await again_client.get(ACCOUNT_PATH, headers={HEADER: token})
+
+    assert again.status_code == OK
+    assert await session_count(started_app, JWT_SESSIONS) == 1
+    assert cookie_set_by(again, SESSION_COOKIE).value != cookie_set_by(first, SESSION_COOKIE).value

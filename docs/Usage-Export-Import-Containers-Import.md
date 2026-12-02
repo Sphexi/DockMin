@@ -63,6 +63,7 @@ The main button is absent while the plan has a problem, or when volume data is t
 | Present on the host | `Exists and is used as it is.` When its driver, `internal`, IPv6 or subnets differ from the archive: `Exists and is used as it is. It differs from the archive in: {aspects}.` The aspects are `driver`, `internal`, `IPv6` and `subnets` |
 | Created with | The archive's driver, flags, address pool, options and labels, and the default address management driver, as the [network create form](Usage-Networks#create) sends them |
 | Checks | The network create rules ([Addressing](Usage-Networks#addressing), [Options](Usage-Networks#options)), no reserved label, and no address pool overlapping a network on the host |
+| Plugin drivers | A network whose driver is not a built-in one is not created, whatever plugins the host has. The row reads `Cannot be created: Choose one of the offered drivers.` An existing network of that name is used as it is |
 | Cannot be created | The row reads `Cannot be created: {problem}` and the import is not offered |
 | Problems | `Only the default address management driver is created.`, `More than one address pool per family.`, `its subnet overlaps the existing network {name}.`, and any message of the network form |
 | Existing network | Never changed. The container joins it by name |

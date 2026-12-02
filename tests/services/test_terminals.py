@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 
@@ -15,7 +16,7 @@ from app.services.activity import UserActor
 from app.services.assembly import app_container_services
 from app.services.container_restrictions import option_label
 from app.services.object_locks import LockHolder, ObjectKey
-from app.services.terminals import TerminalBridge, TerminalSpec, build_spec
+from app.services.terminals import TerminalBridge, TerminalEnd, TerminalSpec, build_spec
 from tests.auth_support import ADMIN_SESSION_TOKEN, STANDARD_SESSION_TOKEN
 from tests.container_support import ABSENT, CACHE, DB, JOB, WEB, plant_control
 from tests.docker_engine.container_engine import ContainerEngine
@@ -45,6 +46,7 @@ from tests.terminal_support import (
     attempt,
     rows_of,
     sql,
+    until,
 )
 from tests.web.environment_support import World
 
@@ -356,6 +358,7 @@ async def test_an_exec_session_records_its_start_and_end_with_the_program_never_
         "argument_count": 2,
         "working_dir_set": True,
         "user": "root",
+        "hangup_ready": True,
     }
     assert {k: v for k, v in ended[0]["detail"].items() if k != "duration_seconds"} == {
         "name": "web",
@@ -365,9 +368,166 @@ async def test_an_exec_session_records_its_start_and_end_with_the_program_never_
     }
     assert isinstance(ended[0]["detail"]["duration_seconds"], int)
     assert SENTINEL not in json.dumps([started, ended])
-    assert created["Cmd"] == ["/bin/sh", "-c", f"{SENTINEL}-argument"]
+    assert created["Cmd"][-3:] == ["/bin/sh", "-c", f"{SENTINEL}-argument"]
     assert "Privileged" not in created and "Env" not in created
     assert started_app.state.engine.stream_slots.open_count == 0
+
+
+async def end_after_echo(bridge: TerminalBridge) -> tuple[ScriptedPeer, TerminalEnd]:
+    """Run the bridge until the browser has seen the typed line echoed, then hang the browser up."""
+    peer = ScriptedPeer()
+    running = asyncio.create_task(bridge.run(peer))
+    peer.say(b"typed\r")
+    await until(lambda: bytes(peer.output).endswith(b"typed\r"))
+    peer.hang_up()
+    return peer, await running
+
+
+async def test_ending_a_shell_session_hangs_up_its_process_group_as_the_chosen_user(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/bash", user="root"))
+
+    peer, end = await end_after_echo(bridge)
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    pid = next(e.pid for e in terminal_daemon.execs.values() if e.pid is not None)
+    signal = terminal_daemon.signals[0]
+    assert bytes(peer.output) == b"typed\r"
+    assert end.reason == "client_closed"
+    assert end.process_running is False
+    assert len(terminal_daemon.signals) == 1
+    assert signal.body["Cmd"] == ["/bin/bash", "-c", 'kill -HUP "-$1"', "dockmin", str(pid)]
+    assert signal.body["User"] == "root"
+    assert "WorkingDir" not in signal.body
+    assert ended[0]["detail"]["hangup_sent"] is True
+    assert "process_running" not in ended[0]["detail"]
+
+
+async def test_a_program_that_is_not_a_shell_runs_unwrapped_and_is_never_signalled(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    bridge = await open_exec(started_app, world, exec_spec(command="cat"))
+
+    _, end = await end_after_echo(bridge)
+
+    started = await rows_of(started_app, "container_exec_started")
+    ended = await rows_of(started_app, "container_exec_ended")
+    created = json.loads(terminal_daemon.calls("POST", f"/containers/{CONTAINER}/exec")[0].body)
+    assert created["Cmd"] == ["cat"]
+    assert "hangup_ready" not in started[0]["detail"]
+    assert terminal_daemon.signals == []
+    assert end.process_running is True
+    assert ended[0]["detail"]["process_running"] is True
+    assert "hangup_sent" not in ended[0]["detail"]
+
+
+async def test_a_process_that_survives_the_hangup_is_recorded_as_signalled_and_still_running(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    terminal_daemon.honour_hangup = False
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/sh"))
+
+    _, end = await end_after_echo(bridge)
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    assert len(terminal_daemon.signals) == 1
+    assert end.process_running is True
+    assert ended[0]["detail"]["hangup_sent"] is True
+    assert ended[0]["detail"]["process_running"] is True
+
+
+async def test_a_failed_signal_exec_is_logged_by_error_class_and_not_recorded_as_sent(
+    world: World,
+    terminal_daemon: TerminalEngine,
+    started_app: FastAPI,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/sh"))
+    peer = ScriptedPeer()
+    running = asyncio.create_task(bridge.run(peer))
+    peer.say(b"typed\r")
+    await until(lambda: bytes(peer.output).endswith(b"typed\r"))
+    terminal_daemon.refuse(Call.CREATE_EXEC)
+    caplog.set_level(logging.WARNING)
+    peer.hang_up()
+
+    end = await running
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    failures = [r for r in caplog.records if r.getMessage() == "terminal_hangup_failed"]
+    assert len(failures) == 1
+    assert isinstance(failures[0].__dict__["error"], str)
+    assert terminal_daemon.signals == []
+    assert end.process_running is True
+    assert "hangup_sent" not in ended[0]["detail"]
+    assert ended[0]["detail"]["process_running"] is True
+
+
+async def test_a_signal_exec_that_exits_non_zero_is_recorded_as_not_sent_and_not_retried(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    terminal_daemon.signal_exit_code = 2
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/sh"))
+
+    _, end = await end_after_echo(bridge)
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    assert len(terminal_daemon.signals) == 1
+    assert end.process_running is True
+    assert ended[0]["detail"]["hangup_sent"] is False
+
+
+async def test_no_signal_is_sent_when_the_output_carries_no_process_id(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    terminal_daemon.marker_bytes = b"no marker here\r\n"
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/sh"))
+    peer = ScriptedPeer()
+    running = asyncio.create_task(bridge.run(peer))
+    peer.say(b"typed\r")
+    await until(lambda: bytes(peer.output).endswith(b"typed\r"))
+    peer.hang_up()
+
+    end = await running
+
+    assert bytes(peer.output).startswith(b"no marker here")
+    assert terminal_daemon.signals == []
+    assert end.process_running is True
+
+
+async def test_no_signal_is_sent_to_a_process_that_exited_on_its_own(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/sh"))
+    peer = ScriptedPeer()
+    peer.say(f"exit {EXIT_CODE}\r".encode())
+
+    end = await bridge.run(peer)
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    assert end.reason == "process_exited"
+    assert terminal_daemon.signals == []
+    assert "hangup_sent" not in ended[0]["detail"]
+
+
+async def test_no_signal_is_sent_when_the_container_stopped_and_closed_the_stream(
+    world: World, terminal_daemon: TerminalEngine, started_app: FastAPI
+) -> None:
+    bridge = await open_exec(started_app, world, exec_spec(command="/bin/bash"))
+    peer = ScriptedPeer()
+    running = asyncio.create_task(bridge.run(peer))
+    peer.say(b"typed\r")
+    await until(lambda: bytes(peer.output).endswith(b"typed\r"))
+    terminal_daemon.script_container(CONTAINER, "web", state="exited", config=INTERACTIVE_CONFIG)
+    terminal_daemon.hang_up()
+
+    end = await running
+
+    ended = await rows_of(started_app, "container_exec_ended")
+    assert end.reason == "container_stopped"
+    assert terminal_daemon.signals == []
+    assert "hangup_sent" not in ended[0]["detail"]
 
 
 async def failing_opens(

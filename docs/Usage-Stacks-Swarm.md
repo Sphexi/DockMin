@@ -112,7 +112,7 @@ Ownership by event:
 
 - The services, configs, secrets and networks of a stack have no access control of their own. They inherit the stack's through the `com.docker.stack.namespace` label ([Swarm](Usage-Swarm#access-and-ownership)). Volumes the tasks create on the manager inherit it through the mount's label.
 - A control set on a member from its own page wins over the stack's.
-- A task's container does not inherit its service's control.
+- A task's container inherits its service's own control, at read access at most ([Visibility and inheritance](Usage-Swarm#visibility-and-inheritance)).
 - After each deploy, redeploy and adopt, the stack's list of member objects is refreshed from the cluster. It is used for display.
 
 ## Statuses

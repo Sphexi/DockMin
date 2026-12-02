@@ -11,7 +11,7 @@ import app.docker_engine.resources as resources
 from app.auth.principal import Principal
 from app.services.activity import UserActor
 from app.services.object_locks import LockHolder, ObjectKey
-from tests.access_support import ADMIN, STANDARD, container_id
+from tests.access_support import ADMIN, STANDARD, container_id, service_id
 from tests.auth_support import csrf_form
 from tests.container_support import (
     ABSENT,
@@ -30,7 +30,7 @@ from tests.container_support import (
     plant_control,
 )
 from tests.docker_engine.container_engine import ENGINE_TEXT, ContainerEngine
-from tests.docker_engine.fake_engine import Refuse, Reply
+from tests.docker_engine.fake_engine import Refuse, Reply, json_reply
 from tests.web.access_panel_support import (
     CONFLICT,
     PanelRoutes,
@@ -632,6 +632,40 @@ async def test_the_effective_access_view_is_for_administrators_and_explains_each
     assert unknown.status_code == BAD_REQUEST and "No account has that username." in unknown.text
     assert refused.status_code == FORBIDDEN
     assert "where a standard user has read access at most" in local.text
+
+
+async def test_the_effective_access_view_names_the_service_a_task_container_inherits_from(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    task_service, task_service_name = service_id(7), "<web>"
+    forged_name = "forged-name"
+    shared_host.add(
+        container_id(0x7A5C),
+        "task",
+        labels={
+            "com.docker.swarm.service.id": task_service,
+            "com.docker.swarm.service.name": forged_name,
+        },
+    )
+    shared_host.route(
+        "GET",
+        "/services",
+        json_reply(
+            [{"ID": task_service, "Version": {"Index": 1}, "Spec": {"Name": task_service_name}}]
+        ),
+    )
+    await plant_control(
+        world.app, world.remote_id, "service", task_service, public=True, level="write"
+    )
+
+    explained = await admin_client.get(
+        f"{containers(world)}/effective-access?username=standard-user"
+    )
+
+    text = explained.text
+    assert "Inherited from the service" in text and "&lt;web&gt;" in text
+    assert "A task container is read-only for anyone who reaches it through its service." in text
+    assert "<web>" not in explained.text and forged_name not in text
 
 
 async def test_every_container_post_without_a_csrf_token_is_refused_before_it_acts(

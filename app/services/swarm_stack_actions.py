@@ -407,6 +407,7 @@ class SwarmStackActions(SwarmStackFiles):
         variables: Sequence[VariableInput] | None = None,
         choices: Mapping[str, CredentialChoice] | None = None,
         files: Sequence[CompanionFile] = (),
+        check_collisions: bool = False,
     ) -> StackCreated:
         """Validate and store a new Swarm stack under the creator's control; nothing is deployed.
 
@@ -420,6 +421,7 @@ class SwarmStackActions(SwarmStackFiles):
             variables=variables,
             choices=choices,
             files=files,
+            check_collisions=check_collisions,
         )
 
     async def create_in_scope(
@@ -434,6 +436,7 @@ class SwarmStackActions(SwarmStackFiles):
         files: Sequence[CompanionFile] = (),
         contexts: Mapping[str, ContextWrite] | None = None,
         before_store: Callable[[], Awaitable[None]] | None = None,
+        check_collisions: bool = False,
     ) -> StackCreated:
         """Validate and store a new Swarm stack under the creator's control; nothing is deployed.
 
@@ -442,7 +445,8 @@ class SwarmStackActions(SwarmStackFiles):
         needed is raised before anything is stored. `files` is the stack's companion file set,
         validated with the file and stored with it; `contexts` are stored with it as given.
         `before_store` runs after every check and before the row is written; whatever it creates
-        is its caller's to remove when this raises.
+        is its caller's to remove when this raises. With `check_collisions` a published port
+        another service holds is refused and the rest are the result's `warnings`.
         """
         audit = current_audit()
         with named_reasons():
@@ -468,6 +472,7 @@ class SwarmStackActions(SwarmStackFiles):
                     choices=choices,
                     resolve_images=True,
                     files=companions,
+                    check_collisions=check_collisions,
                 )
                 token = directories.new_token()
                 project = directories.project(canonical_stack_key(checked), token)
@@ -557,7 +562,9 @@ class SwarmStackActions(SwarmStackFiles):
             audit.detail["stale_control_replaced"] = True
         if await self._dismissals.drop_dismissal(environment.id, "swarm", name):
             audit.detail["dismissal_cleared"] = True
-        return StackCreated(environment.id, name, stack_id, created, replaced)
+        return StackCreated(
+            environment.id, name, stack_id, created, replaced, warnings=report.warnings
+        )
 
     @audited(
         action="stack_updated",
@@ -638,8 +645,13 @@ class SwarmStackActions(SwarmStackFiles):
         *,
         sink: ProgressSink | None = None,
         choices: Mapping[str, CredentialChoice] | None = None,
+        check_collisions: bool = False,
     ) -> SwarmStackOutcome:
-        """Run the stack's first deployment from its stored file and variables."""
+        """Run the stack's first deployment from its stored file and variables.
+
+        With `check_collisions` a published port another service holds is refused before anything
+        is sent.
+        """
         outcome = await self._run_deploy(
             actor,
             environment_id,
@@ -652,6 +664,7 @@ class SwarmStackActions(SwarmStackFiles):
             remove_orphans=False,
             sink=sink,
             choices=choices,
+            check_collisions=check_collisions,
         )
         self._release_imported(environment_id, name)
         return outcome
@@ -679,6 +692,7 @@ class SwarmStackActions(SwarmStackFiles):
         sink: ProgressSink | None = None,
         choices: Mapping[str, CredentialChoice] | None = None,
         note: Mapping[str, DetailValue] | None = None,
+        check_collisions: bool = False,
     ) -> SwarmStackOutcome:
         """Redeploy exactly the plan the caller reviewed; a difference is ChangedSinceReview.
 
@@ -688,18 +702,21 @@ class SwarmStackActions(SwarmStackFiles):
         (`pending_changes`, `would_remove`, `would_create`, `drifted`, `unresolved`) before
         anything is sent unless the plan only updates services whose spec still matches the
         stack's file and whose images are all pinned. A service changed after the plan was made
-        stops the sequence as `changed_since_review`.
+        stops the sequence as `changed_since_review`. `check_collisions` refuses a published port
+        another service holds before anything is sent; an automation run cannot ask for it.
         """
         if isinstance(actor, AutomationAuthority):
             if (
-                expected_file_digest is not None
+                check_collisions
+                or expected_file_digest is not None
                 or expected_inputs_digest is not None
                 or expected_plan is not None
                 or remove_orphans
                 or choices
             ):
                 raise ValueError(
-                    "an automated redeploy takes no review, orphan or credential choice arguments"
+                    "an automated redeploy takes no check_collisions, review, orphan or "
+                    "credential choice arguments"
                 )
         elif None in (expected_file_digest, expected_inputs_digest, expected_plan):
             raise ValueError("a redeploy is bound to the file, inputs and plan its caller reviewed")
@@ -718,6 +735,7 @@ class SwarmStackActions(SwarmStackFiles):
             sink=sink,
             choices=choices,
             note=note,
+            check_collisions=check_collisions,
         )
 
     @audited(
@@ -918,6 +936,7 @@ class SwarmStackActions(SwarmStackFiles):
         sink: ProgressSink | None,
         choices: Mapping[str, CredentialChoice] | None,
         note: Mapping[str, DetailValue] | None = None,
+        check_collisions: bool = False,
     ) -> SwarmStackOutcome:
         audit = current_audit()
         if note:
@@ -964,7 +983,12 @@ class SwarmStackActions(SwarmStackFiles):
                 await self._hold(actor, locked, holder, operation, held)
                 self._forget(environment_id, first.lines)
                 deploy = await self._planner.deploy_plan(
-                    actor, environment_id, row, remove_orphans=remove_orphans, choices=choices
+                    actor,
+                    environment_id,
+                    row,
+                    remove_orphans=remove_orphans,
+                    choices=choices,
+                    check_collisions=check_collisions,
                 )
                 if isinstance(actor, AutomationAuthority):
                     self._refuse_unsafe(deploy)
@@ -1299,6 +1323,7 @@ class SwarmStackActions(SwarmStackFiles):
             kept=tuple(run.kept),
             unchanged=tuple(run.unchanged),
             unpinned=() if deploy is None else deploy.unpinned,
+            warnings=() if deploy is None else deploy.warnings,
             failed_object=run.failed,
             interrupted=interrupted,
             volumes_kept=0 if removal is None else len(removal.volumes_kept),

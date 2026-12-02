@@ -89,7 +89,7 @@ These six are separate from the [reserved variable names](Usage-Stacks-Variables
 
 ## Reserved labels
 
-The labels `com.docker.compose.project` and `com.docker.stack.namespace` are refused, whatever their case and surrounding whitespace, on a service's `labels` and `deploy.labels`, and on the `labels` of a network or volume. Compose sets the project label itself.
+The labels `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused, whatever their case and surrounding whitespace, on a service's `labels` and `deploy.labels`, and on the `labels` of a network or volume. Compose sets the project label itself.
 
 A label set by a [label file](Usage-Stacks-Variables-and-Files#companion-files) is read from the resolved model and refused in the same way. The message reads `The stack membership labels are set by the product.`
 

@@ -4,7 +4,16 @@ import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import IO, Final, Protocol, cast
+from typing import Final, Protocol
+
+from app.services.volume_export_writer import (
+    ChunkSource,
+    EntryBody,
+    HeaderTooLarge,
+    StreamMalformed,
+    TarReader,
+    UnsupportedMember,
+)
 
 MAX_NAME_BYTES: Final = 255
 _DISPLAY_NAME_CHARS: Final = 80
@@ -17,6 +26,7 @@ class TarRefusal(StrEnum):
     """Why an archive was refused."""
 
     MALFORMED = "malformed"
+    HEADER_TOO_LARGE = "header_too_large"
     TOO_MANY_MEMBERS = "too_many_members"
     MEMBER_TOO_LARGE = "member_too_large"
     TOTAL_TOO_LARGE = "total_too_large"
@@ -71,35 +81,27 @@ class TarEntry:
     """One header of a streamed archive; read its data before asking for the next entry."""
 
     def __init__(
-        self,
-        name: str,
-        is_directory: bool,
-        size: int,
-        executable: bool,
-        tar: tarfile.TarFile,
-        info: tarfile.TarInfo,
+        self, name: str, is_directory: bool, size: int, executable: bool, body: EntryBody
     ) -> None:
         self.name = name
         self.is_directory = is_directory
         self.size = size
         self.executable = executable
-        self._tar = tar
-        self._info = info
+        self._body = body
 
     def chunks(self, limit: int | None = None) -> Iterator[bytes]:
         """Yield the entry's data in chunks, at most `limit` bytes of it when `limit` is given."""
         remaining = self.size if limit is None else min(self.size, limit)
-        if self.is_directory or remaining == 0:
+        if self.is_directory:
             return
         try:
-            source = self._tar.extractfile(self._info)
             while remaining:
-                chunk = b"" if source is None else source.read(min(_CHUNK, remaining))
+                chunk = self._body.read(min(_CHUNK, remaining))
                 if not chunk:
                     raise TarRefused(TarRefusal.MALFORMED, self.name)
                 remaining -= len(chunk)
                 yield chunk
-        except (tarfile.TarError, EOFError, ValueError):
+        except StreamMalformed:
             raise TarRefused(TarRefusal.MALFORMED, self.name) from None
 
 
@@ -113,31 +115,35 @@ def iter_tar_entries(source: TarSource, limits: TarLimits) -> Iterator[TarEntry]
     """
     seen: set[str] = set()
     total = 0
+    chunks = ChunkSource(lambda: source.read(_CHUNK) or None)
+    reader = TarReader(chunks, stdlib_rules=True)
     try:
-        with tarfile.open(fileobj=cast(IO[bytes], source), mode="r|", bufsize=_CHUNK) as tar:
-            while (info := tar.next()) is not None:
-                is_directory = _is_directory(info)
-                name = _normalised(info.name, is_directory)
-                if name is None:
-                    continue
-                if name in seen:
-                    raise TarRefused(TarRefusal.DUPLICATE_NAME, name)
-                if len(seen) >= limits.max_members:
-                    raise TarRefused(TarRefusal.TOO_MANY_MEMBERS, name)
-                if is_directory:
-                    if info.size != 0:
-                        raise TarRefused(TarRefusal.MALFORMED, name)
-                elif info.size > limits.max_member_bytes:
-                    raise TarRefused(TarRefusal.MEMBER_TOO_LARGE, name)
-                elif total + info.size > limits.max_total_bytes:
-                    raise TarRefused(TarRefusal.TOTAL_TOO_LARGE, name)
-                seen.add(name)
-                total += info.size
-                yield TarEntry(
-                    name, is_directory, info.size, bool(info.mode & _EXEC_BITS), tar, info
-                )
-            _require_zero_padding(tar)
-    except (tarfile.TarError, EOFError, ValueError):
+        while (read := reader.next()) is not None:
+            info = read.info
+            is_directory = _is_directory(info)
+            name = _normalised(info.name, is_directory)
+            if name is None:
+                continue
+            if name in seen:
+                raise TarRefused(TarRefusal.DUPLICATE_NAME, name)
+            if len(seen) >= limits.max_members:
+                raise TarRefused(TarRefusal.TOO_MANY_MEMBERS, name)
+            if is_directory:
+                if info.size != 0:
+                    raise TarRefused(TarRefusal.MALFORMED, name)
+            elif info.size > limits.max_member_bytes:
+                raise TarRefused(TarRefusal.MEMBER_TOO_LARGE, name)
+            elif total + info.size > limits.max_total_bytes:
+                raise TarRefused(TarRefusal.TOTAL_TOO_LARGE, name)
+            seen.add(name)
+            total += info.size
+            yield TarEntry(name, is_directory, info.size, bool(info.mode & _EXEC_BITS), read.body)
+        _require_zero_padding(chunks)
+    except HeaderTooLarge:
+        raise TarRefused(TarRefusal.HEADER_TOO_LARGE) from None
+    except UnsupportedMember as unsupported:
+        raise TarRefused(TarRefusal.MEMBER_TYPE, unsupported.member) from None
+    except (StreamMalformed, EOFError, ValueError):
         raise TarRefused(TarRefusal.MALFORMED) from None
 
 
@@ -163,9 +169,8 @@ class BytesSource:
         return bytes(chunk)
 
 
-def _require_zero_padding(tar: tarfile.TarFile) -> None:
-    stream = tar.fileobj
-    while stream is not None and (chunk := stream.read(_CHUNK)):
+def _require_zero_padding(source: ChunkSource) -> None:
+    while chunk := source.read_exact(_CHUNK):
         if chunk.count(0) != len(chunk):
             raise TarRefused(TarRefusal.MALFORMED)
 
@@ -173,7 +178,7 @@ def _require_zero_padding(tar: tarfile.TarFile) -> None:
 def _is_directory(info: tarfile.TarInfo) -> bool:
     if info.type == tarfile.DIRTYPE:
         return True
-    if info.type in _FILE_TYPES and info.sparse is None:
+    if info.type in _FILE_TYPES:
         return False
     raise TarRefused(TarRefusal.MEMBER_TYPE, info.name)
 

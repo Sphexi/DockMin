@@ -45,6 +45,7 @@ _MESSAGES: Final = {
     "empty": "The archive holds no files.",
     "upload_too_large": "The archive is larger than the upload limit.",
     "malformed": "The file is not a readable .tar or .tar.gz archive.",
+    "header_too_large": "The archive holds an entry header larger than the limit allows.",
     "too_many_members": "The archive holds more entries than the limit allows.",
     "member_too_large": "A file in the archive is larger than the extracted size limit.",
     "total_too_large": "The archive extracts to more than the extracted size limit.",

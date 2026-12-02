@@ -340,3 +340,15 @@ async def test_a_cancelled_caller_keeps_its_slot_until_the_thread_has_ended(
     await second
 
     assert waiting and ran == ["second"]
+
+
+def test_an_oversize_extension_header_is_refused_with_its_own_message() -> None:
+    info = tarfile.TarInfo("ext")
+    info.type = tarfile.GNUTYPE_LONGNAME
+    info.size = 1024 * 1024 + 1
+    data = info.tobuf(tarfile.USTAR_FORMAT, "utf-8", "surrogateescape") + bytes(1024 * 1024 + 512)
+
+    refused = refusal(data)
+
+    assert refused.reason == "header_too_large"
+    assert str(refused) == "The archive holds an entry header larger than the limit allows."

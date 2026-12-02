@@ -962,3 +962,19 @@ def test_a_container_run_with_the_socket_a_volume_and_a_group_keeps_all_of_it_bu
         },
         "NetworkingConfig": {"EndpointsConfig": {FRONT: {"Aliases": ["dockmin"]}}},
     }
+
+
+@pytest.mark.parametrize("administrator", [True, False])
+def test_the_swarm_service_id_label_is_dropped_from_a_duplicate(administrator: bool) -> None:
+    document = copy.deepcopy(rich())
+    document["Config"]["Labels"] = {"tier": "db", "com.docker.swarm.service.id": "x" * 25}
+
+    result = spec_from_inspect(
+        document,
+        is_administrator=administrator,
+        image_inspect=image(),
+        defaults=DaemonDefaults(runtime="runc"),
+    )
+
+    assert [row.key for row in result.spec.labels] == ["tier"]
+    assert notices_of(result)["labels_dropped"] == ("com.docker.swarm.service.id",)

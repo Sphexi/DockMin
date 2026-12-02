@@ -49,7 +49,17 @@ TLS is on with a supplied certificate or a generated self-signed one. With the s
 |---|---|
 | `serve` | The same application, behind the same limits. The cookies are `Secure` by default, so a browser cannot sign in over it. It serves health checks and a proxy on a private network |
 
-On the `serve` plain listener the sign-in and setup forms are served. A password or setup value submitted through them crosses the network in clear before the request is refused.
+On the `serve` plain listener with TLS on, these paths are answered by the [redirect](#redirect) without reading the request body. A password or setup value is not read from a request that reaches the plain listener. A request carrying a forwarded scheme of `https` from a trusted proxy is not refused.
+
+| Guarded path | Also guarded with one trailing `/` |
+|---|---|
+| `/login` | Yes |
+| `/login/continue` | Yes |
+| `/setup` | Yes |
+| `/account` | Yes |
+| `/account/password` | Yes |
+
+Every other path on the plain listener is served as before. With the access log off, each refusal logs `plain_listener_sign_in_refused` with `path` and `method`. Without TLS nothing is guarded.
 
 | `redirect` | The redirect below. It reads no forwarded header and touches no application state |
 | `off` | None |

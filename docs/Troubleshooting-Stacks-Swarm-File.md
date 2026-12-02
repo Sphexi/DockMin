@@ -4,7 +4,7 @@ Messages from the Swarm Compose file checks: object names, translation, refused 
 
 | Message | Cause | Fix |
 |---|---|---|
-| `The stack membership labels are set by the product.` | The file sets `com.docker.compose.project` or `com.docker.stack.namespace` on a service, network, volume, config or secret | [Object names and labels](Usage-Stacks-Swarm-Compose-File#object-names-and-labels) |
+| `The stack membership labels are set by the product.` | The file sets `com.docker.compose.project`, `com.docker.stack.namespace` or `com.docker.swarm.service.id` on a service, network, volume, config or secret | [Object names and labels](Usage-Stacks-Swarm-Compose-File#object-names-and-labels) |
 | `A Swarm service name cannot contain '.' or end with '-' or '_'.` | A service key makes an invalid Docker name | [Object names and labels](Usage-Stacks-Swarm-Compose-File#object-names-and-labels) |
 | `A Swarm network name cannot contain '.' or end with '-' or '_'.` | A network key makes an invalid Docker name | [Object names and labels](Usage-Stacks-Swarm-Compose-File#object-names-and-labels) |
 | `A Swarm config name can use letters, digits, '-', '_' and '.' only.` | A config key makes an invalid Docker name | [Object names and labels](Usage-Stacks-Swarm-Compose-File#object-names-and-labels) |

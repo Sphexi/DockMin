@@ -14,6 +14,9 @@ Messages shown by the network pages: list, create, attach, detach, remove, busy 
 | Message | Cause | Fix |
 |---|---|---|
 | `Only administrators can create this kind of network.`, `Only administrators can choose addresses; leave this empty to use Docker's.`, `Only administrators can set the option {key}.` | A standard user used an administrator-only driver, address or option | Ask an administrator, or use `bridge` or `overlay` with automatic addressing and the allowed options |
+| `Choose one of the offered drivers.` | The driver or IPAM driver is not an offered built-in, or not an enabled plugin on the host. A standard user is offered no plugin. A plugin disabled after the form opened | Choose a listed driver. Enable the plugin on the host, then reopen the form |
+| `Only administrators can set the address management option {key}.` | A standard user set an IPAM driver option | Ask an administrator |
+| `Driver and IPAM options total at most 32.` | More than 32 option rows across both lists | Remove rows |
 | `Only overlay networks can be made attachable.` | `Attachable` on a driver other than overlay | Clear `Attachable` |
 | `A network with this name already exists.` | The name is taken | Choose another name |
 | `This subnet overlaps the existing network {name}.` | The subnet overlaps another network | Choose a free subnet |

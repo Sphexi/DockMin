@@ -98,10 +98,14 @@ On a Swarm manager, services use networks. A standalone host has no services.
 | `macvlan` | Yes. A subnet is required | Yes (local scope). A subnet is required | No |
 | `ipvlan` | Yes. A subnet is required | Yes (local scope). A subnet is required | No |
 | `host`, `none` | Not created | Not created | No |
+| Plugin driver | Administrators only | Administrators only | No |
 
 - Overlay is offered only when the environment is recorded as a Swarm manager. A worker, a standalone host and an environment never contacted are offered none.
-- `host` and `none` exist on every host and the daemon allows one of each, so neither is offered. Plugin drivers, a custom IPAM driver and `ingress` are not offered. The IPAM driver is `default`.
-- `Attachable` applies to overlay networks only.
+- `host` and `none` exist on every host and the daemon allows one of each, so neither is offered. `ingress` is not offered.
+- Administrators also see the host's enabled network driver plugins under `Installed plugins`, and an `IPAM driver` list of `default` and the enabled IPAM plugins. A standard user sees neither.
+- Plugin names come from the host's plugin list and the daemon's `Plugins.Network` list, read when the form opens and when it is submitted. At most 64 of each kind, built-in names excluded. A failed read lists none and logs `network_plugins_unread`.
+- A plugin driver needs no subnet, and the Engine decides its scope. `Attachable` is overlay only.
+- A driver not offered, or disabled after the form opened, is refused beside the field: `Choose one of the offered drivers.` A standard user gets the same message.
 - The driver is chosen first. The fields of the chosen driver sit in one group whose legend names the driver (`Bridge settings`, `Overlay settings`, `Macvlan settings`, `Ipvlan settings`). `Attachable` is present for `overlay` only. Addressing is present for administrators only.
 - An overlay network has scope `swarm` and a 25-character id. Services attach to overlay networks from the service form ([Create a service](Usage-Swarm-Services-Create#create-a-service)). A container attaches only to an attachable overlay network ([Attach](#attach)).
 - `ingress` and `docker_gwbridge` carry the `System` badge, cannot be removed and are not offered for create. A service that publishes a port in `ingress` mode holds an address on `ingress` and is listed as its user.
@@ -122,9 +126,11 @@ On a Swarm manager, services use networks. A standalone host has no services.
 | Enable IPv6 | An IPv6 subnet needs it. It may be on with no IPv6 subnet. Docker then allocates the range |
 | Addressing | [Subnet, gateway and allocation range](#addressing), one set for IPv4 and one for IPv6. Administrators only |
 | Driver options | Up to 32 key and value rows ([Options](#options)) |
+| IPAM driver | `default` or an IPAM plugin. Administrators only |
+| IPAM driver options | Key and value rows for the IPAM driver. Administrators only. Shared 32-row limit ([Options](#options)) |
 | Labels | Up to 64 key and value rows, 64 KiB in all. Key at most 255 characters. No NUL in a value |
 
-- Labels with the keys `com.docker.compose.project` and `com.docker.stack.namespace` are refused, whatever their case and surrounding whitespace.
+- Labels with the keys `com.docker.compose.project`, `com.docker.stack.namespace` and `com.docker.swarm.service.id` are refused, whatever their case and surrounding whitespace.
 - A duplicate option key (ignoring case) or label key is refused.
 - The new network is put under a resource control owned by its creator ([Ownership](#ownership)).
 - A standard user who uses an administrator-only driver, address or option is refused beside the field.
@@ -161,7 +167,7 @@ Administrators set addressing. Without a subnet, Docker allocates from its defau
 
 | Rule | Value |
 |---|---|
-| Rows | At most 32 |
+| Rows | At most 32, driver options and IPAM driver options together |
 | Key | 1 to 128 characters: letters, digits, `.`, `_`, `-`. The first is a letter or digit |
 | Value | At most 256 characters, no control characters |
 

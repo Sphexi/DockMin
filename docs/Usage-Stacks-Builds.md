@@ -43,6 +43,7 @@ A build can use any image on the host as a base, and every build shares the host
 | One archive as uploaded | 16 MiB |
 | All archives of a stack | 64 MiB |
 | Entries in one archive | 10,000 |
+| Metadata headers (pax, GNU long name) of one entry | 16 headers, 1 MiB together |
 | Extracted size | 256 MiB, one file or all files together |
 | Entry name | At most 255 bytes of UTF-8 |
 
@@ -55,6 +56,8 @@ An archive is refused when:
 - It is not a readable `.tar` or `.tar.gz`: a second gzip member, bytes after the gzip member, a directory entry with data, damaged data.
 - It holds no file content: no entries, only directories, or only empty files.
 - It has more than 10,000 entries, a file over 256 MiB, or files together over 256 MiB.
+- An entry carries more than 16 metadata headers or more than 1 MiB of them (refused as `header_too_large`).
+- A global pax header sets `path`, `linkpath` or `size`.
 - An entry is not a regular file or a directory: a symbolic link, a hard link, a device, a FIFO, a sparse file.
 - An entry name starts with a slash, has a `..` component, is over 255 bytes, is not valid UTF-8 or holds a control character.
 - The same name appears twice, or a file name is used as a directory by another entry (`a` and `a/b`).

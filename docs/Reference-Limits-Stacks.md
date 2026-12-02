@@ -57,6 +57,7 @@ The limits apply to everyone. The field is the Compose path.
 |One archive as uploaded|16 MiB|Build context upload|—|
 |All archives of a stack|64 MiB|Stack|`A stack holds at most 32 build contexts and 64 MiB of archives in total.`|
 |Entries in one archive|10,000|Build context|The context is refused|
+|Metadata headers of one entry (pax and GNU long name)|16 headers and 1 MiB together|Build context|`The archive holds an entry header larger than the limit allows.`|
 |Extracted size|256 MiB, one file or all files together|Build context|The context is refused|
 |Entry name|255 bytes of UTF-8|Build context|—|
 |Upload request time|No body data for 15 seconds, or a body that takes over 300 seconds|Build context upload|`408`|

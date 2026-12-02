@@ -461,6 +461,14 @@ def redact_label(key: str, value: str) -> tuple[str, bool]:
     return scrubbed, scrubbed != value
 
 
+async def _service_names(client: EngineClient) -> dict[str, str]:
+    try:
+        services = await client.swarm_services.list()
+    except EngineError:
+        return {}
+    return {service.id: service.spec.name for service in services if service.spec.name}
+
+
 def visible_labels(labels: Mapping[str, str], viewer: Principal) -> dict[str, str]:
     """Return the labels, with secrets redacted for a standard user."""
     if viewer.is_administrator:
@@ -1083,8 +1091,14 @@ class ContainerService:
             raise ValidationFailed({"username": "No account has that username."})
         loaded = await self._load(actor, environment_id, _compile(ContainerFilters()))
         entries = sorted(loaded.entries, key=_order)
+        names = await _service_names(await self._hosts.client(environment_id))
         access = await self._effective.explain(
-            actor, user.id, environment_id, "container", [entry.ref for entry in entries]
+            actor,
+            user.id,
+            environment_id,
+            "container",
+            [entry.ref for entry in entries],
+            service_names=names,
         )
         return ContainerEffectiveAccess(access, {e.summary.id: e.name for e in entries})
 

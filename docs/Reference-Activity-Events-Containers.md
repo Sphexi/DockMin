@@ -139,6 +139,8 @@ A session writes two rows: one when it starts and one when it ends. The target i
 | `duration_seconds` | Both ended actions | Whole seconds from open to end |
 | `end_reason` | Both ended actions | The reason the session ended: `process_exited`, `detached`, `container_stopped`, `client_closed`, `idle_timeout`, `max_duration`, `access_revoked`, `access_unverified`, `session_expired`, `environment_closed`, `engine_error`, `protocol_error` or `interrupted` |
 | `exit_code` | Both ended actions | `end_reason` is `process_exited` and the Engine reported the code |
+| `hangup_ready` | `container_exec_started` | `true` only: the program is `sh`, `bash`, `ash` or `dash` and the command was wrapped to report its process id |
+| `hangup_sent` | Both ended actions | A hang-up was attempted at the end of the session. `true`: the signal exec exited with code 0. `false`: it did not |
 | `process_running` | Both ended actions | `true` only: the exec process was still running when the session closed |
 | `interrupted` | Both started actions | The request ended while the session was opening |
 | `holder_action` | Both started actions | Failure row for a busy container |

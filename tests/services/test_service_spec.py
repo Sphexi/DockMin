@@ -597,6 +597,7 @@ def label_fields(spec: Spec, baseline: Spec | None = None) -> dict[str, str] | N
     "spec",
     [
         pytest.param({"Labels": {NAMESPACE_LABEL: "x"}}, id="service"),
+        pytest.param({"Labels": {"com.docker.swarm.service.id": "x"}}, id="service id"),
         pytest.param(
             {"TaskTemplate": {"ContainerSpec": {"Labels": {NAMESPACE_LABEL: "x"}}}}, id="container"
         ),

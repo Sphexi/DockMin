@@ -657,7 +657,12 @@ def _deploy(
                 "create",
                 name,
                 lambda services, progress: services.swarm_actions.deploy(
-                    actor, environment_id, name, sink=progress, choices=credentials
+                    actor,
+                    environment_id,
+                    name,
+                    sink=progress,
+                    choices=credentials,
+                    check_collisions=True,
                 ),
                 stack_kind="swarm",
             )

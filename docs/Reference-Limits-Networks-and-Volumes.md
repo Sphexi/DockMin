@@ -5,7 +5,7 @@ Limits on network create, attach and prune, and on volume lists, create, removal
 |Limit|Value|Applies to|What happens at the limit|
 |---|---|---|---|
 | Network name | 255 characters | Network create | `Use letters, digits, underscore, period and hyphen, starting with a letter or digit, up to 255 characters.` |
-| Network driver option rows | 32; key 128 characters, value 256 characters | Network create | `At most 32 options are allowed.` Key: `Use letters, digits, period, underscore and hyphen, starting with a letter or digit, up to 128 characters.` Value: `Use at most 256 characters without control characters.` |
+| Network driver option rows, with IPAM driver option rows | 32 together; key 128 characters, value 256 characters | Network create | `Driver and IPAM options total at most 32.` Key: `Use letters, digits, period, underscore and hyphen, starting with a letter or digit, up to 128 characters.` Value: `Use at most 256 characters without control characters.` |
 | Network labels | 64 rows, 64 KiB in all, key 255 characters | Network create | `At most 64 labels are allowed.` `Labels must total at most 64 KiB.` `Label key must be at most 255 characters without control characters.` |
 | Aliases on an attachment | 16, each at most 63 characters | Network attach | `Use at most 16 aliases, each made of letters, digits and hyphens.` |
 | Networks in one prune | 100 | Network prune | — |

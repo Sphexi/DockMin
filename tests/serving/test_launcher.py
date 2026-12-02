@@ -1,6 +1,7 @@
 """Tests for the launcher: which listeners it describes and how they are marked."""
 
 import asyncio
+import logging
 import signal
 import socket
 import ssl
@@ -20,6 +21,7 @@ from app.logging import AccessLogMiddleware
 from app.main import create_app
 from app.selfcheck import StartupCheckFailed
 from app.serving import launcher
+from app.serving.plain_guard import PlainSignInGuard
 from app.serving.redirect import HttpsRedirectApp
 from app.tls import (
     TLS_LISTENER_SCOPE_KEY,
@@ -95,7 +97,7 @@ def test_serve_mode_puts_the_application_on_both_listeners_with_the_lifespan_on_
 
     primary, plain = launcher.server_configs(settings, recording_app, context_for(settings))
 
-    assert plain.app is recording_app
+    assert isinstance(plain.app, PlainSignInGuard)
     assert (primary.lifespan, plain.lifespan) == ("auto", "off")
 
 
@@ -689,3 +691,73 @@ def test_stopping_a_server_that_has_not_bound_its_listeners_does_nothing() -> No
     launcher._stop_accepting(unbound)  # type: ignore[arg-type]
 
     assert vars(unbound) == {}
+
+
+SIGN_IN_PATHS = ("/login", "/login/continue", "/setup", "/account", "/account/password")
+
+
+def serve_listener(env: dict[str, str], tmp_path: Path, **overrides: str) -> Any:
+    settings = settings_with(env, tmp_path, DOCKMIN_HTTP_MODE="serve", **overrides)
+    _, plain = launcher.server_configs(settings, recording_app, context_for(settings))
+    return plain.app
+
+
+async def test_the_serve_listener_redirects_sign_in_and_passes_other_paths_to_the_application(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    listener = serve_listener(env, tmp_path)
+    recording_app.scopes.clear()  # type: ignore[attr-defined]
+
+    redirected = await call(listener, http_scope(path="/login", query=b"next=%2F"))
+    refused = await call(listener, http_scope(method="POST", path="/setup"))
+
+    assert redirected.status == 308
+    assert redirected.headers["location"] == (
+        f"https://dockmin.example.test:{HTTPS_PORT}/login?next=%2F"
+    )
+    assert refused.status == 400
+    assert recording_app.scopes == []  # type: ignore[attr-defined]
+
+
+def test_the_guarded_paths_are_the_five_password_bearing_routes() -> None:
+    assert set(SIGN_IN_PATHS) == launcher.PLAIN_GUARDED_PATHS
+
+
+def test_serve_mode_without_a_certificate_leaves_the_application_unwrapped(
+    env: dict[str, str],
+) -> None:
+    [only] = launcher.server_configs(load_settings(env), recording_app)
+
+    assert only.app is recording_app
+
+
+async def test_the_serve_listener_logs_a_refused_sign_in_through_the_access_log_when_it_is_on(
+    env: dict[str, str], tmp_path: Path, logged: Any
+) -> None:
+    listener = serve_listener(env, tmp_path, DOCKMIN_ACCESS_LOG="true")
+
+    await call(listener, http_scope(method="POST", path="/login"))
+
+    [record] = logged("http_request")
+    assert (record["method"], record["path"], record["status"], record["listener"]) == (
+        "POST",
+        "/login",
+        400,
+        "redirect",
+    )
+
+
+@pytest.mark.parametrize(("access_log", "guard_logs"), [("true", False), ("false", True)])
+async def test_the_serve_listener_guard_logs_a_refusal_only_when_the_access_log_is_off(
+    env: dict[str, str],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    access_log: str,
+    guard_logs: bool,
+) -> None:
+    listener = serve_listener(env, tmp_path, DOCKMIN_ACCESS_LOG=access_log)
+
+    with caplog.at_level(logging.WARNING):
+        await call(listener, http_scope(method="POST", path="/login"))
+
+    assert ("plain_listener_sign_in_refused" in caplog.text) is guard_logs

@@ -193,6 +193,14 @@ dockmin opens a session when all of these hold.
 
 A request whose session cookie belongs to a password session ignores the header.
 
+| Concurrent requests | Detail |
+|---|---|
+| Same browser | Requests with the same token, client address and user agent that arrive without a session cookie share one session, and one `login` row is written |
+| Reuse | The session is shared for 5 seconds after it opens. Before each reuse it is checked active, and the request proceeds with the account's current role |
+| Different browser | A different address or user agent opens its own session |
+| Refused | A refusal is not shared |
+| Limit | At most 1,000 sessions are held for sharing |
+
 ### Binding
 
 Every request on a `jwt` session, page routes and WebSocket handshakes alike, must carry a token that verifies to the session's account.
