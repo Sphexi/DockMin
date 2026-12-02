@@ -7,19 +7,21 @@ from app.docker_engine.engine_http import EngineHttp
 from app.docker_engine.models import DaemonInfo
 from app.docker_engine.plugins import PluginsApi
 from app.docker_engine.resources import (
-    ConfigsApi,
     ContainersApi,
-    DistributionApi,
     ExecApi,
     ImagesApi,
     NetworksApi,
+    SystemApi,
+    VolumesApi,
+)
+from app.docker_engine.swarm_resources import (
+    ConfigsApi,
+    DistributionApi,
     NodesApi,
     SecretsApi,
     ServicesApi,
     SwarmApi,
-    SystemApi,
     TasksApi,
-    VolumesApi,
 )
 from app.docker_engine.transport import ConnectionSettings, TransportBundle
 

@@ -34,7 +34,7 @@ Messages shown when an automation or a template catalogue is saved, enabled, run
 | `Labels is only used when the automation acts on containers with labels. Clear it, or choose that target.` | `Labels` has a value but a name kind is chosen | Clear `Labels` or choose `Containers with labels` |
 | `Target name is not used when the automation acts on containers with labels. Clear it, or choose a target that takes names.` | A name row has a value but a labels or environment kind is chosen | Clear the names or choose a name kind |
 | `<name> is managed by the Compose project <project>. Choose the stack <project> as the target instead.` | A `container-updater` target names a container Compose manages | Choose the stack |
-| `This automation works on Compose stacks.` | A health checker or restarter target names a Swarm stack | [Names](Operations-Automation-Targets#names) |
+| `This automation works on Compose stacks.` | A health checker target names a Swarm stack | [Names](Operations-Automation-Targets#names) |
 | `This environment is not a Swarm manager.` | A service, `Services with labels` or Swarm stack target in an environment that is not a Swarm manager | [Names](Operations-Automation-Targets#names) |
 | `The environment is unreachable; the target could not be checked.` | The host did not answer when the target was checked | [Environments](Troubleshooting-Environments) |
 | `This environment is not an active Swarm manager, or its swarm is locked.` | The host answered as a node that is not a usable manager | Use an active manager, or unlock the swarm |

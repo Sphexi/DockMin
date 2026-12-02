@@ -7,11 +7,11 @@ This page covers Swarm environments, the overview, nodes, access and busy object
 |---|---|
 | Environment type | `swarm`, recorded by the connection test and the status refresh ([Status](Usage-Environments-Status#status)) |
 | Objects | Services, tasks, nodes, configs, secrets, and the stack namespaces that group them |
-| Managed here | Create, edit, scale, force update, roll back and remove services; change node availability; create and remove configs and secrets |
+| Managed here | Create, edit, scale, force update, roll back and remove services; change node availability, role and labels; remove a down worker; create configs and secrets, edit their labels, and remove them |
 | Managed on the stack pages | Create, deploy, redeploy, remove, forget and adopt Swarm stacks ([Swarm stacks](Usage-Stacks-Swarm)). Export and import: [Export and import of a Swarm stack](Usage-Export-Import-Stacks-Swarm) |
 | Read only | Tasks, stack namespaces that are not managed, cluster facts |
-| Not managed | Creating, joining, leaving or unlocking a swarm; promoting, demoting, labelling or removing nodes; secret drivers; config templating; label edits on configs and secrets; removal of volumes |
-| JSON API | None. Swarm pages are HTML only, Swarm stacks included |
+| Not managed | Creating, joining, leaving or unlocking a swarm; removal of volumes |
+| JSON API | Reads of services, tasks, nodes, configs, secrets and managed Swarm stacks; scale and force update of a service; plan and redeploy of a Swarm stack ([JSON API](Reference-JSON-API#swarm)). Every other Swarm operation is HTML only |
 
 | Environment | Sidebar |
 |---|---|
@@ -27,7 +27,7 @@ This page covers Swarm environments, the overview, nodes, access and busy object
 - The recorded type can differ from the host. A host that is no longer an active Swarm manager, or whose swarm is locked, answers every Swarm call with `This environment is not an active Swarm manager, or its swarm is locked.` The page is titled `The environment is not reachable`. A refresh of the environment's status is requested, and its result replaces the recorded type.
 - On a manager, the sidebar `Swarm` section shows Services and Nodes counts to administrators ([Snapshot cache](Usage-Environments-Status#snapshot-cache)). The [environment page](Usage-Environments-Status#environment-page) adds a `swarm running` figure to its `Stacks` card and lists managed Swarm stacks in its stack grid.
 - A manager that is the local socket host is a Swarm environment like any other. Standard users hold read access there at most ([Visibility](Usage-Containers#visibility)).
-- Every confirmation lists its targets by name with a count: service remove, scale, roll back and force update; config and secret remove; node availability; Swarm stack forget, remove and redeploy.
+- Every confirmation lists its targets by name with a count: service remove, scale, roll back and force update; config and secret remove; node availability, role, labels and removal; Swarm stack forget, remove and redeploy.
 
 ## Overview
 
@@ -46,39 +46,14 @@ The page is titled `Swarm`. Its tiles and cluster facts:
 
 Nodes are cluster infrastructure. The node list and the node page are for administrators; standard users are refused.
 
-| Item | Value |
+| Change | Page |
 |---|---|
-| List columns | Node (short id, `This manager` badge), Role, Availability, State, Engine, Address |
-| Role | `Manager` or `Worker`, with `Leader` or the manager's reachability |
-| Node page | Id, role, state, availability, address, engine version, platform, CPUs, memory, node labels, engine labels, the tasks placed on the node (service, slot, task, state, desired; newest first) |
-| Tasks listed | At most 500, then `and N older tasks not listed.` |
-| Not managed | Promotion, demotion, labels, removal. Join tokens and the unlock key are never shown, stored or logged |
+| Availability: `active`, `pause`, `drain` | [Availability](Usage-Swarm-Nodes#availability) |
+| Role: promote and demote | [Role](Usage-Swarm-Nodes#role) |
+| Node labels | [Labels](Usage-Swarm-Nodes#labels) |
+| Removal of a down worker | [Removal](Usage-Swarm-Nodes#removal) |
 
-### Availability
-
-| Availability | Meaning |
-|---|---|
-| `active` | The node receives new tasks |
-| `pause` | The node keeps its running tasks and receives no new ones |
-| `drain` | The node's tasks are moved to other nodes |
-
-1. Open the node page. Under `Availability`, choose `Set active`, `Pause…` or `Drain…`.
-2. For `Pause…` and `Drain…`, read the confirmation. `Set active` applies at once.
-3. Choose `Pause node` or `Drain node`. The node page opens with the notice `Availability changed.` Swarm reschedules; the Tasks tab of each service and the node page show the result.
-
-| Change | Confirmation |
-|---|---|
-| To `active` | None. Running tasks are not moved back |
-| To `pause` | The node, its role, the other active nodes, and the number of running tasks that keep running. Tasks that stop are replaced elsewhere |
-| To `drain` | The same, with the running tasks by service (at most 50 services, then `and N more services`; `service` for one), and the number of tasks that are stopped and replaced elsewhere |
-| To `drain`, no other node active | `No other node is active, so the replacements stay pending until one is.` |
-
-| Rule | Value |
-|---|---|
-| Review binding | The change applies only if the node's version and availability are those the confirmation showed. Otherwise: `This node changed since you reviewed it; nothing was changed.` |
-| Same availability | `The node already had this availability.` Nothing is changed and no activity row is recorded |
-| Effect on tasks | Swarm reschedules; dockmin removes nothing |
-| The node that runs dockmin | Draining it is refused ([dockmin's own service](Usage-Swarm-Services#dockmins-own-service)) |
+Not managed: creating, joining, leaving and unlocking a swarm. Join tokens and the unlock key are never shown, stored or logged.
 
 ## Access and ownership
 
@@ -90,11 +65,11 @@ Viewing needs sight of the environment ([Access](Usage-Environments#access)). A 
 | Service list, service page, tasks, task, logs | Every service | Read access to the service | Same |
 | Service create | Yes | Create access in the environment; [restrictions](Usage-Swarm-Services-Create#standard-user-restrictions) apply | Refused |
 | Service edit, scale, force update, roll back, remove | Yes | Write access to the service. Edit and roll back also pass the [restrictions](Usage-Swarm-Services-Create#standard-user-restrictions) | Refused |
-| Node list, node, availability | Yes | Refused | Refused |
+| Node list, node, availability, role, labels, removal | Yes | Refused | Refused |
 | Config list and page (content shown) | Every config | Read access to the config | Same |
 | Secret list and page (value never shown) | Every secret | Read access to the secret | Same |
 | Config or secret create | Yes | Create access in the environment | Refused |
-| Config or secret remove | Yes | Write access to it | Refused |
+| Config or secret label edit, remove | Yes | Write access to it | Refused |
 | Attach a config to a service | Yes | Read access to the config | Refused |
 | Attach a secret to a service | Yes | Write access to the secret | Refused |
 | Stack list and stack page | Every namespace and managed stack | Read access to the stack's control, or the default policy when it has none; members by their own visibility | Same |
@@ -143,8 +118,8 @@ One action runs on an object at a time. A second is refused at once; it does not
 | Action | Held |
 |---|---|
 | Edit (apply), scale, force update, roll back, remove of a service. Also the image update and credential renewal of `container-updater` | The service |
-| Remove of a config or secret | That config or secret |
-| Availability change | The node |
+| Remove of a config or secret, and edit of its labels | That config or secret |
+| Availability, role, label and removal changes of a node | The node |
 | Create | Nothing. Docker refuses a duplicate name |
 | Create, save, deploy, redeploy, remove, forget, adopt and reconstruct of a Swarm stack | The stack, and for deploy, redeploy and remove each existing service, config and secret they touch ([Progress and locks](Usage-Stacks-Swarm-Lifecycle#progress-and-locks)) |
 | Export of a Swarm stack | The stack, and each volume chosen ([Progress and locks](Usage-Stacks-Swarm-Lifecycle#progress-and-locks)) |
@@ -158,7 +133,8 @@ One action runs on an object at a time. A second is refused at once; it does not
 
 - [Services](Usage-Swarm-Services): service list, service page, scale, force update, roll back, remove, tasks, logs, updates by `container-updater`, dockmin's own service.
 - [Create and edit a service](Usage-Swarm-Services-Create): form fields, container settings, review, version binding, registry credentials, standard user restrictions.
-- [Configs and secrets](Usage-Swarm-Configs-and-Secrets): list, create, remove.
+- [Nodes](Usage-Swarm-Nodes): availability, role, labels, removal.
+- [Configs and secrets](Usage-Swarm-Configs-and-Secrets): list, create, label edit, templating, secret drivers, remove.
 - [Swarm messages](Troubleshooting-Swarm): service, config, secret, node and task errors.
 
 ## See also

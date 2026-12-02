@@ -20,6 +20,18 @@ Cases in which automation or a Swarm update skips, refuses or leaves an object u
 | Recreate not settled | A recreate that has not settled when the request stops waiting is recorded `outcome_unknown`, and its later outcome is written with `settled_late` |
 | Host lost during a recreate step | A step that fails because the host became unreachable and is then rolled back writes no `container_update_rolled_back` row. The `container_recreated` row records `rolled_back` |
 
+## Known limits of the restarter on Swarm
+
+| Limit | Behaviour |
+|---|---|
+| No wait | Each service of a stack is force-updated once the previous is accepted. The run does not wait for a rollout to converge |
+| Partial restart | A refused send stops the stack. Services already sent keep their new tasks |
+| No verification | A force update is not watched and not rolled back |
+| Services left alone | Job services and services scaled to zero. A service whose update is in progress or paused is skipped under a service target |
+| Large stacks | A stack of more than 200 services is counted `deferred` |
+| Unmanaged namespace | A Swarm stack that dockmin does not manage is not a target |
+| Not offered | `Services with labels` as a target |
+
 ## Known limits of Swarm updates
 
 | Limit | Behaviour |

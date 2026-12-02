@@ -2289,6 +2289,2096 @@
         ]
       }
     },
+    "/api/v1/environments/{environment_id}/swarm/services": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List Swarm services",
+        "description": "Role: any user. Return a page of the services of a Swarm environment the token's user may see, read live from the manager and ordered by name.",
+        "operationId": "list_services_api_v1_environments__environment_id__swarm_services_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A case-insensitive substring of the name.",
+              "title": "Q"
+            },
+            "description": "A case-insensitive substring of the name."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One of `replicated`, `global`, `job`, `replicated-job`, `global-job`; `job` matches both job modes.",
+              "title": "Mode"
+            },
+            "description": "One of `replicated`, `global`, `job`, `replicated-job`, `global-job`; `job` matches both job modes."
+          },
+          {
+            "name": "stack",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A stack name; matches case-insensitively.",
+              "title": "Stack"
+            },
+            "description": "A stack name; matches case-insensitively."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An invalid `cursor` or `mode`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/services/{service_id}": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Get a Swarm service",
+        "description": "Role: any user. Return one service the user may see. Environment variables are listed by name, never by value, and the Docker status message of an update is not returned.",
+        "operationId": "get_service_api_v1_environments__environment_id__swarm_services__service_id__get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDetailModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/services/{service_id}/tasks": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List the tasks of a Swarm service",
+        "description": "Role: any user. Return a page of the service's tasks, newest first by version index. The route reads at most 500 tasks. Docker's status messages and errors are not returned.",
+        "operationId": "list_tasks_api_v1_environments__environment_id__swarm_services__service_id__tasks_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/services/{service_id}/scale": {
+      "post": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Scale a Swarm service",
+        "description": "Role: any user. Set the replica count of a replicated service. The request names the `version` and `replicas` read from the service; a service that has changed since is refused. A count the service already has changes nothing and answers `unchanged`.",
+        "operationId": "scale_service_api_v1_environments__environment_id__swarm_services__service_id__scale_post",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceScaleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceScaledModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may read the service but not change it, or a standard user writes in a local socket environment, or the request carries no bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A conflict: the object is busy, the service changed since it was read, or the service is the one dockmin runs as. Reasons: `changed_since_review`, `not_replicated`, `object_busy`, `self_protected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter or body outside its bounds or an unknown field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Docker refused the change. Reasons: `engine_rejected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A replica count outside the user's range. Reasons: `invalid`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is over 256 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/services/{service_id}/force-update": {
+      "post": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Force a Swarm service update",
+        "description": "Role: any user. Replace every running task of the service without changing its configuration. The request names the `version` read from the service; a service that has changed since is refused. The answer comes when Docker has accepted the update, not when the tasks have converged.",
+        "operationId": "force_update_service_api_v1_environments__environment_id__swarm_services__service_id__force_update_post",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceForceUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceForceUpdatedModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may read the service but not change it, or a standard user writes in a local socket environment, or the request carries no bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A conflict: the object is busy, the service changed since it was read, or the service is the one dockmin runs as. Reasons: `changed_since_review`, `object_busy`, `self_protected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter or body outside its bounds or an unknown field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Docker refused the change. Reasons: `engine_rejected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is over 256 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/nodes": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List Swarm nodes",
+        "description": "Role: administrator. Return a page of the nodes of a Swarm environment, ordered by hostname (case-insensitive) then id. No other role may read nodes.",
+        "operationId": "list_nodes_api_v1_environments__environment_id__swarm_nodes_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's user is not an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/nodes/{node_id}": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Get a Swarm node",
+        "description": "Role: administrator. Return one node with its platform, resources and labels. The node's tasks, address and TLS material are not returned.",
+        "operationId": "get_node_api_v1_environments__environment_id__swarm_nodes__node_id__get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "node_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeDetailModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's user is not an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/configs": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List Swarm configs",
+        "description": "Role: any user. Return a page of the configs of a Swarm environment the token's user may see, ordered by name.",
+        "operationId": "list_configs_api_v1_environments__environment_id__swarm_configs_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A case-insensitive substring of the name.",
+              "title": "Q"
+            },
+            "description": "A case-insensitive substring of the name."
+          },
+          {
+            "name": "stack",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A stack name; matches case-insensitively.",
+              "title": "Stack"
+            },
+            "description": "A stack name; matches case-insensitively."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectPageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/configs/{object_id}": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Get a Swarm config",
+        "description": "Role: any user. Return one config the user may see. Its content is not returned; `size` and `templated` describe it.",
+        "operationId": "get_config_api_v1_environments__environment_id__swarm_configs__object_id__get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDetailModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/secrets": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List Swarm secrets",
+        "description": "Role: any user. Return a page of the secrets of a Swarm environment the token's user may see, ordered by name. No secret value, size or hash is returned.",
+        "operationId": "list_secrets_api_v1_environments__environment_id__swarm_secrets_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A case-insensitive substring of the name.",
+              "title": "Q"
+            },
+            "description": "A case-insensitive substring of the name."
+          },
+          {
+            "name": "stack",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A stack name; matches case-insensitively.",
+              "title": "Stack"
+            },
+            "description": "A stack name; matches case-insensitively."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectPageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/secrets/{object_id}": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Get a Swarm secret",
+        "description": "Role: any user. Return one secret the user may see. No value, size or hash is returned.",
+        "operationId": "get_secret_api_v1_environments__environment_id__swarm_secrets__object_id__get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDetailModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, the id is not a Swarm id, or the object is not visible to the user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable or its list is too large to read, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/stacks": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "List managed Swarm stacks",
+        "description": "Role: any user. Return a page of the Swarm stacks dockmin manages in a Swarm environment, that the token's user may see, ordered by name. Namespaces dockmin does not manage and Compose stacks are not listed.",
+        "operationId": "list_swarm_stacks_api_v1_environments__environment_id__swarm_stacks_get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "The number of items in a page; 1 to 500, default 25.",
+              "default": 25,
+              "title": "Limit"
+            },
+            "description": "The number of items in a page; 1 to 500, default 25."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters.",
+              "title": "Cursor"
+            },
+            "description": "The `next_cursor` of the previous page; an opaque value, at most 512 characters."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A case-insensitive name substring.",
+              "title": "Q"
+            },
+            "description": "A case-insensitive name substring."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmStackPageModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, or the name is not a stack that dockmin manages in it, or the user may not see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/stacks/{name}": {
+      "get": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Get a managed Swarm stack",
+        "description": "Role: any user. Return one managed Swarm stack with its file, variables, files and members. A namespace dockmin does not manage, a Compose stack's name and a stack the user may not see are not found. The value of a secret variable and the content of a secret file are null.",
+        "operationId": "get_swarm_stack_api_v1_environments__environment_id__swarm_stacks__name__get",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmStackDetailModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, or the name is not a stack that dockmin manages in it, or the user may not see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter outside its bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable, or no administrator exists yet and setup is required. Reasons: `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/stacks/{name}/plan": {
+      "post": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Plan a Swarm stack redeploy",
+        "description": "Role: any user. Return what a redeploy of the stored file would create, update or leave, and the three values a redeploy must carry. `remove_orphans: true` is refused. Nothing is changed. The published port check runs; a port another service holds is refused, and a port held by a container on the manager is a warning. A credential choice that is outstanding is answered 409 with `references`.",
+        "operationId": "plan_swarm_stack_api_v1_environments__environment_id__swarm_stacks__name__plan_post",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwarmStackPlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmStackPlanModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A file or variables the checks refuse, or a published port range too large to check. Reasons: `invalid`, `invalid_compose`, `port_range_too_large`, `refused_construct`, `secret_in_config`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may read the stack but not change it, or a restriction refuses a service, or the request carries no bearer token. Reasons: `restricted`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, or the name is not a stack that dockmin manages in it, or the user may not see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A conflict: a credential choice is needed, an existing object differs from the file or a published port is held, or the stack changed since it was planned. Reasons: `credential_choice_required`, `credential_unavailable`, `network_differs`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter or body outside its bounds, an unknown field or a malformed digest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable, Compose is unavailable or too old, the server is busy, or the outcome is unknown, or no administrator exists yet and setup is required. Reasons: `compose_busy`, `compose_unavailable`, `compose_version_unsupported`, `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is over 256 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/{environment_id}/swarm/stacks/{name}/redeploy": {
+      "post": {
+        "tags": [
+          "swarm"
+        ],
+        "summary": "Redeploy a Swarm stack",
+        "description": "Role: any user. Redeploy a stack to the plan the caller reviewed, answering when the sequence has finished. Nothing runs unless the stored file still has `expected_file_digest`, the stored variables and files `expected_inputs_digest`, and the plan still has `expected_plan`; any difference is refused as `changed_since_review`. No service is removed: `remove_orphans: true` is refused. The only objects removed are a config or secret the plan replaces. The request holds one of the user's stack operation slots while it runs.",
+        "operationId": "redeploy_swarm_stack_api_v1_environments__environment_id__swarm_stacks__name__redeploy_post",
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwarmStackRedeployRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmStackOutcomeModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or a missing token on a read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A file or variables the checks refuse, or a published port range too large to check. Reasons: `invalid`, `invalid_compose`, `port_range_too_large`, `refused_construct`, `secret_in_config`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may read the stack but not change it, or a restriction refuses a service, or the request carries no bearer token. Reasons: `restricted`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The environment is not visible to the user or is not a Swarm manager, or the name is not a stack that dockmin manages in it, or the user may not see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A conflict: a credential choice is needed, an existing object differs from the file or a published port is held, or the stack changed since it was planned. Reasons: `changed_since_review`, `credential_choice_required`, `credential_unavailable`, `network_differs`, `object_busy`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`, `self_protected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A parameter or body outside its bounds, an unknown field or a malformed digest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is unavailable, Compose is unavailable or too old, the server is busy, or the outcome is unknown, or no administrator exists yet and setup is required. Reasons: `compose_busy`, `compose_unavailable`, `compose_version_unsupported`, `credentials`, `engine`, `not_swarm_manager`, `outcome_unknown`, `unreachable`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The running stack operation limits are reached, or the request has a missing or invalid token and the address's anonymous request bucket is empty (`Retry-After` gives the seconds). Reasons: `too_many_operations`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Docker refused a step of the redeploy; `failed_object` names the object. Reasons: `credentials`, `engine`, `engine_rejected`, `unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is over 256 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          }
+        ]
+      }
+    },
     "/api/v1/environments": {
       "get": {
         "tags": [
@@ -4903,6 +6993,122 @@
         "type": "object",
         "maxProperties": 200
       },
+      "ConfigDetailModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name."
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stack",
+            "description": "The value of `com.docker.stack.namespace`, or null outside a stack."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At",
+            "description": "The creation time, ISO 8601."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "The time of the last update, ISO 8601."
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "The object version; a label edit names it. It changes when the labels do."
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels",
+            "description": "The labels; values the caller may not see are redacted."
+          },
+          "labels_truncated": {
+            "type": "boolean",
+            "title": "Labels Truncated",
+            "description": "True when labels were dropped to fit a budget."
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectServiceModel"
+            },
+            "type": "array",
+            "title": "Services",
+            "description": "The services that use the object and that the user may see."
+          },
+          "services_more": {
+            "type": "integer",
+            "title": "Services More",
+            "description": "The visible services over the display bound that are not listed."
+          },
+          "services_hidden": {
+            "type": "integer",
+            "title": "Services Hidden",
+            "description": "The services that use it and the user may not see."
+          },
+          "templated": {
+            "type": "boolean",
+            "title": "Templated",
+            "description": "Whether the config is a Go template."
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "description": "The size of the content in bytes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "stack",
+          "created_at",
+          "updated_at",
+          "version",
+          "labels",
+          "labels_truncated",
+          "services",
+          "services_more",
+          "services_hidden",
+          "templated",
+          "size"
+        ],
+        "title": "ConfigDetailModel",
+        "description": "A config. Its content is never returned."
+      },
       "ConnectionModel": {
         "properties": {
           "kind": {
@@ -5950,6 +8156,11 @@
             "title": "Progress",
             "description": "A summary of the progress made."
           },
+          "failed_object": {
+            "type": "string",
+            "title": "Failed Object",
+            "description": "The object a Swarm stack redeploy stopped at, as `kind:name`."
+          },
           "installed": {
             "anyOf": [
               {
@@ -6877,6 +9088,361 @@
         "title": "NetworkModel",
         "description": "A container's attachment to one network."
       },
+      "NetworkUseModel": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "title": "Target",
+            "description": "The network id."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "The network name; null when the user may not see it."
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases",
+            "description": "The service's aliases on the network."
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "name",
+          "aliases"
+        ],
+        "title": "NetworkUseModel",
+        "description": "A network a service joins."
+      },
+      "NodeDetailModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character node id."
+          },
+          "hostname": {
+            "type": "string",
+            "title": "Hostname",
+            "description": "The node's hostname."
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "`manager` or `worker`."
+          },
+          "availability": {
+            "type": "string",
+            "title": "Availability",
+            "description": "`active`, `pause` or `drain`."
+          },
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "The node status, such as `ready` or `down`."
+          },
+          "manager_reachability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager Reachability",
+            "description": "`reachable` or `unreachable` for a manager; null for a worker."
+          },
+          "is_this_manager": {
+            "type": "boolean",
+            "title": "Is This Manager",
+            "description": "True for the manager the environment connects through."
+          },
+          "engine_version": {
+            "type": "string",
+            "title": "Engine Version",
+            "description": "The Docker Engine version of the node."
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "The node version."
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels",
+            "description": "The node labels."
+          },
+          "architecture": {
+            "type": "string",
+            "title": "Architecture",
+            "description": "The CPU architecture."
+          },
+          "os": {
+            "type": "string",
+            "title": "Os",
+            "description": "The operating system."
+          },
+          "cpus": {
+            "type": "number",
+            "title": "Cpus",
+            "description": "The number of CPUs."
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "title": "Memory Bytes",
+            "description": "The memory in bytes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "hostname",
+          "role",
+          "availability",
+          "state",
+          "manager_reachability",
+          "is_this_manager",
+          "engine_version",
+          "version",
+          "labels",
+          "architecture",
+          "os",
+          "cpus",
+          "memory_bytes"
+        ],
+        "title": "NodeDetailModel",
+        "description": "A node with its platform, resources and labels."
+      },
+      "NodeModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character node id."
+          },
+          "hostname": {
+            "type": "string",
+            "title": "Hostname",
+            "description": "The node's hostname."
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "`manager` or `worker`."
+          },
+          "availability": {
+            "type": "string",
+            "title": "Availability",
+            "description": "`active`, `pause` or `drain`."
+          },
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "The node status, such as `ready` or `down`."
+          },
+          "manager_reachability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager Reachability",
+            "description": "`reachable` or `unreachable` for a manager; null for a worker."
+          },
+          "is_this_manager": {
+            "type": "boolean",
+            "title": "Is This Manager",
+            "description": "True for the manager the environment connects through."
+          },
+          "engine_version": {
+            "type": "string",
+            "title": "Engine Version",
+            "description": "The Docker Engine version of the node."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "hostname",
+          "role",
+          "availability",
+          "state",
+          "manager_reachability",
+          "is_this_manager",
+          "engine_version"
+        ],
+        "title": "NodeModel",
+        "description": "A node as listed."
+      },
+      "NodePageModel": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeModel"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The nodes of the page, by hostname (case-insensitive) then id."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "The cursor of the next page; null on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "NodePageModel",
+        "description": "One page of nodes; next_cursor is null on the last page."
+      },
+      "ObjectModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name."
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stack",
+            "description": "The value of `com.docker.stack.namespace`, or null outside a stack."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At",
+            "description": "The creation time, ISO 8601."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "The time of the last update, ISO 8601."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "stack",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ObjectModel",
+        "description": "A config or secret as listed."
+      },
+      "ObjectPageModel": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectModel"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The objects of the page, by name."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "The cursor of the next page; null on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ObjectPageModel",
+        "description": "One page of configs or secrets; next_cursor is null on the last page."
+      },
+      "ObjectServiceModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The service id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name."
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "The service mode."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mode"
+        ],
+        "title": "ObjectServiceModel",
+        "description": "A service that uses a config or secret, listed only when the user may see it."
+      },
       "PauseRequest": {
         "properties": {
           "duration": {
@@ -7021,6 +9587,7 @@
           "disabled",
           "dry_run_unsupported",
           "engine",
+          "engine_rejected",
           "file_in_use",
           "file_missing",
           "host_unresolved",
@@ -7029,7 +9596,9 @@
           "invalid_compose",
           "name_changed",
           "name_in_use",
+          "network_differs",
           "not_deployed",
+          "not_replicated",
           "not_running",
           "not_swarm_manager",
           "object_busy",
@@ -7044,6 +9613,7 @@
           "restricted",
           "rule_disabled",
           "running",
+          "secret_in_config",
           "secrets_unreadable",
           "self_protected",
           "service_name_invalid",
@@ -7560,6 +10130,781 @@
         ],
         "title": "RunStartedModel",
         "description": "The run a request started."
+      },
+      "SecretDetailModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name."
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stack",
+            "description": "The value of `com.docker.stack.namespace`, or null outside a stack."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At",
+            "description": "The creation time, ISO 8601."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "The time of the last update, ISO 8601."
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "The object version; a label edit names it. It changes when the labels do."
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels",
+            "description": "The labels; values the caller may not see are redacted."
+          },
+          "labels_truncated": {
+            "type": "boolean",
+            "title": "Labels Truncated",
+            "description": "True when labels were dropped to fit a budget."
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectServiceModel"
+            },
+            "type": "array",
+            "title": "Services",
+            "description": "The services that use the object and that the user may see."
+          },
+          "services_more": {
+            "type": "integer",
+            "title": "Services More",
+            "description": "The visible services over the display bound that are not listed."
+          },
+          "services_hidden": {
+            "type": "integer",
+            "title": "Services Hidden",
+            "description": "The services that use it and the user may not see."
+          },
+          "has_driver": {
+            "type": "boolean",
+            "title": "Has Driver",
+            "description": "Whether an external secret driver provides the value."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "stack",
+          "created_at",
+          "updated_at",
+          "version",
+          "labels",
+          "labels_truncated",
+          "services",
+          "services_more",
+          "services_hidden",
+          "has_driver"
+        ],
+        "title": "SecretDetailModel",
+        "description": "A secret. It carries no value, size or hash."
+      },
+      "ServiceDetailModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character service id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name."
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "`replicated`, `global`, `replicated-job`, `global-job` or `unknown` when the service names no mode."
+          },
+          "replicas": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replicas",
+            "description": "The replica count; null for a service that is not replicated."
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running",
+            "description": "The number of running tasks; null when unreported."
+          },
+          "desired": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired",
+            "description": "The number of desired tasks; null when unreported."
+          },
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "description": "The image reference of the service."
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stack",
+            "description": "The value of `com.docker.stack.namespace`, or null for a service outside a stack."
+          },
+          "ports": {
+            "items": {
+              "$ref": "#/components/schemas/ServicePortModel"
+            },
+            "type": "array",
+            "title": "Ports",
+            "description": "The ports the service publishes."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "The time of the last update, ISO 8601."
+          },
+          "update_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Update State",
+            "description": "The state of the last rolling update, such as `completed`, `updating` or `paused`; null when none has run."
+          },
+          "can_write": {
+            "type": "boolean",
+            "title": "Can Write",
+            "description": "Whether the user may change the service."
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "The service version; scale and force update name it."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At",
+            "description": "The creation time, ISO 8601."
+          },
+          "completed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed",
+            "description": "The number of completed tasks of a job; null for any other service."
+          },
+          "digest_pinned": {
+            "type": "boolean",
+            "title": "Digest Pinned",
+            "description": "Whether the image reference names a digest."
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels",
+            "description": "The service labels; values the caller may not see are redacted. Standard users receive secret-named values and embedded secrets redacted."
+          },
+          "env_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Env Names",
+            "description": "The names of the environment variables. Values are never returned."
+          },
+          "constraints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Constraints",
+            "description": "The placement constraints."
+          },
+          "preferences": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preferences",
+            "description": "The placement preferences, as `spread=<label>`."
+          },
+          "max_replicas_per_node": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Replicas Per Node",
+            "description": "The limit of replicas on one node; null when unlimited."
+          },
+          "networks": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkUseModel"
+            },
+            "type": "array",
+            "title": "Networks",
+            "description": "The networks the service joins."
+          },
+          "mounts": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceMountModel"
+            },
+            "type": "array",
+            "title": "Mounts",
+            "description": "The service's mounts."
+          },
+          "configs": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceFileModel"
+            },
+            "type": "array",
+            "title": "Configs",
+            "description": "The configs the service uses."
+          },
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceFileModel"
+            },
+            "type": "array",
+            "title": "Secrets",
+            "description": "The secrets the service uses."
+          },
+          "update_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateStatusModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last rolling update; null when none has run."
+          },
+          "previous_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Image",
+            "description": "The image of the previous configuration; null when there is none."
+          },
+          "force_counter": {
+            "type": "integer",
+            "title": "Force Counter",
+            "description": "The service's force-update counter."
+          },
+          "can_scale": {
+            "type": "boolean",
+            "title": "Can Scale",
+            "description": "Whether the user may change the service and it is replicated."
+          },
+          "can_roll_back": {
+            "type": "boolean",
+            "title": "Can Roll Back",
+            "description": "Whether the user may change the service and it has a previous configuration."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "replicas",
+          "running",
+          "desired",
+          "image",
+          "stack",
+          "ports",
+          "updated_at",
+          "update_state",
+          "can_write",
+          "version",
+          "created_at",
+          "completed",
+          "digest_pinned",
+          "labels",
+          "env_names",
+          "constraints",
+          "preferences",
+          "max_replicas_per_node",
+          "networks",
+          "mounts",
+          "configs",
+          "secrets",
+          "update_status",
+          "previous_image",
+          "force_counter",
+          "can_scale",
+          "can_roll_back"
+        ],
+        "title": "ServiceDetailModel",
+        "description": "A service with its configuration; environment variables are listed by name only."
+      },
+      "ServiceFileModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The id of the config or secret."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name of the config or secret."
+          },
+          "target": {
+            "type": "string",
+            "title": "Target",
+            "description": "The file name inside the container."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "target"
+        ],
+        "title": "ServiceFileModel",
+        "description": "A config or secret a service exposes in its containers."
+      },
+      "ServiceForceUpdateRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "description": "The service `version` when it was read."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "title": "ServiceForceUpdateRequest",
+        "description": "The service version the caller read."
+      },
+      "ServiceForceUpdatedModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name."
+          },
+          "tasks_running": {
+            "type": "integer",
+            "title": "Tasks Running",
+            "description": "The tasks that were running and are replaced."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "tasks_running"
+        ],
+        "title": "ServiceForceUpdatedModel",
+        "description": "What a force update did."
+      },
+      "ServiceModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character service id."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name."
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "`replicated`, `global`, `replicated-job`, `global-job` or `unknown` when the service names no mode."
+          },
+          "replicas": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replicas",
+            "description": "The replica count; null for a service that is not replicated."
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running",
+            "description": "The number of running tasks; null when unreported."
+          },
+          "desired": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired",
+            "description": "The number of desired tasks; null when unreported."
+          },
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "description": "The image reference of the service."
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stack",
+            "description": "The value of `com.docker.stack.namespace`, or null for a service outside a stack."
+          },
+          "ports": {
+            "items": {
+              "$ref": "#/components/schemas/ServicePortModel"
+            },
+            "type": "array",
+            "title": "Ports",
+            "description": "The ports the service publishes."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "The time of the last update, ISO 8601."
+          },
+          "update_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Update State",
+            "description": "The state of the last rolling update, such as `completed`, `updating` or `paused`; null when none has run."
+          },
+          "can_write": {
+            "type": "boolean",
+            "title": "Can Write",
+            "description": "Whether the user may change the service."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "replicas",
+          "running",
+          "desired",
+          "image",
+          "stack",
+          "ports",
+          "updated_at",
+          "update_state",
+          "can_write"
+        ],
+        "title": "ServiceModel",
+        "description": "A service as listed."
+      },
+      "ServiceMountModel": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "The mount type."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "The volume name for a volume mount; the host path of a bind mount for administrators only; otherwise null."
+          },
+          "target": {
+            "type": "string",
+            "title": "Target",
+            "description": "The path inside the container."
+          },
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only",
+            "description": "Whether the mount is read-only."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "source",
+          "target",
+          "read_only"
+        ],
+        "title": "ServiceMountModel",
+        "description": "A mount of a service."
+      },
+      "ServicePageModel": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceModel"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The services of the page, by name."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "The cursor of the next page; null on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ServicePageModel",
+        "description": "One page of services; next_cursor is null on the last page."
+      },
+      "ServicePortModel": {
+        "properties": {
+          "target": {
+            "type": "integer",
+            "title": "Target",
+            "description": "The port inside the container."
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published",
+            "description": "The published port; null when none is set."
+          },
+          "protocol": {
+            "type": "string",
+            "title": "Protocol",
+            "description": "The protocol, such as `tcp`."
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "`ingress` or `host`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "published",
+          "protocol",
+          "mode"
+        ],
+        "title": "ServicePortModel",
+        "description": "A port a service publishes."
+      },
+      "ServiceScaleRequest": {
+        "properties": {
+          "replicas": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Replicas",
+            "description": "The new replica count; 0 to 1000 for administrators, 0 to 100 for others."
+          },
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "description": "The service `version` when it was read."
+          },
+          "expected_replicas": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Expected Replicas",
+            "description": "The service `replicas` when it was read."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "replicas",
+          "expected_version",
+          "expected_replicas"
+        ],
+        "title": "ServiceScaleRequest",
+        "description": "A replica count, bound to the service version and count the caller read."
+      },
+      "ServiceScaledModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name."
+          },
+          "replicas_before": {
+            "type": "integer",
+            "title": "Replicas Before",
+            "description": "The replica count before."
+          },
+          "replicas_after": {
+            "type": "integer",
+            "title": "Replicas After",
+            "description": "The replica count after."
+          },
+          "unchanged": {
+            "type": "boolean",
+            "title": "Unchanged",
+            "description": "True when the service already had the requested count."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "replicas_before",
+          "replicas_after",
+          "unchanged"
+        ],
+        "title": "ServiceScaledModel",
+        "description": "What a scale did."
       },
       "SnapshotModel": {
         "properties": {
@@ -8545,6 +11890,768 @@
         "title": "StackVariableRequest",
         "description": "A variable to set; a secret with no value keeps the value already stored."
       },
+      "SwarmImageMoveModel": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "title": "Service",
+            "description": "The service name."
+          },
+          "image_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Before",
+            "description": "The image the service runs now; null for a service the redeploy creates."
+          },
+          "image_after": {
+            "type": "string",
+            "title": "Image After",
+            "description": "The image the redeploy sends."
+          }
+        },
+        "type": "object",
+        "required": [
+          "service",
+          "image_before",
+          "image_after"
+        ],
+        "title": "SwarmImageMoveModel",
+        "description": "A service whose image string changes."
+      },
+      "SwarmStackDetailModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The stack name."
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "description": "`created` or `adopted`."
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "The status recorded when the last operation ended: `active`, `partial`, `inactive`, `error` or `unknown`. It is not updated by changes made to the services elsewhere."
+          },
+          "last_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Operation",
+            "description": "`deploy`, `redeploy`, `adopt`, `remove` or another operation recorded on the stack; null when none has run."
+          },
+          "last_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Outcome",
+            "description": "`success`, `failure`, `interrupted` or `outcome_unknown`."
+          },
+          "last_operation_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Operation At",
+            "description": "UTC time of the last operation."
+          },
+          "last_deployed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Deployed At",
+            "description": "UTC time of the last deploy."
+          },
+          "changed_since_deploy": {
+            "type": "boolean",
+            "title": "Changed Since Deploy",
+            "description": "True when the stored file or the inputs differ from the last deploy, or the stack has never been deployed."
+          },
+          "compose_file": {
+            "type": "string",
+            "title": "Compose File",
+            "description": "The stored Compose file."
+          },
+          "compose_file_digest": {
+            "type": "string",
+            "title": "Compose File Digest",
+            "description": "SHA-256 of the stored file, lower-case hexadecimal."
+          },
+          "deployed_file_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed File Digest",
+            "description": "SHA-256 of the deployed file; null while none is recorded."
+          },
+          "resolved_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Digest",
+            "description": "SHA-256 of the resolved model; null while none is recorded."
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/StackVariableModel"
+            },
+            "type": "array",
+            "title": "Variables",
+            "description": "The variables by name; `value` is null for a secret."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/StackFileModel"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "The companion files, by name."
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmStackServiceModel"
+            },
+            "type": "array",
+            "title": "Services",
+            "description": "The services the file declares, by name."
+          },
+          "services_not_in_file": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmStackServiceModel"
+            },
+            "type": "array",
+            "title": "Services Not In File",
+            "description": "Services of the stack's namespace that the file no longer declares."
+          },
+          "networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Networks",
+            "description": "The names of the stack's networks the user may see."
+          },
+          "configs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Configs",
+            "description": "The names of the stack's configs the user may see."
+          },
+          "secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secrets",
+            "description": "The names of the stack's secrets the user may see."
+          },
+          "members_more": {
+            "type": "integer",
+            "title": "Members More",
+            "description": "The visible networks, configs and secrets over the display bound that are not listed."
+          },
+          "hidden_members": {
+            "type": "integer",
+            "title": "Hidden Members",
+            "description": "The members of the stack's namespace the user may not see."
+          },
+          "members_available": {
+            "type": "boolean",
+            "title": "Members Available",
+            "description": "False when the host could not be read; the services then list only what the file declares."
+          },
+          "can_write": {
+            "type": "boolean",
+            "title": "Can Write",
+            "description": "Whether the user may change the stack."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "origin",
+          "status",
+          "last_operation",
+          "last_outcome",
+          "last_operation_at",
+          "last_deployed_at",
+          "changed_since_deploy",
+          "compose_file",
+          "compose_file_digest",
+          "deployed_file_digest",
+          "resolved_digest",
+          "variables",
+          "files",
+          "services",
+          "services_not_in_file",
+          "networks",
+          "configs",
+          "secrets",
+          "members_more",
+          "hidden_members",
+          "members_available",
+          "can_write"
+        ],
+        "title": "SwarmStackDetailModel",
+        "description": "A managed Swarm stack with its file, variables, files and members.\n\n`services` lists what the file declares. `networks`, `configs` and `secrets` list the names\nthe user may see; `hidden_members` counts the members of the stack the user may not see."
+      },
+      "SwarmStackModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The stack name."
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "description": "`created` or `adopted`."
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "The status recorded when the last operation ended: `active`, `partial`, `inactive`, `error` or `unknown`. It is not updated by changes made to the services elsewhere."
+          },
+          "last_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Operation",
+            "description": "`deploy`, `redeploy`, `adopt`, `remove` or another operation recorded on the stack; null when none has run."
+          },
+          "last_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Outcome",
+            "description": "`success`, `failure`, `interrupted` or `outcome_unknown`."
+          },
+          "last_operation_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Operation At",
+            "description": "UTC time of the last operation."
+          },
+          "last_deployed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Deployed At",
+            "description": "UTC time of the last deploy."
+          },
+          "changed_since_deploy": {
+            "type": "boolean",
+            "title": "Changed Since Deploy",
+            "description": "True when the stored file or the inputs differ from the last deploy, or the stack has never been deployed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "origin",
+          "status",
+          "last_operation",
+          "last_outcome",
+          "last_operation_at",
+          "last_deployed_at",
+          "changed_since_deploy"
+        ],
+        "title": "SwarmStackModel",
+        "description": "A managed Swarm stack as listed."
+      },
+      "SwarmStackOutcomeModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The stack name."
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation",
+            "description": "`redeploy`."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status",
+            "description": "The recorded status."
+          },
+          "created": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Created",
+            "description": "The objects the redeploy created."
+          },
+          "updated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Updated",
+            "description": "The objects the redeploy updated."
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Removed",
+            "description": "The objects the redeploy removed."
+          },
+          "kept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kept",
+            "description": "The objects the redeploy left in place."
+          },
+          "unchanged_count": {
+            "type": "integer",
+            "title": "Unchanged Count",
+            "description": "The number of services that needed no change."
+          },
+          "unpinned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unpinned",
+            "description": "The image references sent without a digest."
+          },
+          "failed_object": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Object",
+            "description": "The object the sequence stopped at, if any."
+          },
+          "interrupted": {
+            "type": "boolean",
+            "title": "Interrupted",
+            "description": "Whether the operation was interrupted."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "The warnings of the published port check."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "operation",
+          "status",
+          "created",
+          "updated",
+          "removed",
+          "kept",
+          "unchanged_count",
+          "unpinned",
+          "failed_object",
+          "interrupted",
+          "warnings"
+        ],
+        "title": "SwarmStackOutcomeModel",
+        "description": "What a redeploy did; names are `kind:name`."
+      },
+      "SwarmStackPageModel": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmStackModel"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The managed Swarm stacks of the page."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "The cursor of the next page; null on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "SwarmStackPageModel",
+        "description": "One page of managed Swarm stacks; next_cursor is null on the last page."
+      },
+      "SwarmStackPlanLineModel": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "description": "`create`, `update`, `remove` or `keep`."
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "`network`, `config`, `secret` or `service`."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The object name."
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "kind",
+          "name"
+        ],
+        "title": "SwarmStackPlanLineModel",
+        "description": "One object the redeploy creates, updates, removes or leaves."
+      },
+      "SwarmStackPlanModel": {
+        "properties": {
+          "expected_file_digest": {
+            "type": "string",
+            "title": "Expected File Digest",
+            "description": "SHA-256 of the stored file."
+          },
+          "expected_inputs_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Inputs Digest",
+            "description": "SHA-256 over the variables and files; null while none is recorded."
+          },
+          "expected_plan": {
+            "type": "string",
+            "title": "Expected Plan",
+            "description": "SHA-256 over the plan's lines."
+          },
+          "remove_orphans": {
+            "type": "boolean",
+            "title": "Remove Orphans",
+            "description": "Whether the plan removes orphaned services."
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmStackPlanLineModel"
+            },
+            "type": "array",
+            "title": "Lines",
+            "description": "Every object the redeploy acts on, in the order it acts: networks, configs, secrets, services, removals, then what is left alone."
+          },
+          "jobs_rerun": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Jobs Rerun",
+            "description": "The job services the redeploy sends, which run again, in plan order."
+          },
+          "image_moves": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmImageMoveModel"
+            },
+            "type": "array",
+            "title": "Image Moves",
+            "description": "The services whose image string changes."
+          },
+          "unpinned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unpinned",
+            "description": "The image references whose digest could not be looked up; the redeploy sends them as written."
+          },
+          "adopted_first_redeploy": {
+            "type": "boolean",
+            "title": "Adopted First Redeploy",
+            "description": "True for an adopted stack that has not been redeployed yet."
+          },
+          "changed_since_deploy": {
+            "type": "boolean",
+            "title": "Changed Since Deploy",
+            "description": "True when the stored file or the inputs differ from the last deploy."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "The warnings of the published port check."
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_file_digest",
+          "expected_inputs_digest",
+          "expected_plan",
+          "remove_orphans",
+          "lines",
+          "jobs_rerun",
+          "image_moves",
+          "unpinned",
+          "adopted_first_redeploy",
+          "changed_since_deploy",
+          "warnings"
+        ],
+        "title": "SwarmStackPlanModel",
+        "description": "What a redeploy would do, with the values that bind a redeploy to it."
+      },
+      "SwarmStackPlanRequest": {
+        "properties": {
+          "remove_orphans": {
+            "type": "boolean",
+            "title": "Remove Orphans",
+            "description": "Always `false`: `true` is refused, because no JSON route removes a service.",
+            "default": false
+          },
+          "credential_choices": {
+            "$ref": "#/components/schemas/Choices",
+            "description": "Maps an image reference to a credential choice: exactly one of `credential_set_id` and `anonymous`. At most 200."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SwarmStackPlanRequest",
+        "description": "What to plan: the credential sets to resolve images with."
+      },
+      "SwarmStackRedeployRequest": {
+        "properties": {
+          "expected_file_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected File Digest",
+            "description": "The plan's `expected_file_digest`: 64 lower-case hexadecimal digits."
+          },
+          "expected_inputs_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Inputs Digest",
+            "description": "The plan's `expected_inputs_digest`; null when the plan returned null."
+          },
+          "expected_plan": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Plan",
+            "description": "The plan's `expected_plan`: 64 lower-case hexadecimal digits."
+          },
+          "remove_orphans": {
+            "type": "boolean",
+            "title": "Remove Orphans",
+            "description": "Always `false`: `true` is refused, because no JSON route removes a service.",
+            "default": false
+          },
+          "credential_choices": {
+            "$ref": "#/components/schemas/Choices",
+            "description": "The choices the plan was made with."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_file_digest",
+          "expected_inputs_digest",
+          "expected_plan"
+        ],
+        "title": "SwarmStackRedeployRequest",
+        "description": "The three values the plan returned, and the choices it was made with."
+      },
+      "SwarmStackServiceModel": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "The 25-character service id; null for a service the file declares and the host does not have yet."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The service name, prefixed with the stack name."
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode",
+            "description": "`replicated`, `global`, `replicated-job` or `global-job`; null while the service is not deployed."
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running",
+            "description": "The number of running tasks; null when unreported."
+          },
+          "desired": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired",
+            "description": "The number of desired tasks; null when unreported."
+          },
+          "completed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed",
+            "description": "The number of completed tasks of a job service; null for any other mode."
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image",
+            "description": "The image reference of the service; null while it is not deployed."
+          },
+          "deployed": {
+            "type": "boolean",
+            "title": "Deployed",
+            "description": "False for a service the file declares and the host lacks."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "running",
+          "desired",
+          "completed",
+          "image",
+          "deployed"
+        ],
+        "title": "SwarmStackServiceModel",
+        "description": "A service of a Swarm stack, deployed or only declared."
+      },
       "TagModel": {
         "properties": {
           "id": {
@@ -8565,6 +12672,179 @@
         ],
         "title": "TagModel",
         "description": "A tag on an environment."
+      },
+      "TaskModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The 25-character task id."
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot",
+            "description": "The slot of a replicated service; null otherwise."
+          },
+          "node_hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Hostname",
+            "description": "The hostname of the node the task runs on; null while unassigned."
+          },
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "The task state, such as `running`, `failed` or `pending`."
+          },
+          "desired_state": {
+            "type": "string",
+            "title": "Desired State",
+            "description": "The state Swarm wants the task to reach."
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code",
+            "description": "The container's exit code; null until the task has ended."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At",
+            "description": "The creation time, ISO 8601."
+          },
+          "container_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Id",
+            "description": "The full container id, only for a task that ran on the connected manager and whose container the user may read; otherwise null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "slot",
+          "node_hostname",
+          "state",
+          "desired_state",
+          "exit_code",
+          "created_at",
+          "container_id"
+        ],
+        "title": "TaskModel",
+        "description": "A task of a service; the Docker status text is not returned."
+      },
+      "TaskPageModel": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskModel"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The tasks of the page, by version index descending, then id."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "The cursor of the next page; null on the last page."
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "True when the service has more tasks than the 500 the route reads; the oldest are not listed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "truncated"
+        ],
+        "title": "TaskPageModel",
+        "description": "One page of a service's tasks, newest first; next_cursor is null on the last page."
+      },
+      "UpdateStatusModel": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "The update state, such as `completed` or `updating`."
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At",
+            "description": "When the update started, ISO 8601."
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At",
+            "description": "When the update ended, ISO 8601."
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "started_at",
+          "completed_at"
+        ],
+        "title": "UpdateStatusModel",
+        "description": "A rolling update's progress; the Docker status message is not returned."
       },
       "Variables": {
         "items": {

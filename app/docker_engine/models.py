@@ -9,6 +9,8 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _INT64_MAX = 2**63 - 1
+_SWARM_NODE_ID = re.compile(r"[0-9a-z]{25}")
+MAX_REMOTE_MANAGERS = 32
 _MAX_PROGRESS_BYTES = 2**53
 _SHA256_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -93,6 +95,19 @@ class SummaryEndpoint(_EngineModel):
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _remote_manager_ids(managers: Any) -> tuple[str, ...]:
+    if not isinstance(managers, list):
+        return ()
+    ids: list[str] = []
+    for entry in managers:
+        node_id = entry.get("NodeID") if isinstance(entry, dict) else None
+        if isinstance(node_id, str) and _SWARM_NODE_ID.fullmatch(node_id) and node_id not in ids:
+            ids.append(node_id)
+            if len(ids) == MAX_REMOTE_MANAGERS:
+                break
+    return tuple(ids)
 
 
 def _summary_endpoints(settings: Any) -> list[dict[str, str]]:
@@ -505,6 +520,7 @@ class SwarmInfo(_EngineModel):
     cluster_id: str = Field(default="", alias="ClusterID")
     managers: int | None = Field(default=None, alias="Managers")
     nodes: int | None = Field(default=None, alias="Nodes")
+    remote_manager_ids: tuple[str, ...] = Field(default=(), alias="RemoteManagerIDs")
 
     @model_validator(mode="before")
     @classmethod
@@ -512,7 +528,11 @@ class SwarmInfo(_EngineModel):
         if not isinstance(data, dict):
             return data
         cluster = data.get("Cluster")
-        return {**data, "ClusterID": _text(cluster.get("ID")) if isinstance(cluster, dict) else ""}
+        return {
+            **data,
+            "ClusterID": _text(cluster.get("ID")) if isinstance(cluster, dict) else "",
+            "RemoteManagerIDs": _remote_manager_ids(data.get("RemoteManagers")),
+        }
 
     @field_validator("managers", "nodes", mode="before")
     @classmethod

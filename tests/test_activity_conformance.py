@@ -20,7 +20,7 @@ APP = ROOT / "app"
 REPOSITORIES = APP / "db" / "repositories"
 DOCKER_ENGINE = APP / "docker_engine"
 ENGINE_CLIENT = DOCKER_ENGINE / "client.py"
-ENGINE_RESOURCES = DOCKER_ENGINE / "resources.py"
+ENGINE_RESOURCE_FILES = (DOCKER_ENGINE / "resources.py", DOCKER_ENGINE / "swarm_resources.py")
 COMPOSE_CLI = APP / "compose_cli" / "cli.py"
 COMPOSE_RUN = "ComposeRun"
 COMPOSE_MUTATOR = "_mutate"
@@ -1184,6 +1184,15 @@ def derive_docker_write_sources(resources_source: str, client_source: str) -> fr
     return frozenset(sources)
 
 
+def derive_docker_writes_across(
+    resource_sources: Iterable[str], client_source: str
+) -> frozenset[str]:
+    """Return the Engine write sources of every module that defines resource classes."""
+    return frozenset().union(
+        *(derive_docker_write_sources(source, client_source) for source in resource_sources)
+    )
+
+
 def derive_compose_write_sources(cli_source: str) -> frozenset[str]:
     """Return the public `ComposeRun` methods that reach `_mutate`, the only mutating runner."""
     for node in ast.walk(ast.parse(cli_source)):
@@ -1443,8 +1452,9 @@ def _derived_writes() -> frozenset[str]:
 
 @cache
 def _derived_docker() -> frozenset[str]:
-    return derive_docker_write_sources(
-        ENGINE_RESOURCES.read_text(encoding="utf-8"), ENGINE_CLIENT.read_text(encoding="utf-8")
+    return derive_docker_writes_across(
+        (path.read_text(encoding="utf-8") for path in ENGINE_RESOURCE_FILES),
+        ENGINE_CLIENT.read_text(encoding="utf-8"),
     )
 
 
@@ -1512,9 +1522,12 @@ def test_the_derived_docker_write_sources_hold_the_mutating_engine_calls_and_no_
         "swarm_services.update",
         "swarm_services.remove",
         "swarm_nodes.update",
+        "swarm_nodes.remove",
         "swarm_configs.create",
+        "swarm_configs.update_labels",
         "swarm_configs.remove",
         "swarm_secrets.create",
+        "swarm_secrets.update_labels",
         "swarm_secrets.remove",
     } <= docker_writes
     assert {
@@ -2483,6 +2496,24 @@ class FooApi:
 """
 
     assert derive_docker_write_sources(resources, ENGINE_CLIENT_SOURCE) == {"foos.create"}
+
+
+def test_docker_write_derivation_reads_a_write_defined_only_in_a_second_module() -> None:
+    first = """
+class FooApi:
+    async def list(self):
+        return await self._http.request("GET", "/foo")
+"""
+    second = """
+class BarApi:
+    async def drop(self):
+        await self._http.request("DELETE", "/bar")
+"""
+    client = ENGINE_CLIENT_SOURCE + "        self.bars = BarApi(http)\n"
+
+    derived = derive_docker_writes_across([first, second], client)
+
+    assert derived == {"bars.drop"}
 
 
 def test_docker_write_derivation_takes_every_non_get_request_and_nothing_else() -> None:

@@ -42,6 +42,7 @@ OPTION_IDS: Final[tuple[str, ...]] = (
     "endpoint_driver_opts",
     "container_id_file",
     "swarm_volume_placement",
+    "secret_driver",
     "unknown_option",
 )
 
@@ -142,6 +143,7 @@ _OPTIONS: Final[dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]] = {
         ("TaskTemplate.ContainerSpec.Mounts[].Source",),
         ("mount-{i}-source",),
     ),
+    "secret_driver": ("secret drivers", ("SecretSpec.Driver",), ()),
     "unknown_option": ("options this product does not recognise", (), ()),
 }
 

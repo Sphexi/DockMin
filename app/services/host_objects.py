@@ -27,7 +27,8 @@ from app.docker_engine.errors import (
     ResponseTooLarge,
 )
 from app.docker_engine.models import ContainerSummary, Network, SwarmService, Volume
-from app.docker_engine.resources import NETWORK_LIST_BYTES, SERVICE_LIST_BYTES, VOLUME_LIST_BYTES
+from app.docker_engine.resources import NETWORK_LIST_BYTES, VOLUME_LIST_BYTES
+from app.docker_engine.swarm_resources import SERVICE_LIST_BYTES
 from app.logging import DEFAULT_SCRUBBER, REDACTED, get_logger
 from app.services.access import AccessLevel, ResourceRef
 from app.services.acting import Acting, actor_of

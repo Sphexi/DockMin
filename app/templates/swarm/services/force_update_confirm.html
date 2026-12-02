@@ -12,7 +12,11 @@
 {% endcall %}
 
 <section class="panel" aria-labelledby="force-heading">
+  {% if impact.is_job %}
+  <h2 id="force-heading">Run the job <span class="mono">{{ impact.name }}</span> again?</h2>
+  {% else %}
   <h2 id="force-heading">Replace the tasks of <span class="mono">{{ impact.name }}</span>?</h2>
+  {% endif %}
   {{ confirm_targets([{"name": impact.name, "detail": "on " ~ impact.environment_name}], "service") }}
   <dl class="facts">
     <dt>Environment</dt>
@@ -21,8 +25,13 @@
     <dd>{{ impact.running_tasks }}</dd>
   </dl>
   <div class="panel panel--alert" role="note">
+    {% if impact.is_job %}
+    <h3>The job runs again.</h3>
+    <p>The configuration stays as it is. Swarm starts a new run of the job. Tasks of earlier runs stay listed until Swarm removes them.</p>
+    {% else %}
     <h3>{{ impact.running_tasks }} running {{ "task" if impact.running_tasks == 1 else "tasks" }} will be replaced</h3>
     <p>The configuration stays as it is. Swarm stops each task and starts a new one, following the update configuration of the service. The containers of the old tasks are removed.</p>
+    {% endif %}
     {% if impact.nodes %}
     <p>Running now, by node:</p>
     {{ node_counts(impact.nodes, impact.nodes_more) }}

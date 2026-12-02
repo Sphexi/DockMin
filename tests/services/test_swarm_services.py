@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-import app.docker_engine.resources as engine_resources
+import app.docker_engine.swarm_resources as engine_resources
 import app.services.swarm_services as services_module
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.services.access import SWARM_SERVICE_LABEL, ResourceKey
@@ -1080,3 +1080,19 @@ def test_migrating_leaves_its_input_untouched() -> None:
 )
 def test_a_digest_is_shortened_for_display_only_when_it_is_a_sha256(image: str, shown: str) -> None:
     assert display_image(image) == shown
+
+
+async def test_the_task_pages_walk_newest_first_and_refuse_a_bad_cursor(swarm: SwarmRig) -> None:
+    agent = await deploy(swarm, **GLOBAL_FORM)
+
+    first = await swarm.sw.services.tasks_page(ADMIN, ENV_A, agent, limit=1)
+    assert first.next_cursor is not None
+    second = await swarm.sw.services.tasks_page(
+        ADMIN, ENV_A, agent, limit=1, cursor=first.next_cursor
+    )
+
+    walked = [*first.items, *second.items]
+    assert len({task.id for task in walked}) == 2 and second.next_cursor is None
+    assert [task.version for task in walked] == sorted((t.version for t in walked), reverse=True)
+    with pytest.raises(ValidationFailed):
+        await swarm.sw.services.tasks_page(ADMIN, ENV_A, agent, limit=1, cursor="not-a-cursor")

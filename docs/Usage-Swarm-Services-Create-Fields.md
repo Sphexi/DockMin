@@ -25,6 +25,7 @@ The form fields of a Swarm service, and the host, security, resource limit and l
 | Placement preferences | One per line, at most 8: `spread=<descriptor>`, such as `spread=node.labels.zone` |
 | Most replicas per node | 0 to 2,147,483,647. Blank or 0 for no limit |
 | Run on this manager node | Adds the constraint `node.id==<manager-node-id>`, the id of the connected manager, unless one is present. `The manager node of this environment could not be determined.` when the id cannot be read |
+| Run on node | A select of `Any node` and one entry per node that verifies against an environment the user can reach, labelled with the environment's name. Shown when one exists. Adds `node.id==<node-id>` ([Node environment](Usage-Swarm-Services-Create-Restrictions#node-environment)) |
 | CPU limit, CPU reservation | A number of CPUs from 0.001 to 100,000, such as `0.5` |
 | Memory limit, memory reservation | A size of at least 4 MiB ([value syntax](Usage-Containers-Create#value-syntax)) |
 | PIDs limit | 1 to 2,147,483,647 |

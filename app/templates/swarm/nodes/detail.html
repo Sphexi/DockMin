@@ -55,9 +55,24 @@
     <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_swarm_node_availability', **args) }}?availability=drain">Drain&hellip;</a>
     {% endif %}
   </div>
+
+  <h3>Role</h3>
+  <p class="field__help">Managers hold the swarm state and need a majority reachable to accept changes. Workers only run tasks.</p>
+  <div class="row-actions">
+    {% if row.role == "manager" %}
+    <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_swarm_node_role', **args) }}?role=worker">Demote&hellip;</a>
+    {% else %}
+    <a class="btn btn--compact" href="{{ route_path('environment_swarm_node_role', **args) }}?role=manager">Promote&hellip;</a>
+    {% endif %}
+  </div>
   {% endif %}
 
   <h3>Labels</h3>
+  {% if detail.can_change %}
+  <div class="row-actions">
+    <a class="btn btn--compact" href="{{ route_path('environment_swarm_node_labels', **args) }}">Edit labels&hellip;</a>
+  </div>
+  {% endif %}
   {% if detail.labels %}
   {{ value_table(detail.labels, "Node labels", "Labels set on this node") }}
   {% else %}
@@ -68,6 +83,18 @@
   {{ value_table(detail.engine_labels, "Engine labels", "Labels the engine on this node reports") }}
   {% else %}
   <p>The engine reports no labels.</p>
+  {% endif %}
+
+  {% if detail.can_change %}
+  <h3>Remove from the swarm</h3>
+  {% if remove_refusal %}
+  <p>{{ remove_refusal }}</p>
+  {% else %}
+  <p class="field__help">Only a worker whose status is down can be removed.</p>
+  <div class="row-actions">
+    <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_swarm_node_remove', **args) }}">Remove&hellip;</a>
+  </div>
+  {% endif %}
   {% endif %}
 
   <h3>Tasks on this node</h3>

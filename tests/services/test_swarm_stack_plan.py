@@ -7,12 +7,17 @@ import yaml
 
 from app.auth.errors import ResourceNotFound
 from app.db.repositories.stack import StackRepository
+from app.services import swarm_service_base
 from app.services.access import ResourceKey
 from app.services.stack_collisions import MANAGER_ONLY, REASON_PORT
 from app.services.stack_deploy import PreexistingObjects, StackNameInUse, StackRejected, file_digest
-from tests.access_support import ADMIN, ENV_A, PEER, STANDARD, container_id, control
+from app.services.swarm_node_environments import AMBIGUOUS_REASON, NodeEnvironmentAmbiguous
+from app.services.swarm_service_base import NODE_UNRESOLVED
+from app.services.swarm_stack_plan import spec_differs
+from app.services.swarm_stack_plan_checks import MODE_CHANGE
+from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, container_id, control
 from tests.docker_engine.container_engine import Publish, swarm_network_id
-from tests.docker_engine.swarm_engine import MANAGER, ServicePort, plain_spec
+from tests.docker_engine.swarm_engine import MANAGER, WORKER, ServicePort, plain_spec
 from tests.stack_support import Rig
 from tests.swarm_stack_support import (
     NAME,
@@ -31,10 +36,40 @@ from tests.swarm_stack_support import (
 )
 
 LABELS = {NAMESPACE_LABEL: NAME}
+HELD_MODES = {
+    "replicated": {"Replicated": {"Replicas": 1}},
+    "global": {"Global": {}},
+    "replicated-job": {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 1}},
+    "global-job": {"GlobalJob": {}},
+}
+MODE_CHANGES = [(old, new) for old in HELD_MODES for new in HELD_MODES if old != new]
+JOB = "job"
 OTHER_DIGEST = "sha256:" + "ab" * 32
 MOVED_DIGEST = "sha256:" + "e" * 64
 ADMIN_VARIABLES = shop_variables()
 UNWRITABLE = {"stack": "You cannot change every object in this stack."}
+
+
+def resolves_to(monkeypatch: pytest.MonkeyPatch, outcome: int | Exception | None) -> list[str]:
+    asked: list[str] = []
+
+    async def resolve(*args: Any) -> int | None:
+        asked.append(args[-1])
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(swarm_service_base, "resolve_node_environment", resolve)
+    return asked
+
+
+def pinned_volume_file() -> str:
+    data = yaml.safe_load(
+        simple_file(deploy={"placement": {"constraints": [f"node.id == {WORKER}"]}})
+    )
+    data["services"]["web"]["volumes"] = [{"type": "volume", "source": "data", "target": "/d"}]
+    data["volumes"] = {"data": {}}
+    return text_of(data)
 
 
 def planner_of(rig: Rig) -> Any:
@@ -236,6 +271,48 @@ class TestRedeployPlans:
         failure = await rejection(plan_of(swarm_stack_rig, stack))
 
         assert "services.web.deploy.mode" in failure.fields
+
+    @pytest.mark.parametrize(("old", "new"), MODE_CHANGES)
+    async def test_every_change_between_two_mode_types_is_refused_with_both_named(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon, old: str, new: str
+    ) -> None:
+        text = simple_file(deploy={"mode": new})
+        stack = await seed_swarm_stack(swarm_stack_rig, text)
+        service_id = stack_daemon.add_service(plain_spec("Shop_web", Labels=LABELS))
+        stack_daemon.services[service_id]["Spec"]["Mode"] = HELD_MODES[old]
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert failure.fields == {"services.web.deploy.mode": MODE_CHANGE.format(old=old, new=new)}
+
+
+class TestJobsOnRedeploy:
+    @staticmethod
+    def job_file(command: str = "true") -> str:
+        job = {
+            "image": "busybox:latest",
+            "command": [command],
+            "deploy": {"mode": "replicated-job"},
+        }
+        web = {"image": "busybox:latest", "deploy": {"replicas": 1}}
+        return text_of({"services": {JOB: job, "web": web}})
+
+    async def test_an_unchanged_job_is_not_listed_and_a_changed_one_is(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        rig = swarm_stack_rig
+        await create_stack(rig, self.job_file(), [])
+        assert (await deploy_stack(rig)).state == "succeeded"
+
+        _, unchanged = await reviewed_plan(rig)
+        await rig.fresh().swarm_actions.update(
+            ADMIN, ENV_A, NAME, compose_text=self.job_file("false")
+        )
+        _, changed = await reviewed_plan(rig)
+
+        assert unchanged.jobs_rerun == ()
+        assert changed.jobs_rerun == (f"{NAME}_{JOB}",)
+        assert {line.action for line in changed.lines if line.kind == "service"} == {"update"}
 
 
 class TestExistingObjects:
@@ -522,6 +599,88 @@ class TestStandardUserLayers:
         )
 
         assert failure.reason == "restricted"
+
+    async def test_a_pin_to_another_node_is_reached_through_its_environment_or_refused(
+        self, swarm_stack_rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked = resolves_to(monkeypatch, ENV_B)
+        resolved = await planner_of(swarm_stack_rig).validate(
+            STANDARD, ENV_A, name="Mine", compose_text=pinned_volume_file(), variables=[]
+        )
+        resolves_to(monkeypatch, None)
+        unresolved = await rejection(
+            planner_of(swarm_stack_rig).validate(
+                STANDARD, ENV_A, name="Mine", compose_text=pinned_volume_file(), variables=[]
+            )
+        )
+        resolves_to(monkeypatch, NodeEnvironmentAmbiguous())
+        ambiguous = await rejection(
+            planner_of(swarm_stack_rig).validate(
+                STANDARD, ENV_A, name="Mine", compose_text=pinned_volume_file(), variables=[]
+            )
+        )
+
+        assert [service.name for service in resolved.services] == ["web"]
+        assert asked == [WORKER]
+        assert unresolved.reason == "restricted"
+        assert NODE_UNRESOLVED in unresolved.fields.values()
+        assert ambiguous.reason == AMBIGUOUS_REASON
+
+    async def test_a_redeploy_that_moves_the_pin_rechecks_a_volume_the_service_already_mounts(
+        self,
+        swarm_stack_rig: Rig,
+        stack_daemon: StackDaemon,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        resolves_to(monkeypatch, ENV_B)
+        stack_daemon.add_volume("data")
+        await control(
+            swarm_stack_rig.access, ResourceKey(ENV_A, "volume", "data"), level="write", public=True
+        )
+        held = plain_spec("Shop_web", Labels=LABELS)
+        held["TaskTemplate"]["Placement"] = {"Constraints": [f"node.id=={MANAGER}"]}
+        held["TaskTemplate"]["ContainerSpec"]["Mounts"] = [
+            {"Type": "volume", "Source": "data", "Target": "/d"}
+        ]
+        stack_daemon.add_service(held)
+        data = yaml.safe_load(
+            simple_file(deploy={"placement": {"constraints": [f"node.id == {WORKER}"]}})
+        )
+        data["services"]["web"]["volumes"] = [{"type": "volume", "source": "data", "target": "/d"}]
+        data["volumes"] = {"data": {"external": True}}
+        stack = await seed_swarm_stack(swarm_stack_rig, text_of(data), owner=STANDARD.user_id)
+
+        failure = await rejection(
+            planner_of(swarm_stack_rig).deploy_plan(STANDARD, ENV_A, stack, remove_orphans=False)
+        )
+
+        assert failure.reason == "restricted"
+        assert any(path.startswith("services.web.volumes") for path in failure.fields)
+
+    async def test_an_administrators_preexisting_volume_check_reads_the_node_environment(
+        self,
+        swarm_stack_rig: Rig,
+        stack_daemon: StackDaemon,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        resolves_to(monkeypatch, ENV_B)
+        stack = await seed_swarm_stack(swarm_stack_rig, pinned_volume_file())
+        stack_daemon.add_volume(f"{NAME}_data")
+        planner = planner_of(swarm_stack_rig)
+        reached: list[int] = []
+        original = planner._hosts.client
+
+        async def spy(environment_id: int) -> Any:
+            reached.append(environment_id)
+            return await original(environment_id)
+
+        monkeypatch.setattr(planner._hosts, "client", spy)
+
+        with pytest.raises(PreexistingObjects) as raised:
+            await planner.deploy_plan(ADMIN, ENV_A, stack, remove_orphans=False)
+
+        assert f"Volume {NAME}_data" in raised.value.objects
+        assert ENV_B in reached
 
 
 class TestEveryMemberWritable:
@@ -828,3 +987,55 @@ class TestCollisionChecks:
         assert refused.warnings[0] == MANAGER_ONLY
         assert review.warnings[0] == MANAGER_ONLY and len(review.warnings) == 2
         assert plain.warnings == ()
+
+
+SECOND = 1_000_000_000
+ENGINE_DELAY = 5 * SECOND
+UPDATE_DEFAULTS = {
+    "Parallelism": 1,
+    "FailureAction": "pause",
+    "Monitor": ENGINE_DELAY,
+    "MaxFailureRatio": 0,
+    "Order": "stop-first",
+}
+
+
+def policy_spec(**changes: Any) -> dict[str, Any]:
+    return {
+        "Name": "web",
+        "TaskTemplate": {"ContainerSpec": {"Image": "busybox:1"}},
+        "Mode": {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 1}},
+        **changes,
+    }
+
+
+def with_policy(spec: dict[str, Any], **policy: Any) -> dict[str, Any]:
+    spec["TaskTemplate"]["RestartPolicy"] = policy
+    return spec
+
+
+class TestEngineFilledPolicyDefaults:
+    def test_a_partial_restart_policy_does_not_differ_from_the_engines_filled_one(self) -> None:
+        sent = with_policy(policy_spec(), Condition="any")
+        held = with_policy(policy_spec(), Condition="any", Delay=ENGINE_DELAY, MaxAttempts=0)
+
+        assert not spec_differs(sent, held, {})
+
+    def test_partial_update_and_rollback_configs_do_not_differ_from_the_filled_ones(self) -> None:
+        sent = policy_spec(UpdateConfig={"Order": "stop-first"}, RollbackConfig={"Parallelism": 1})
+        held = policy_spec(UpdateConfig=UPDATE_DEFAULTS, RollbackConfig=UPDATE_DEFAULTS)
+
+        assert not spec_differs(sent, held, {})
+
+    def test_a_spec_with_no_policy_does_not_differ_from_one_with_the_defaults_filled(self) -> None:
+        held = with_policy(policy_spec(), Condition="any", Delay=ENGINE_DELAY, MaxAttempts=0)
+
+        assert not spec_differs(policy_spec(), held, {})
+
+    def test_a_held_value_other_than_the_default_still_counts(self) -> None:
+        sent = with_policy(policy_spec(), Condition="any")
+        held = with_policy(policy_spec(), Condition="any", Delay=2 * ENGINE_DELAY, MaxAttempts=0)
+        moved = policy_spec(UpdateConfig={**UPDATE_DEFAULTS, "Parallelism": 2})
+
+        assert spec_differs(sent, held, {})
+        assert spec_differs(policy_spec(), moved, {})

@@ -175,8 +175,8 @@ def translated(
 class Cluster:
     """The objects a namespace holds on the cluster, as the Engine would return them."""
 
-    def __init__(self) -> None:
-        self.translation = translated(original_model())
+    def __init__(self, document: dict[str, Any] | None = None) -> None:
+        self.translation = translated(document or original_model())
         self.network_ids = {
             network.name: f"net{number:022d}"
             for number, network in enumerate(self.translation.networks)
@@ -230,6 +230,8 @@ class Cluster:
 
     def _file(self, item: Any, data: str | None) -> dict[str, Any]:
         spec: dict[str, Any] = {"Name": item.name, "Labels": item.labels}
+        if item.templating is not None:
+            spec["Templating"] = {"Name": item.templating}
         if data is not None:
             spec["Data"] = data
         return {"ID": self.file_ids[(item.kind, item.name)][0], "Spec": spec}
@@ -400,10 +402,117 @@ def test_a_job_mode_service_makes_the_namespace_need_a_file_and_names_the_field(
     assert outcome == NeedsFile("no_translator_row", "services.web.Mode.ReplicatedJob")
 
 
-def test_an_empty_job_mode_is_still_a_job_mode(cluster: Cluster) -> None:
-    outcome = attach_mutation(cluster, lambda spec: spec.update(Mode={"GlobalJob": {}}))
+def test_a_global_job_with_a_field_of_its_own_needs_a_file_naming_the_field(
+    cluster: Cluster,
+) -> None:
+    outcome = attach_mutation(cluster, lambda spec: spec.update(Mode={"GlobalJob": {"X": 1}}))
 
-    assert outcome == NeedsFile("no_translator_row", "services.web.Mode.GlobalJob")
+    assert outcome == NeedsFile("no_translator_row", "services.web.Mode.GlobalJob.X")
+
+
+def job_model() -> dict[str, Any]:
+    plain = {"command": None, "entrypoint": None, "networks": {"default": None}}
+    return {
+        "name": "shop",
+        "networks": {"default": {"name": "shop_default", "ipam": {}}},
+        "services": {
+            "batch": {
+                **plain,
+                "image": API_IMAGE,
+                "deploy": {
+                    "mode": "replicated-job",
+                    "replicas": 3,
+                    "restart_policy": {"condition": "any"},
+                },
+            },
+            "sweep": {**plain, "image": API_IMAGE, "deploy": {"mode": "global-job"}},
+            "bare": {**plain, "image": API_IMAGE, "deploy": {"mode": "replicated-job"}},
+        },
+    }
+
+
+def test_job_services_are_written_back_and_translate_to_the_live_specs() -> None:
+    jobs = Cluster(job_model())
+
+    outcome = jobs.reconstruct()
+    document = yaml.safe_load(outcome.compose_text)
+    again = retranslate(outcome)
+
+    assert document["services"]["batch"]["deploy"] == {
+        "mode": "replicated-job",
+        "replicas": 3,
+        "restart_policy": {"condition": "any"},
+    }
+    assert document["services"]["sweep"]["deploy"] == {"mode": "global-job"}
+    assert document["services"]["bare"]["deploy"] == {"mode": "replicated-job", "replicas": 1}
+    live = {item["Spec"]["Name"]: item["Spec"] for item in jobs.services}
+    for item in again.services:
+        sent = bind_references(
+            item.spec,
+            image=live[item.name]["TaskTemplate"]["ContainerSpec"]["Image"],
+            files=jobs.file_ids,
+            networks=jobs.network_ids,
+        )
+        sent["TaskTemplate"]["ForceUpdate"] = 0
+        assert not spec_differs(sent, live[item.name], jobs.network_ids), item.name
+
+
+def test_a_templated_config_is_written_back_with_its_templating_and_keeps_its_name() -> None:
+    document = job_model()
+    document["configs"] = {
+        "tpl": {"name": "shop_tpl", "content": "{{ .Node.Hostname }}", "template_driver": "golang"}
+    }
+    document["services"]["batch"]["configs"] = [{"source": "tpl"}]
+    templated = Cluster(document)
+
+    outcome = templated.reconstruct()
+    again = retranslate(outcome)
+
+    assert yaml.safe_load(outcome.compose_text)["configs"]["tpl"] == {
+        "file": "./config-tpl",
+        "template_driver": "golang",
+    }
+    [config] = again.files
+    assert config.templating == "golang"
+    assert config.name == templated.translation.files[0].name
+
+
+def test_a_replicated_job_whose_concurrency_differs_from_its_completions_needs_a_file(
+    cluster: Cluster,
+) -> None:
+    def uneven(spec: dict[str, Any]) -> None:
+        spec["Mode"] = {"ReplicatedJob": {"MaxConcurrent": 2, "TotalCompletions": 5}}
+
+    assert attach_mutation(cluster, uneven) == NeedsFile(
+        "no_translator_row", "services.web.Mode.ReplicatedJob"
+    )
+
+
+def test_a_config_with_another_templating_engine_needs_a_file_naming_it(
+    cluster: Cluster,
+) -> None:
+    configs = copy.deepcopy(cluster.configs)
+    configs[0]["Spec"]["Templating"] = {"Name": "other"}
+
+    outcome = reconstruct_stack(
+        NAMESPACE, cluster.services, cluster.networks, configs, cluster.secrets
+    )
+
+    assert outcome == NeedsFile("no_translator_row", "configs.cfg.Templating")
+
+
+def test_the_platforms_the_engine_fills_in_are_not_written_back(cluster: Cluster) -> None:
+    def add_platforms(spec: dict[str, Any]) -> None:
+        spec["TaskTemplate"].setdefault("Placement", {})["Platforms"] = [
+            {"OS": "linux", "Architecture": "amd64"},
+            {"OS": "linux", "Architecture": "arm64"},
+        ]
+
+    outcome = attach_mutation(cluster, add_platforms)
+
+    assert isinstance(outcome, HostReadResult)
+    assert "platform" not in yaml.safe_load(outcome.compose_text)["services"]["web"]
+    assert "Platforms" not in outcome.compose_text
 
 
 @pytest.mark.parametrize(

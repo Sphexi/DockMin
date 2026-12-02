@@ -14,6 +14,7 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
+from app.db.repositories.environment import EnvironmentRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.models import Network, ServiceStatus, SwarmService
 from app.logging import DEFAULT_SCRUBBER
@@ -40,6 +41,7 @@ from app.services.image_bindings import RebindRefused
 from app.services.object_inspector import (
     EngineObjectInspector,
     EnvironmentUnavailable,
+    HostClients,
     ObjectTooLarge,
 )
 from app.services.object_locks import ObjectKey
@@ -54,7 +56,9 @@ from app.services.service_restrictions import (
     ServiceReferences,
     added_references,
     find_restricted_service,
+    pinned_node,
     references,
+    volume_pin_exempt,
 )
 from app.services.service_spec import (
     ResolvedRefs,
@@ -84,6 +88,10 @@ from app.services.swarm_common import (
     resolve_network,
     volume_reach,
 )
+from app.services.swarm_node_environments import (
+    NodeEnvironmentAmbiguous,
+    resolve_node_environment,
+)
 from app.services.swarm_service_views import (
     MAX_VERIFY_SECONDS,
     EnvView,
@@ -97,8 +105,10 @@ from app.services.swarm_service_views import (
     ServiceRow,
     UpdateStatusView,
 )
+from app.services.swarm_stack_plan_checks import mode_type
 
 __all__ = [
+    "JOB_MODE_FILTERS",
     "MAX_LIST_ROWS",
     "MAX_NAME",
     "UPDATE_STATES",
@@ -116,6 +126,7 @@ __all__ = [
     "guarded",
     "migrate_legacy_networks",
     "mode_text",
+    "mode_type_text",
     "mount_view",
     "ports_of",
     "reference_key",
@@ -131,9 +142,12 @@ __all__ = [
     "spec_view_model",
     "state_name",
     "status_view",
+    "volume_node_environment",
 ]
 
 MAX_NAME: Final = 255
+NODE_UNRESOLVED: Final = "No environment you can reach is registered for this node."
+NODE_FIELD: Final = "node"
 
 
 MAX_LIST_ROWS: Final = 64
@@ -208,8 +222,15 @@ def service_argument(arguments: Arguments) -> str:
     return str(arguments["service_id"])[:25]
 
 
+JOB_MODE_FILTERS: Final = ("replicated-job", "global-job")
+
+
 def mode_text(spec: Mapping[str, Any]) -> str:
     return mode_of(spec) or "unknown"
+
+
+def mode_type_text(spec: Mapping[str, Any]) -> str:
+    return mode_type(spec.get("Mode")) or "unknown"
 
 
 def ports_of(service: SwarmService) -> tuple[PortView, ...]:
@@ -240,6 +261,7 @@ def row_of(environment_id: int, service: SwarmService, *, can_write: bool) -> Se
         short_id=service.id[:12],
         name=service.spec.name[:MAX_NAME],
         mode=mode_text(spec_mapping),
+        mode_type=mode_type_text(spec_mapping),
         replicas=replicas_of(spec_mapping),
         running=None if status is None else status.running_tasks,
         desired=None if status is None else status.desired_tasks,
@@ -277,8 +299,11 @@ def entry_matches(entry: Entry, filters: ServiceFilters) -> bool:
     service = entry.service
     if filters.q and filters.q.casefold() not in service.spec.name.casefold():
         return False
-    if filters.mode and mode_text(spec_view_model(service)) != filters.mode:
-        return False
+    if filters.mode:
+        view = spec_view_model(service)
+        held = mode_type_text(view) if filters.mode in JOB_MODE_FILTERS else mode_text(view)
+        if held != filters.mode:
+            return False
     if filters.stack:
         stack = stack_of(service.spec.labels)
         wanted = filters.stack.strip().casefold()
@@ -431,7 +456,7 @@ def guarded() -> Iterator[None]:
 async def service_status(
     client: EngineClient, environment_id: int, service_id: str, poke: Callable[[int], None]
 ) -> ServiceStatus:
-    """Return the service's running and desired task counts.
+    """Return the service's running, desired and completed task counts.
 
     A service inspect carries no task counts; only the list with status does, and its id filter
     matches by prefix, so the entry's own id is checked.
@@ -447,7 +472,10 @@ async def service_status(
     )
     desired = [t for t in tasks if t.desired_state == "running"]
     running = [t for t in desired if t.status.state == "running"]
-    return ServiceStatus(running_tasks=len(running), desired_tasks=len(desired))
+    completed = [t for t in tasks if t.desired_state == "complete" and t.status.state == "complete"]
+    return ServiceStatus(
+        running_tasks=len(running), desired_tasks=len(desired), completed_tasks=len(completed)
+    )
 
 
 def reference_key(image: ServiceImage) -> str | None:
@@ -500,6 +528,7 @@ class SwarmServiceBase:
     _inspector: EngineObjectInspector
     _pull: PullCredentialResolver
     _poke: Callable[[int], None]
+    _environments: EnvironmentRepository | None = None
 
     async def _manager_node_id(self, client: EngineClient, environment_id: int) -> str | None:
         return await manager_node_id(client, environment_id, self._poke)
@@ -606,13 +635,41 @@ class SwarmServiceBase:
         before: Mapping[str, Any] | None,
         spec: Mapping[str, Any],
         manager_node_id: str | None,
+        node_environment: int | None,
         slots: Mapping[str, Sequence[int]],
     ) -> tuple[list[Finding], dict[str, str]]:
         async def access(key: ResourceKey, level: Literal["read", "write"]) -> None:
             await self._require_reach(actor, key, level)
 
         return await volume_reach(
-            access, self._inspector, environment_id, before, spec, manager_node_id, slots
+            access,
+            self._inspector,
+            environment_id,
+            before,
+            spec,
+            manager_node_id,
+            node_environment,
+            slots,
+        )
+
+    async def _volume_node(
+        self,
+        actor: Acting,
+        environment_id: int,
+        before: Mapping[str, Any] | None,
+        spec: Mapping[str, Any],
+        manager: str | None,
+    ) -> tuple[int | None, dict[str, str]]:
+        return await volume_node_environment(
+            actor,
+            self._authoriser,
+            self._inspector.hosts,
+            self._environments,
+            environment_id,
+            before,
+            spec,
+            manager,
+            strict=True,
         )
 
     async def _require_reach(
@@ -686,10 +743,12 @@ class SwarmServiceBase:
         findings = [*find_restricted_service(spec, slots=slots), *resolved.findings]
         errors: dict[str, str] = {}
         if not administrator:
-            more, errors = await self._volume_reach(
-                actor, environment_id, current, spec, manager, slots
+            node, errors = await self._volume_node(actor, environment_id, current, spec, manager)
+            more, reach_errors = await self._volume_reach(
+                actor, environment_id, current, spec, manager, node, slots
             )
             findings.extend(more)
+            errors.update(reach_errors)
         self._refuse(actor, findings, errors)
         return Plan(form, spec, tuple(findings), image_changed, pinned, manager)
 
@@ -729,10 +788,14 @@ class SwarmServiceBase:
             for object_id, _, file in added.secrets:
                 await self._reach_file(actor, environment_id, "secret", object_id, file, errors)
             manager = await self._manager_node_id(client, environment_id)
+            node, errors_here = await self._volume_node(
+                actor, environment_id, current, previous, manager
+            )
             more, volume_errors = await self._volume_reach(
-                actor, environment_id, current, previous, manager, {}
+                actor, environment_id, current, previous, manager, node, {}
             )
             findings.extend(more)
+            errors.update(errors_here)
             errors.update(volume_errors)
         self._refuse(actor, findings, errors)
         return findings
@@ -768,6 +831,58 @@ class SwarmServiceBase:
             raise RestrictedService(findings, fields)
         if errors:
             raise ServiceInvalid(errors, detail={"fields": ",".join(sorted(errors))[:200]})
+
+
+async def volume_node_environment(
+    actor: Acting,
+    authoriser: Authoriser,
+    hosts: HostClients,
+    environments: EnvironmentRepository | None,
+    environment_id: int,
+    before: Mapping[str, Any] | None,
+    spec: Mapping[str, Any],
+    manager: str | None,
+    *,
+    strict: bool,
+    known: dict[str, int | None] | None = None,
+) -> tuple[int | None, dict[str, str]]:
+    """Return the environment of the node a volume-mounting spec is pinned to, and field errors.
+
+    None with no error when the spec mounts no named volume or is pinned to the connected
+    manager or to no single node. A standard user (`strict`) whose pin cannot be resolved gets
+    the `node` field error, and an ambiguous pin raises NodeEnvironmentAmbiguous; otherwise an
+    unresolved or ambiguous pin is None. An automation run has no principal to reach a node
+    with and always gets None. `known` caches the answer per node id across the services of one
+    plan.
+    """
+    node = pinned_node(spec)
+    if node is None or not references(spec).volumes:
+        return None, {}
+    if manager is not None and node.casefold() == manager.casefold():
+        return None, {}
+    if strict and volume_pin_exempt(before, spec):
+        return None, {}
+    if not isinstance(actor, Principal):
+        return None, {}
+    cache = known if known is not None else {}
+    key = node.casefold()
+    if key not in cache:
+        try:
+            cache[key] = (
+                None
+                if environments is None or manager is None
+                else await resolve_node_environment(
+                    actor, authoriser, hosts, environments, environment_id, node
+                )
+            )
+        except NodeEnvironmentAmbiguous:
+            if strict:
+                raise
+            cache[key] = None
+    found = cache[key]
+    if found is None and strict:
+        return None, {NODE_FIELD: NODE_UNRESOLVED}
+    return found, {}
 
 
 def _slots_of(form: ServiceInput, spec: Mapping[str, Any]) -> dict[str, list[int]]:

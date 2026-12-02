@@ -65,11 +65,12 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Lifecycle](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Lifecycle) | Create, deploy, redeploy, remove, forget and adopt a Swarm stack |
 | [Compose file](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Compose-File) | Swarm stack Compose translation, refused keys and checks |
 | [Resources](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Compose-File-Resources) | Swarm stack networks, volumes, configs, secrets, files, existing objects and port collisions |
-| [Swarm](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm) | Swarm environments, overview, nodes, access |
+| [Swarm](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm) | Swarm environments, overview, access, busy objects |
 | [Services](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Services) | Swarm service list, tasks, logs, scale, roll back |
 | [Create](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Services-Create) | Create and edit a Swarm service |
 | [Restrictions](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Services-Create-Restrictions) | What a standard user cannot set on a Swarm service |
 | [Fields](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Services-Create-Fields) | Swarm service form fields and host, security and logging settings |
+| [Nodes](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Nodes) | Swarm node availability, role, labels and removal |
 | [Configs and secrets](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Configs-and-Secrets) | Swarm configs and secrets |
 | [Networks](https://github.com/Sphexi/DockMin/wiki/Usage-Networks) | Network list, create, attach, detach, remove, prune |
 | [Volumes](https://github.com/Sphexi/DockMin/wiki/Usage-Volumes) | Volume list, create, remove, prune |

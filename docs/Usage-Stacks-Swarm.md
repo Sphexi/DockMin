@@ -75,6 +75,7 @@ The list shows at most 500 rows; the notice names the count and says to narrow t
 
 A namespace that is not managed shows the tabs `Overview`, `Logs` and `Access`. Its Overview lists `Stack name`, `Spellings`, and the `Services`, `Configs`, `Secrets` and `Networks` the user may see, and an administrator sees `Adopt stack` there when adoption is offered.
 
+- A job service's `Tasks` reads `{completed} of {desired} completed`, or `{completed} completed` when Docker reports no desired tasks. Its `State` reads `Completed`, `Running` or `Not complete`.
 - `Edit`, `Redeploy` and `Remove` are shown to users with write access to the stack. `Forget` is shown to administrators.
 - The file, the values of plain variables and the content of plain files are shown to everyone who can read the stack. Keep credentials in [secret variables](Usage-Stacks-Variables-and-Files#secret-variables) or [secret files](Usage-Stacks-Variables-and-Files#secret-files).
 - Until the first redeploy of an adopted stack, a notice reads `This stack was adopted from objects created outside dockmin, and nothing has been deployed from its file yet. The first redeploy replaces the running tasks of every service, replaces configs and secrets that the Docker command line named, and removes the old ones. The redeploy confirmation names each one.`
@@ -191,7 +192,7 @@ The Logs tab merges the logs of the stack's services. It follows the [Compose st
 | Image references | Written without their digest pin |
 | `$` | A literal `$` in any written value is written `$$` |
 
-Left out because the Engine fills them in: default isolation, the container runtime, placement platforms and the force-update counter. Losses listed on the result page:
+Left out because the Engine fills them in: default isolation, the container runtime, placement platforms and the force-update counter. A job service is written back as `replicated-job` or `global-job`, and a templated config as `template_driver: golang`. Losses listed on the result page:
 
 - Comments, anchors and the original layout.
 - Image digests.
@@ -218,7 +219,7 @@ The result page shows the reason and the path. The paste form stays available.
 | `inspect_mismatch` | The cluster answered for another object |
 | `invalid`, `too_large`, `refused_construct`, `invalid_compose` | The text, a config file or a variable fails the [Swarm stack checks](Usage-Stacks-Swarm-Compose-File#checks), for example a config that is not UTF-8 text |
 
-- `no_translator_row` also covers job modes, plugin runtimes, a network driver other than `overlay`, an ingress network, a network's `ConfigFrom` and IPAM options, a config that uses templating, an environment entry with no value, and a name set twice.
+- `no_translator_row` also covers plugin runtimes, a network driver other than `overlay`, an ingress network, a network's `ConfigFrom` and IPAM options, an environment entry with no value, and a name set twice.
 
 ## Subpages
 

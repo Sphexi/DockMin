@@ -46,6 +46,7 @@ Summary buttons and the scale form need write access; `Roll back` also needs a p
 | Name of a network they may not see: its id is shown with `Not available to you` | Yes |
 
 - Secret-named keys follow the rule in [Visibility](Usage-Containers#visibility). Update and task messages are shown after the cleaning described in [Tasks](#tasks).
+- A job's tasks read `{completed} of {desired} completed`, or `{completed} completed` when Docker reports no desired tasks, as for a completed global job.
 - The Configuration tab lists mounts with the columns `Type`, `Source`, `Target`, `Access` (`Read-only` or `Read and write`), and configs and secrets with `Name`, `File`, `Owner` (`uid:gid`) and `Mode`.
 
 ### Automation
@@ -82,7 +83,9 @@ Administrators see an activity panel on three tabs: `Recent activity` on Overvie
 | Confirmation | The number of running tasks that will be replaced, and the running tasks by node (at most 50 nodes, then `and N more nodes`; `node` for one). Button: `Force update service` |
 | Review binding | The update applies only if the service's version is the one the confirmation showed |
 | Registry credentials | None are sent; Swarm reuses the stored ones |
+| Job service | The confirmation is titled `Run the job {name} again?` and reads `The job runs again.` A new run of the job starts. Tasks of earlier runs stay listed until Swarm removes them |
 | Webhooks | A webhook's `redeploy` action runs this operation as `webhook-receiver` ([Webhooks](Operations-Webhooks#webhook-actions)) |
+| Automation | `stack-restarter` runs this operation on a service on a schedule. A job service is skipped there ([Swarm](Operations-Automation-Health-Checker#stack-restarter-on-swarm)) |
 
 ## Roll back
 

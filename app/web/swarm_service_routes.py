@@ -14,14 +14,7 @@ from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import (
-    ActivityLog,
-    Environments,
-    Jobs,
-    JobServices,
-    Swarm,
-    SwarmServices,
-)
+from app.services.assembly import ActivityLog, Environments, Jobs, JobServices
 from app.services.automation_rules import PanelRules
 from app.services.container_logs import (
     DEFAULT_PAGE_TAIL,
@@ -49,6 +42,7 @@ from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL
 from app.services.service_spec import ROW_CAPS, ROW_PREFIX, SCALAR_FIELDS
 from app.services.service_spec_task import ULIMIT_NAMES
+from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_service_queries import MODE_FILTERS
 from app.services.swarm_service_views import (
     RestrictedService,
@@ -407,11 +401,13 @@ async def _form_response(
         if service_id is not None
         else service_list_href(request, environment_id)
     )
+    node_choices = await swarm.services.node_choices(actor, environment_id)
     return page_response(
         request,
         "swarm/services/edit.html" if editing else "swarm/services/new.html",
         {
             "environment": environment,
+            "node_choices": node_choices,
             "view": FormView(shown, errors, adding),
             "blank": FormView({}, {}),
             "mount_types": ["volume", "tmpfs", "bind"]

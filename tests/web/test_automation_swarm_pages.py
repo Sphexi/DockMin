@@ -89,7 +89,7 @@ async def new_form(client: AsyncClient, world: World, subsystem: str, query: str
     return page.text
 
 
-async def test_the_updater_offers_the_service_and_stack_kinds_and_the_others_stay_with_compose(
+async def test_the_updater_and_restarter_offer_swarm_kinds_and_the_health_checker_does_not(
     admin_client: AsyncClient, swarm_stacks_world: World
 ) -> None:
     world = swarm_stacks_world
@@ -111,7 +111,8 @@ async def test_the_updater_offers_the_service_and_stack_kinds_and_the_others_sta
             f"target_{kind}" in names_of(page) for kind in ("container", "stack", "service")
         )
     assert ("stack", "Compose stack") in options_of(health, "target_kind")
-    assert ("stack", "Compose stack") in options_of(restarter, "target_kind")
+    assert ("stack", "Stack") in options_of(restarter, "target_kind")
+    assert ("service", "Swarm service") in options_of(restarter, "target_kind")
     assert NAME not in datalist(updater) and NAME not in datalist(health)
 
 
@@ -190,6 +191,35 @@ async def test_a_service_rule_is_confirmed_in_swarm_words_and_shown_on_the_servi
     assert "<html" in boosted.text and AUTOMATION_PANEL in boosted.text
     assert paused.status_code == SEE_OTHER
     assert location(paused).endswith(f"/swarm/services/{service_id}?tab=automation")
+
+
+RESTARTER_INTERVAL = "3600"
+RESTARTER_SERVICE = (
+    "Each run force-updates the service: Swarm replaces every running task by the service's "
+    "update settings."
+)
+RESTARTER_STACK = (
+    "Each run force-updates every service of the stack in name order. Job services and "
+    "services scaled to zero are left alone."
+)
+
+
+async def test_a_restarter_rule_is_confirmed_in_force_update_words_for_a_service_and_a_stack(
+    admin_client: AsyncClient, swarm_stacks_world: World, swarm_host: SwarmEngine, make: Maker
+) -> None:
+    swarm_host.add_service(plain_spec(SERVICE_NAME, replicas=2))
+    await create_shop(Browser(admin_client), swarm_stacks_world)
+    restarter = {"subsystem": RESTARTER, "schedule_expression": RESTARTER_INTERVAL}
+    service_rule = await make(
+        named([], SERVICE_NAME), target_kind="service", target_labels="", **restarter
+    )
+    stack_rule = await make(named([], NAME), target_kind="stack", target_labels="", **restarter)
+
+    service = visible((await admin_client.get(f"/automation/rules/{service_rule}/enable")).text)
+    stack = visible((await admin_client.get(f"/automation/rules/{stack_rule}/enable")).text)
+
+    assert RESTARTER_SERVICE in service and COMPOSE_LINE not in service
+    assert RESTARTER_STACK in stack and "dependency order" not in stack
 
 
 async def test_a_swarm_stack_rule_is_confirmed_in_swarm_words_and_shown_on_the_stack_page(

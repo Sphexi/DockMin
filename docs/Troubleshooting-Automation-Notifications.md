@@ -45,7 +45,7 @@ The channel page and the activity row show these texts. The activity row also ho
 | `Choose all environments or the listed ones.` | A subscription save chose neither scope | [Event types](Administration-Notifications#event-types) |
 | `An environment was deleted. Review the list again.` | A listed environment no longer exists | [Event types](Administration-Notifications#event-types) |
 | `More environments exist than are listed. Only the ones listed can be ticked.` | The subscriptions page lists up to 500 environments, sorted by name | [Event types](Administration-Notifications#event-types) |
-| `Enter an absolute http or https address with no query or fragment, up to 512 characters.` | The link base URL is not an absolute address of that form | [Content](Administration-Notifications#content) |
+| `Enter an absolute http or https address with no query or fragment, up to 512 characters.` | The link base URL is not an absolute address of that form | [Link base URL](Administration-Notifications-Messages#link-base-url) |
 
 ## See also
 

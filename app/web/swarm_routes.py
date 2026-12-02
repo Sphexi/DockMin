@@ -10,12 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import (
-    Access,
-    Swarm,
-    SwarmServices,
-    get_object_inspector,
-)
+from app.services.assembly import Access, get_object_inspector
 from app.services.authorisation import ObjectInspector
 from app.services.container_actions import EngineRefused
 from app.services.host_objects import (
@@ -40,6 +35,7 @@ from app.services.swarm import (
     NodeRefused,
     SwarmListTooLarge,
 )
+from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_configs import (
     SwarmObjectChangedSinceReview,
     SwarmObjectGone,
@@ -97,6 +93,11 @@ NOTICES: Final[Mapping[str, tuple[FlashLevel, str]]] = {
     "rolled_back": ("ok", "Rollback started. The previous configuration is being restored."),
     "availability_changed": ("ok", "Availability changed."),
     "availability_unchanged": ("ok", "The node already had this availability."),
+    "role_changed": ("ok", "Role changed."),
+    "role_unchanged": ("ok", "The node already had this role."),
+    "labels_changed": ("ok", "Labels changed. Swarm reschedules tasks whose placement reads them."),
+    "labels_unchanged": ("ok", "Nothing changed: the node already has these labels."),
+    "node_removed": ("ok", "Node removed from the swarm."),
 }
 LIST_NOTICES: Final[Mapping[str, str]] = {
     "service_removed": "Service removed.",

@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.docker_engine.errors import EngineError
+from app.docker_engine.models import SwarmTask
 from app.services.acting import AutomationAuthority
 from app.services.activity import SubsystemActor
 from app.services.pull_credentials import PullCredentials
 from app.services.registry_resolution import CredentialSetUnavailable
-from app.services.swarm_common import pin_image, pinned_text, split_service_image
+from app.services.swarm_common import pin_image, pinned_text, split_service_image, volume_reach
+from app.services.swarm_service_base import service_status
 from tests.access_support import ADMIN
 
 HEX = "a" * 64
@@ -274,3 +277,129 @@ async def test_a_user_resolves_as_themselves_and_is_not_checked_unless_a_check_i
 
     assert [call[2] for call in resolver.calls] == [ADMIN, ADMIN]
     assert checked == [SET_ID]
+
+
+MANAGER_NODE = "m" * 25
+PINNED_NODE = "w" * 25
+NODE_ENVIRONMENT = 9
+VOLUME_SPEC: dict[str, Any] = {
+    "TaskTemplate": {
+        "ContainerSpec": {
+            "Mounts": [{"Type": "volume", "Source": "data", "Target": "/d"}],
+        },
+        "Placement": {"Constraints": [f"node.id=={PINNED_NODE}"]},
+    }
+}
+
+
+class _Inspector:
+    def __init__(self, volumes: dict[int, Any]) -> None:
+        self.volumes = volumes
+        self.asked: list[int] = []
+
+    async def volume(self, environment_id: int, name: str) -> Any:
+        self.asked.append(environment_id)
+        if environment_id not in self.volumes:
+            raise ResourceNotFound("not found")
+        return self.volumes[environment_id]
+
+
+async def _reach(
+    node_environment: int | None, volumes: dict[int, Any], allowed: set[int]
+) -> tuple[Any, dict[str, str], _Inspector, list[int]]:
+    checked: list[int] = []
+
+    async def access(key: Any, level: str) -> None:
+        checked.append(key.environment_id)
+        if key.environment_id not in allowed:
+            raise PermissionDenied("denied")
+
+    inspector = _Inspector(volumes)
+    findings, errors = await volume_reach(
+        access,
+        inspector,  # type: ignore[arg-type]
+        ENVIRONMENT_ID,
+        None,
+        VOLUME_SPEC,
+        MANAGER_NODE,
+        node_environment,
+        {},
+    )
+    return findings, errors, inspector, checked
+
+
+async def test_volume_reach_inspects_and_authorises_on_the_node_environment() -> None:
+    local = SimpleNamespace(driver="local", options={})
+
+    findings, errors, inspector, checked = await _reach(
+        NODE_ENVIRONMENT, {NODE_ENVIRONMENT: local}, {NODE_ENVIRONMENT}
+    )
+
+    assert (findings, errors) == ([], {})
+    assert inspector.asked == [NODE_ENVIRONMENT]
+    assert checked == [NODE_ENVIRONMENT]
+
+
+async def test_volume_reach_refuses_a_volume_the_caller_cannot_write_on_the_node() -> None:
+    local = SimpleNamespace(driver="local", options={})
+
+    _, errors, _, checked = await _reach(
+        NODE_ENVIRONMENT, {NODE_ENVIRONMENT: local}, {ENVIRONMENT_ID}
+    )
+
+    assert list(errors) == ["mount-0-source"]
+    assert checked == [NODE_ENVIRONMENT]
+
+
+async def test_volume_reach_refuses_a_host_backed_volume_on_the_node() -> None:
+    backed = SimpleNamespace(driver="local", options={"device": "/"})
+
+    findings, _, _, _ = await _reach(
+        NODE_ENVIRONMENT, {NODE_ENVIRONMENT: backed}, {NODE_ENVIRONMENT}
+    )
+
+    assert [f.option for f in findings] == ["host_backed_volume"]
+
+
+async def test_volume_reach_without_a_node_environment_fails_closed_on_the_placement() -> None:
+    local = SimpleNamespace(driver="local", options={})
+
+    findings, _, inspector, _ = await _reach(None, {ENVIRONMENT_ID: local}, {ENVIRONMENT_ID})
+
+    assert [f.option for f in findings] == ["swarm_volume_placement"]
+    assert inspector.asked == [ENVIRONMENT_ID]
+
+
+def _task(task_id: str, desired: str, state: str) -> SwarmTask:
+    return SwarmTask.model_validate(
+        {
+            "ID": task_id,
+            "Version": {"Index": 1},
+            "DesiredState": desired,
+            "Status": {"State": state},
+        }
+    )
+
+
+async def test_service_status_fallback_counts_completed_job_tasks() -> None:
+    tasks = [
+        _task("a", "complete", "complete"),
+        _task("b", "complete", "complete"),
+        _task("c", "running", "running"),
+        _task("d", "shutdown", "complete"),
+    ]
+
+    async def list_services(filters: Any) -> list[Any]:
+        return []
+
+    async def list_tasks(filters: Any) -> list[SwarmTask]:
+        return tasks
+
+    client = SimpleNamespace(
+        swarm_services=SimpleNamespace(list=list_services),
+        swarm_tasks=SimpleNamespace(list=list_tasks),
+    )
+
+    status = await service_status(client, ENVIRONMENT_ID, "svc", lambda _: None)  # type: ignore[arg-type]
+
+    assert (status.running_tasks, status.desired_tasks, status.completed_tasks) == (1, 1, 2)

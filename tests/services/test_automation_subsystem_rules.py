@@ -130,7 +130,7 @@ async def test_the_restarter_takes_an_interval_of_an_hour_or_more_or_a_cron_expr
 
 
 @pytest.mark.parametrize("selector", [ENVIRONMENT, LABELS])
-async def test_the_restarter_takes_a_container_or_a_stack_and_nothing_wider(
+async def test_the_restarter_refuses_an_environment_or_labels_target(
     started_app: FastAPI,
     world: World,
     shared_host: ContainerEngine,
@@ -145,7 +145,7 @@ async def test_the_restarter_takes_a_container_or_a_stack_and_nothing_wider(
     assert refused.value.fields["target_selector"] == NOT_OFFERED
 
 
-async def test_a_swarm_stack_is_refused_as_a_target_with_the_reason_given(
+async def test_a_compose_only_subsystem_refuses_a_swarm_stack_with_the_reason_given(
     started_app: FastAPI, world: World, shared_host: ContainerEngine
 ) -> None:
     async with started_app.state.database.session() as db:
@@ -159,9 +159,7 @@ async def test_a_swarm_stack_is_refused_as_a_target_with_the_reason_given(
 
     async with job_services(started_app) as services:
         with pytest.raises(ValidationFailed) as refused:
-            await services.rules.create(
-                ADMIN, **arguments(world, RESTARTER, target_selector=selector)
-            )
+            await services.rules.create(ADMIN, **arguments(world, HEALTH, target_selector=selector))
 
     assert refused.value.fields["target_selector"] == COMPOSE_ONLY
 

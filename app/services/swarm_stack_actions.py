@@ -1475,17 +1475,24 @@ class SwarmStackActions(SwarmStackFiles):
         kind: PlanKind = item.kind
         self._emit(plan, run, kind, item.name, "Working", "Creating")
         data = item.data
-        if data is None:
+        if data is None and item.driver is None:
             raise self._changed(plan, run, kind, item.name)
         run.begin()
         try:
-            if kind == "config":
+            if kind == "config" and data is not None:
                 object_id = await plan.client.swarm_configs.create(
-                    name=item.name, data=data.reveal(), labels=dict(item.labels)
+                    name=item.name,
+                    data=data.reveal(),
+                    labels=dict(item.labels),
+                    templating=item.templating,
                 )
             else:
                 object_id = await plan.client.swarm_secrets.create(
-                    name=item.name, data=data.reveal(), labels=dict(item.labels)
+                    name=item.name,
+                    data=data.reveal() if data is not None else None,
+                    labels=dict(item.labels),
+                    templating=item.templating,
+                    driver=item.driver,
                 )
         except EngineError as error:
             raise self._stop(error, plan, run, "create", kind, item.name) from None

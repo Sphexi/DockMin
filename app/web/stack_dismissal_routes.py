@@ -8,11 +8,12 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, Swarm
+from app.services.assembly import Environments, Stacks
 from app.services.stack_deploy import ChangedSinceReview
 from app.services.stack_dismissal_assembly import StackDismissals
 from app.services.stack_dismissal_views import DISMISSIBLE_NAME
 from app.services.stack_dismissals import MAX_DISMISSED_OBJECTS, NotLeftoversOnly, TooManyObjects
+from app.services.swarm_assembly import Swarm
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import DigestField, Failure, redirect, route, unavailable_page

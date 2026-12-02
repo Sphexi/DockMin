@@ -23,7 +23,6 @@ from app.services.assembly import (
     build_host_clients,
     build_image_services,
     build_stack_services,
-    build_swarm_services,
     get_access_services,
     get_engine_runtime,
     get_object_inspector,
@@ -38,6 +37,7 @@ from app.services.onboarding import OnboardingService
 from app.services.onboarding_objects import UncontrolledObjectScanner
 from app.services.onboarding_store import OnboardingReviewStore
 from app.services.registry_setup import RegistryRuntime
+from app.services.swarm_assembly import build_swarm_services
 from app.services.volume_backfill import build_volume_backfill
 
 REVIEW_JOB_LABEL = "Adopt everything on this host"

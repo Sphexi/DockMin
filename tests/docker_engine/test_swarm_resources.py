@@ -10,6 +10,7 @@ import pytest
 from pydantic import SecretStr
 
 import app.docker_engine.resources as resources
+import app.docker_engine.swarm_resources as swarm_resources
 from app.docker_engine import EngineClient, EngineError, NotFound, ResponseTooLarge
 from app.docker_engine.engine_http import EngineHttp
 from app.docker_engine.errors import EnvironmentUnreachable
@@ -470,6 +471,12 @@ CAPPED: list[tuple[str, str, str, Callable[[EngineClient], Awaitable[Any]]]] = [
         "SWARM_WRITE_REPLY_BYTES",
         lambda c: c.swarm_secrets.remove(SECRET_ID),
     ),
+    (
+        "DELETE",
+        f"/nodes/{NODE_ID}",
+        "SWARM_WRITE_REPLY_BYTES",
+        lambda c: c.swarm_nodes.remove(NODE_ID),
+    ),
 ]
 
 
@@ -486,7 +493,7 @@ async def test_every_swarm_call_refuses_a_reply_over_its_cap(
     constant: str,
     call: Callable[[EngineClient], Awaitable[Any]],
 ) -> None:
-    monkeypatch.setattr(resources, constant, 64)
+    monkeypatch.setattr(swarm_resources, constant, 64)
     engine.route(method, path, Reply(200, b'{"pad":"' + b"x" * 200 + b'"}', JSON))
 
     with pytest.raises(ResponseTooLarge):
@@ -513,7 +520,7 @@ async def test_every_swarm_call_refuses_a_reply_over_its_cap(
     ],
 )
 def test_the_caps_are_the_documented_sizes(constant: str, size: int) -> None:
-    assert getattr(resources, constant) == size
+    assert getattr(swarm_resources, constant) == size
 
 
 OFF_LOOP: list[tuple[str, str, str, str, Callable[[EngineClient], Awaitable[Any]]]] = [
@@ -584,7 +591,7 @@ async def test_decoding_and_encoding_swarm_bodies_run_off_the_event_loop(
     call: Callable[[EngineClient], Awaitable[Any]],
 ) -> None:
     seen: list[int] = []
-    owner = EngineHttp if decoder in ("_decode_model", "_decode_models") else resources
+    owner = EngineHttp if decoder in ("_decode_model", "_decode_models") else swarm_resources
     real = getattr(owner, decoder)
 
     def spy(*args: Any, **kwargs: Any) -> Any:
@@ -785,6 +792,15 @@ async def test_the_largest_config_and_secret_the_engine_takes_are_sent(
         ),
         pytest.param(lambda c, b: c.swarm_configs.remove(b), id="config remove"),
         pytest.param(lambda c, b: c.swarm_secrets.remove(b), id="secret remove"),
+        pytest.param(lambda c, b: c.swarm_nodes.remove(b), id="node remove"),
+        pytest.param(
+            lambda c, b: c.swarm_configs.update_labels(b, name="a", labels={}, version=1),
+            id="config update labels",
+        ),
+        pytest.param(
+            lambda c, b: c.swarm_secrets.update_labels(b, name="a", labels={}, version=1),
+            id="secret update labels",
+        ),
     ],
 )
 async def test_a_write_by_anything_but_a_canonical_id_is_refused_without_a_request(
@@ -941,7 +957,7 @@ async def test_a_config_body_holds_only_name_data_and_labels_when_there_are_labe
     assert set(json.loads(without.body)) == {"Name", "Data"}
 
 
-async def test_a_secret_body_never_carries_a_driver_or_templating(
+async def test_a_create_without_templating_or_a_driver_sends_neither(
     engine: FakeEngine, engine_client: EngineClient
 ) -> None:
     engine.route("POST", "/secrets/create", json_reply({"ID": SECRET_ID}, 201))
@@ -949,6 +965,173 @@ async def test_a_secret_body_never_carries_a_driver_or_templating(
     await engine_client.swarm_secrets.create(name="sec.1", data=b"\x00\xff", labels={})
 
     assert set(json.loads(engine.calls("POST", "/secrets/create")[0].body)) == {"Name", "Data"}
+
+
+async def test_templating_is_sent_for_a_config_and_a_secret_when_given(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("POST", "/configs/create", json_reply({"ID": CONFIG_ID}, 201))
+    engine.route("POST", "/secrets/create", json_reply({"ID": SECRET_ID}, 201))
+
+    await engine_client.swarm_configs.create(
+        name="cfg", data=b"x", labels=None, templating="golang"
+    )
+    await engine_client.swarm_secrets.create(
+        name="sec", data=b"x", labels=None, templating="golang"
+    )
+
+    config, secret = (
+        json.loads(engine.calls("POST", f"/{kind}/create")[0].body)
+        for kind in ("configs", "secrets")
+    )
+    assert config["Templating"] == secret["Templating"] == {"Name": "golang"}
+
+
+async def test_a_secret_with_a_driver_omits_data_and_sends_the_driver_and_its_options(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("POST", "/secrets/create", json_reply({"ID": SECRET_ID}, 201))
+    driver = swarm_resources.SecretDriver("vault:plugin", {"addr": "https://vault.test"})
+
+    await engine_client.swarm_secrets.create(name="sec", data=None, labels=None, driver=driver)
+
+    body = json.loads(engine.calls("POST", "/secrets/create")[0].body)
+    assert body == {
+        "Name": "sec",
+        "Driver": {"Name": "vault:plugin", "Options": {"addr": "https://vault.test"}},
+    }
+
+
+async def test_a_secret_driver_without_options_sends_no_options_key(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("POST", "/secrets/create", json_reply({"ID": SECRET_ID}, 201))
+
+    await engine_client.swarm_secrets.create(
+        name="sec", data=None, labels=None, driver=swarm_resources.SecretDriver("vault", {})
+    )
+
+    assert json.loads(engine.calls("POST", "/secrets/create")[0].body)["Driver"] == {
+        "Name": "vault"
+    }
+
+
+async def test_a_secret_driver_option_value_never_reaches_an_exception(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("POST", "/secrets/create", Reply(500, b'{"message":"boom"}', JSON))
+    driver = swarm_resources.SecretDriver("vault", {"token": SENTINEL})
+
+    with pytest.raises(EngineError) as raised:
+        await engine_client.swarm_secrets.create(name="s", data=None, labels=None, driver=driver)
+
+    assert SENTINEL not in failure_text(raised.value) and SENTINEL not in repr(driver)
+
+
+OPTIONS_OVER_THE_LIMIT = {f"k{n}": "v" for n in range(swarm_resources.MAX_DRIVER_OPTIONS + 1)}
+DRIVER_REFUSED = [
+    pytest.param(None, b"x", id="driver and data together"),
+    pytest.param(swarm_resources.SecretDriver("", {}), None, id="empty driver name"),
+    pytest.param(swarm_resources.SecretDriver("-vault", {}), None, id="driver name leading dash"),
+    pytest.param(swarm_resources.SecretDriver("a b", {}), None, id="driver name with a space"),
+    pytest.param(swarm_resources.SecretDriver("v", OPTIONS_OVER_THE_LIMIT), None, id="17 options"),
+    pytest.param(swarm_resources.SecretDriver("v", {"-k": "v"}), None, id="option key dash"),
+    pytest.param(swarm_resources.SecretDriver("v", {"k": "x" * 1025}), None, id="long value"),
+    pytest.param(swarm_resources.SecretDriver("v", {"k": 1}), None, id="non-text value"),  # type: ignore[dict-item]
+]
+
+
+@pytest.mark.parametrize(("driver", "data"), DRIVER_REFUSED)
+async def test_a_driver_outside_its_grammar_or_with_data_is_refused_without_a_request(
+    engine: FakeEngine,
+    engine_client: EngineClient,
+    driver: swarm_resources.SecretDriver | None,
+    data: bytes | None,
+) -> None:
+    if driver is None:
+        driver = swarm_resources.SecretDriver("vault", {})
+
+    with pytest.raises(EngineError):
+        await engine_client.swarm_secrets.create(name="s", data=data, labels=None, driver=driver)
+
+    assert engine.requests == []
+
+
+async def test_a_secret_without_data_or_a_driver_is_refused_without_a_request(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    with pytest.raises(EngineError):
+        await engine_client.swarm_secrets.create(name="s", data=None, labels=None)
+
+    assert engine.requests == []
+
+
+async def test_a_templating_other_than_golang_is_refused_without_a_request(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    with pytest.raises(EngineError):
+        await engine_client.swarm_configs.create(
+            name="c",
+            data=b"x",
+            labels=None,
+            templating="jinja",  # type: ignore[arg-type]
+        )
+
+    assert engine.requests == []
+
+
+async def test_a_node_removal_sends_a_delete_with_no_query(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("DELETE", f"/nodes/{NODE_ID}", Reply(200, b"", {}))
+
+    await engine_client.swarm_nodes.remove(NODE_ID)
+
+    [call] = engine.calls("DELETE", f"/nodes/{NODE_ID}")
+    assert call.query == {} and call.body == b""
+
+
+@pytest.mark.parametrize(
+    ("kind", "object_id", "api"),
+    [
+        pytest.param("configs", CONFIG_ID, "swarm_configs", id="config"),
+        pytest.param("secrets", SECRET_ID, "swarm_secrets", id="secret"),
+    ],
+)
+async def test_a_label_update_sends_the_version_and_exactly_name_and_labels(
+    engine: FakeEngine, engine_client: EngineClient, kind: str, object_id: str, api: str
+) -> None:
+    engine.route("POST", f"/{kind}/{object_id}/update", Reply(200, b"", {}))
+
+    await getattr(engine_client, api).update_labels(
+        object_id, name="cfg", labels={"tier": "db"}, version=7
+    )
+    await getattr(engine_client, api).update_labels(object_id, name="cfg", labels={}, version=8)
+
+    with_labels, cleared = engine.calls("POST", f"/{kind}/{object_id}/update")
+    assert with_labels.query == {"version": "7"}
+    assert json.loads(with_labels.body) == {"Name": "cfg", "Labels": {"tier": "db"}}
+    assert json.loads(cleared.body) == {"Name": "cfg", "Labels": {}}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({"version": -1}, id="negative version"),
+        pytest.param({"version": True}, id="boolean version"),
+        pytest.param({"name": ".bad"}, id="name with a leading period"),
+        pytest.param({"labels": {"k": 1}}, id="non-text label"),
+    ],
+)
+async def test_a_label_update_outside_its_bounds_is_refused_without_a_request(
+    engine: FakeEngine, engine_client: EngineClient, arguments: dict[str, Any]
+) -> None:
+    call: dict[str, Any] = {"name": "cfg", "labels": {}, "version": 1} | arguments
+
+    with pytest.raises(EngineError):
+        await engine_client.swarm_configs.update_labels(CONFIG_ID, **call)
+
+    assert engine.requests == []
 
 
 async def test_a_distribution_lookup_sends_the_registry_header_only_when_given(
@@ -1283,3 +1466,53 @@ async def test_a_log_bound_the_engine_would_misread_is_refused_without_a_request
         await collect(engine_client.swarm_services.logs(SERVICE_ID, tty=False, **kwargs))
 
     assert engine.requests == []
+
+
+CANONICAL_MANAGER = "wy2xnfkd2f39yckp8r3ub70gc"
+OTHER_MANAGER = "t55prpsoltethywit8ykgjtgi"
+MAX_REMOTE_MANAGERS = 32
+
+
+def _remote_managers(*node_ids: object) -> dict[str, object]:
+    return {
+        "RemoteManagers": [{"NodeID": node_id, "Addr": "10.0.0.1:2377"} for node_id in node_ids]
+    }
+
+
+@pytest.mark.parametrize(
+    ("swarm", "expected"),
+    [
+        pytest.param({}, (), id="absent"),
+        pytest.param({"RemoteManagers": None}, (), id="null"),
+        pytest.param({"RemoteManagers": "x"}, (), id="not a list"),
+        pytest.param(_remote_managers(CANONICAL_MANAGER), (CANONICAL_MANAGER,), id="one"),
+        pytest.param(
+            _remote_managers(CANONICAL_MANAGER, OTHER_MANAGER),
+            (CANONICAL_MANAGER, OTHER_MANAGER),
+            id="order kept",
+        ),
+        pytest.param(
+            _remote_managers("short", "A" * 25, 7, None, CANONICAL_MANAGER),
+            (CANONICAL_MANAGER,),
+            id="non-canonical dropped",
+        ),
+        pytest.param({"RemoteManagers": ["x", {"Addr": "a"}]}, (), id="entries without ids"),
+        pytest.param(
+            _remote_managers(CANONICAL_MANAGER, CANONICAL_MANAGER),
+            (CANONICAL_MANAGER,),
+            id="duplicates collapse",
+        ),
+    ],
+)
+def test_remote_manager_ids_keep_only_canonical_node_ids(
+    swarm: dict[str, object], expected: tuple[str, ...]
+) -> None:
+    assert SystemInfo.model_validate({"Swarm": swarm}).swarm.remote_manager_ids == expected
+
+
+def test_remote_manager_ids_stop_at_the_cap() -> None:
+    ids = [f"{n:025x}" for n in range(MAX_REMOTE_MANAGERS + 1)]
+
+    info = SystemInfo.model_validate({"Swarm": _remote_managers(*ids)})
+
+    assert info.swarm.remote_manager_ids == tuple(ids[:MAX_REMOTE_MANAGERS])

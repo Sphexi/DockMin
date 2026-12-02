@@ -6,21 +6,30 @@ from typing import Any
 import pytest
 
 from app.auth.errors import ValidationFailed
+from app.services import swarm_service_base
 from app.services.access import ResourceKey
+from app.services.acting import AutomationAuthority
 from app.services.object_inspector import SwarmUnavailable
+from app.services.swarm_node_environments import NodeEnvironmentAmbiguous
+from app.services.swarm_service_base import NODE_UNRESOLVED, volume_node_environment
 from app.services.swarm_service_views import RestrictedService, ServiceInvalid
-from tests.access_support import ADMIN, ENV_A, PEER, STANDARD, control
+from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, control
 from tests.docker_engine.container_engine import (
     HOST_NETWORK_ID,
     swarm_network_id,
 )
-from tests.docker_engine.swarm_engine import MANAGER, plain_spec
+from tests.docker_engine.swarm_engine import MANAGER, WORKER, plain_spec
 from tests.object_support import rows_of
 from tests.services.conftest import SwarmRig
 from tests.swarm_support import NAMESPACE_LABEL
 
 FORM = {"name": "web", "image": "busybox:latest", "mode": "replicated", "replicas": "1"}
 PIN = f"node.id=={MANAGER}"
+WORKER_PIN = f"node.id=={WORKER}"
+READ_ONLY_VOLUME = {
+    **{"mount-0-type": "volume", "mount-0-source": "data", "mount-0-target": "/d"},
+    "mount-0-read_only": "on",
+}
 OVERLAY = swarm_network_id(5)
 PLACEHOLDER = swarm_network_id(6)
 
@@ -585,3 +594,331 @@ async def test_a_config_lookup_that_fails_is_an_outage_not_a_field_error(
     assert raised.value.kind == "not_swarm_manager"
     assert (failed["result"], failed["detail"]["reason"]) == ("failure", "not_swarm_manager")
     assert ok["result"] == "success" and created.service_id in swarm.host.services
+
+
+def resolves_to(monkeypatch: pytest.MonkeyPatch, outcome: int | Exception | None) -> list[str]:
+    asked: list[str] = []
+
+    async def resolve(*args: Any) -> int | None:
+        asked.append(args[-1])
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(swarm_service_base, "resolve_node_environment", resolve)
+    return asked
+
+
+async def readable_on_node(rig: SwarmRig) -> None:
+    rig.host.add_volume("data")
+    await control(rig.access, ResourceKey(ENV_B, "volume", "data"), level="read", public=True)
+    rig.fresh()
+
+
+async def test_a_volume_on_a_pinned_node_is_reached_through_the_node_environment(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await readable_on_node(swarm)
+    asked = resolves_to(monkeypatch, ENV_B)
+
+    created = await swarm.sw.service_actions.create(
+        STANDARD, ENV_A, with_form(constraints=WORKER_PIN, **READ_ONLY_VOLUME)
+    )
+
+    assert created.service_id in swarm.host.services
+    assert asked == [WORKER]
+
+
+async def test_a_volume_the_caller_cannot_reach_on_the_node_environment_is_refused(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    swarm.host.add_volume("data")
+    resolves_to(monkeypatch, ENV_B)
+
+    with pytest.raises(ServiceInvalid) as raised:
+        await swarm.sw.service_actions.create(
+            STANDARD, ENV_A, with_form(constraints=WORKER_PIN, **READ_ONLY_VOLUME)
+        )
+
+    assert list(raised.value.fields) == ["mount-0-source"]
+    assert swarm.host.services == {}
+
+
+async def test_a_pin_with_no_registered_environment_is_a_node_field_error(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolves_to(monkeypatch, None)
+
+    with pytest.raises(RestrictedService) as raised:
+        await swarm.sw.service_actions.create(
+            STANDARD, ENV_A, with_form(constraints=WORKER_PIN, **VOLUME)
+        )
+
+    assert raised.value.fields["node"] == NODE_UNRESOLVED
+    assert raised.value.refused == ("swarm_volume_placement",)
+
+
+async def test_a_pin_two_environments_verify_for_is_refused_as_ambiguous(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolves_to(monkeypatch, NodeEnvironmentAmbiguous())
+
+    with pytest.raises(NodeEnvironmentAmbiguous) as raised:
+        await swarm.sw.service_actions.create(
+            STANDARD, ENV_A, with_form(constraints=WORKER_PIN, **VOLUME)
+        )
+
+    assert raised.value.reason == "node_environment_ambiguous"
+    assert swarm.host.services == {}
+
+
+async def test_an_administrator_pin_to_another_node_resolves_nothing(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = resolves_to(monkeypatch, None)
+
+    created = await swarm.sw.service_actions.create(
+        ADMIN, ENV_A, with_form(constraints=WORKER_PIN, **VOLUME)
+    )
+
+    assert created.service_id in swarm.host.services
+    assert asked == []
+
+
+async def test_a_rollback_to_a_pinned_volume_spec_is_reached_on_the_node_environment(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await readable_on_node(swarm)
+    asked = resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm)
+
+    def pinned(spec: dict[str, Any]) -> None:
+        spec["TaskTemplate"]["Placement"] = {"Constraints": [WORKER_PIN]}
+        spec["TaskTemplate"]["ContainerSpec"]["Mounts"] = [
+            {"Type": "volume", "Source": "data", "Target": "/d", "ReadOnly": True}
+        ]
+
+    previous_with(pinned)(swarm, service_id)
+
+    version = (await swarm.sw.services.detail(STANDARD, ENV_A, service_id)).version
+    swarm.fresh()
+
+    await swarm.sw.service_actions.rollback(STANDARD, ENV_A, service_id, expected_version=version)
+
+    assert asked == [WORKER]
+
+
+class _Hosts:
+    pass
+
+
+async def reach(
+    actor: Any,
+    spec: dict[str, Any],
+    *,
+    strict: bool = True,
+    known: dict[str, int | None] | None = None,
+    before: dict[str, Any] | None = None,
+    manager: str | None = MANAGER,
+) -> tuple[int | None, dict[str, str]]:
+    return await volume_node_environment(
+        actor,
+        None,  # type: ignore[arg-type]
+        _Hosts(),  # type: ignore[arg-type]
+        object(),  # type: ignore[arg-type]
+        ENV_A,
+        before,
+        spec,
+        manager,
+        strict=strict,
+        known=known,
+    )
+
+
+def volume_spec(*constraints: str) -> dict[str, Any]:
+    spec = plain_spec("web")
+    spec["TaskTemplate"]["ContainerSpec"]["Mounts"] = [
+        {"Type": "volume", "Source": "data", "Target": "/d"}
+    ]
+    spec["TaskTemplate"]["Placement"] = {"Constraints": list(constraints)}
+    return spec
+
+
+async def test_the_node_environment_is_not_resolved_for_the_cases_that_need_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = resolves_to(monkeypatch, ENV_B)
+    authority = AutomationAuthority.__new__(AutomationAuthority)
+    exempt = volume_spec(WORKER_PIN)
+
+    results = [
+        await reach(STANDARD, volume_spec(PIN)),
+        await reach(STANDARD, volume_spec()),
+        await reach(STANDARD, volume_spec(WORKER_PIN, PIN)),
+        await reach(STANDARD, plain_spec("web")),
+        await reach(STANDARD, exempt, before=exempt),
+        await reach(authority, volume_spec(WORKER_PIN)),
+    ]
+
+    assert results == [(None, {})] * 6
+    assert asked == []
+
+
+async def test_the_node_environment_of_a_pin_is_resolved_once_per_node_for_a_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = resolves_to(monkeypatch, ENV_B)
+    known: dict[str, int | None] = {}
+
+    first = await reach(STANDARD, volume_spec(WORKER_PIN), known=known)
+    second = await reach(STANDARD, volume_spec(WORKER_PIN), known=known)
+
+    assert first == second == (ENV_B, {})
+    assert asked == [WORKER]
+
+
+@pytest.mark.parametrize("outcome", [None, NodeEnvironmentAmbiguous()], ids=["none", "ambiguous"])
+async def test_an_administrator_with_an_unusable_pin_is_left_on_the_manager(
+    monkeypatch: pytest.MonkeyPatch, outcome: int | Exception | None
+) -> None:
+    resolves_to(monkeypatch, outcome)
+
+    assert await reach(ADMIN, volume_spec(WORKER_PIN), strict=False) == (None, {})
+
+
+async def test_the_update_review_resolves_a_pin_to_another_node(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await readable_on_node(swarm)
+    asked = resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm)
+    offer = await swarm.sw.services.edit_offer(STANDARD, ENV_A, service_id)
+
+    review = await swarm.sw.services.review(
+        STANDARD,
+        ENV_A,
+        service_id,
+        {**offer.values, "constraints": WORKER_PIN, **READ_ONLY_VOLUME},
+        form_version=offer.version,
+    )
+
+    assert review is not None
+    assert asked == [WORKER]
+
+
+VOLUME_MOUNT = [{"Type": "volume", "Source": "data", "Target": "/d"}]
+
+
+def pinned_with_volume(constraint: str) -> Callable[[dict[str, Any]], None]:
+    def mutate(spec: dict[str, Any]) -> None:
+        spec["TaskTemplate"]["Placement"] = {"Constraints": [constraint]}
+        spec["TaskTemplate"]["ContainerSpec"]["Mounts"] = [dict(mount) for mount in VOLUME_MOUNT]
+
+    return mutate
+
+
+async def writable_on_manager(rig: SwarmRig) -> None:
+    rig.host.add_volume("data")
+    await control(rig.access, ResourceKey(ENV_A, "volume", "data"), level="write", public=True)
+    rig.fresh()
+
+
+async def test_moving_a_pin_from_the_manager_to_another_node_rechecks_the_held_volume(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await writable_on_manager(swarm)
+    resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm, constraints=PIN)
+    plant(swarm, service_id, pinned_with_volume(PIN))
+    offer = await swarm.sw.services.edit_offer(STANDARD, ENV_A, service_id)
+
+    with pytest.raises(ServiceInvalid) as raised:
+        await swarm.sw.service_actions.update(
+            STANDARD,
+            ENV_A,
+            service_id,
+            {**offer.values, "constraints": WORKER_PIN},
+            expected_version=offer.version,
+        )
+
+    assert list(raised.value.fields) == ["mount-0-source"]
+
+
+async def test_moving_a_pin_between_two_other_nodes_rechecks_the_held_volume(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await readable_on_node(swarm)
+    resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm)
+    plant(swarm, service_id, pinned_with_volume(WORKER_PIN))
+    offer = await swarm.sw.services.edit_offer(STANDARD, ENV_A, service_id)
+    resolves_to(monkeypatch, ENV_A)
+
+    with pytest.raises(ServiceInvalid) as raised:
+        await swarm.sw.service_actions.update(
+            STANDARD,
+            ENV_A,
+            service_id,
+            {**offer.values, "constraints": f"node.id=={WORKER}x"},
+            expected_version=offer.version,
+        )
+
+    assert list(raised.value.fields) == ["mount-0-source"]
+
+
+async def test_moving_a_pin_from_another_node_to_the_manager_rechecks_the_held_volume(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await readable_on_node(swarm)
+    resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm)
+    plant(swarm, service_id, pinned_with_volume(WORKER_PIN))
+    offer = await swarm.sw.services.edit_offer(STANDARD, ENV_A, service_id)
+
+    with pytest.raises(ServiceInvalid) as raised:
+        await swarm.sw.service_actions.update(
+            STANDARD,
+            ENV_A,
+            service_id,
+            {**offer.values, "constraints": PIN},
+            expected_version=offer.version,
+        )
+
+    assert list(raised.value.fields) == ["mount-0-source"]
+
+
+async def test_a_rollback_across_a_pin_change_rechecks_the_held_volume(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await writable_on_manager(swarm)
+    resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm, constraints=PIN)
+    plant(swarm, service_id, pinned_with_volume(PIN))
+    previous_with(pinned_with_volume(WORKER_PIN))(swarm, service_id)
+    version = (await swarm.sw.services.detail(STANDARD, ENV_A, service_id)).version
+    swarm.fresh()
+
+    with pytest.raises(ServiceInvalid) as raised:
+        await swarm.sw.service_actions.rollback(
+            STANDARD, ENV_A, service_id, expected_version=version
+        )
+
+    assert list(raised.value.fields) == ["mount-0-source"]
+
+
+async def test_an_edit_that_leaves_the_pin_alone_does_not_recheck_a_held_volume(
+    swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    swarm.host.add_volume("data")
+    resolves_to(monkeypatch, ENV_B)
+    service_id = await own(swarm, constraints=PIN)
+    plant(swarm, service_id, pinned_with_volume(PIN))
+    offer = await swarm.sw.services.edit_offer(STANDARD, ENV_A, service_id)
+
+    await swarm.sw.service_actions.update(
+        STANDARD,
+        ENV_A,
+        service_id,
+        {**offer.values, "command": "a b"},
+        expected_version=offer.version,
+    )

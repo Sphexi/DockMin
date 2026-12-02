@@ -12,7 +12,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 | `stack_redeployed` | Redeploy, including the one that follows adopt with `Deploy now`; `container-updater` |
 | `stack_started` | Start |
 | `stack_stopped` | Stop |
-| `stack_restarted` | Restart by a user (actor the user, category `user_action`); restart by `stack-restarter` |
+| `stack_restarted` | Restart by a user (actor the user, category `user_action`); restart by `stack-restarter`. For a Swarm stack only `stack-restarter` writes it, with `kind` `swarm` |
 | `stack_removed` | Remove |
 | `stack_forgotten` | Forget |
 | `stack_adopted` | Adopt, from a pasted file or from a read |
@@ -85,7 +85,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 
 ## Swarm stacks
 
-Swarm stack operations use the `stack_*` actions with `kind` `swarm` on every row of a stack whose name passed the name grammar. The target is the stack name as stored, in the environment. Category `user_action`, except a `stack_redeployed` written by `container-updater`, which is `automation`.
+Swarm stack operations use the `stack_*` actions with `kind` `swarm` on every row of a stack whose name passed the name grammar. The target is the stack name as stored, in the environment. Category `user_action`, except a `stack_redeployed` written by `container-updater` and a `stack_restarted` written by `stack-restarter`, which are `automation`.
 
 | Action | Written when | Keys specific to Swarm |
 |---|---|---|
@@ -93,6 +93,7 @@ Swarm stack operations use the `stack_*` actions with `kind` `swarm` on every ro
 | `stack_updated` | `Save changes` stored a new file or variables, or a file was added, edited or removed. None when nothing changed | The keys of [Files, contexts and builds](#files-contexts-and-builds) |
 | `stack_deployed` | The first deployment, a job started by `Create and deploy` | Counts of created, updated, removed, kept and unchanged objects; `failed_object` on failure |
 | `stack_redeployed` | Every later deployment; `container-updater` | As `stack_deployed` |
+| `stack_restarted` | One run of `stack-restarter` on a Swarm stack. None when nothing runs or the run is skipped | `trigger` `schedule`, `stack_id`, `services`, `force_updated`, `force_updated_count`, `jobs_left`, `scaled_to_zero_left`; `failed_object` on failure; `interrupted` |
 | `stack_removed` | Remove | Removed and kept objects. Volumes are never removed |
 | `stack_forgotten` | Forget | The stack's record only; the cluster is untouched. `control_kept` |
 | `stack_adopted` | Adopt, from a pasted file or from a reconstruction, including `Adopt as is` | `members`, `control_created` |
@@ -111,6 +112,8 @@ Swarm stack operations use the `stack_*` actions with `kind` `swarm` on every ro
 | `control_released` | `stack_removed` |
 | `control_kept` | `stack_forgotten` |
 | `members` | `stack_adopted`: objects of the namespace found |
+| `force_updated`, `force_updated_count` | `stack_restarted`: the services force-updated, as `service/<name>` joined by commas and cut to 512 characters, and their number. `services` carries the same number |
+| `jobs_left`, `scaled_to_zero_left` | `stack_restarted`: member services left alone because they are jobs or scaled to zero |
 | `failed_object` | Failure rows: `kind/name` |
 | `progress` | Deploy, redeploy, remove: the latest events, such as `Service Shop_web Updated` |
 

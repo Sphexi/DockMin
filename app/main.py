@@ -27,6 +27,8 @@ from app.api import jobs as jobs_api
 from app.api import rules as rules_api
 from app.api import settings as public_settings
 from app.api import stacks as stacks_api
+from app.api import swarm as swarm_api
+from app.api import swarm_stacks as swarm_stacks_api
 from app.auth.bearer import is_api_path
 from app.auth.bootstrap import announce_setup_token, issue_setup_token
 from app.auth.dependencies import gate_setup, resolve_principal
@@ -929,6 +931,8 @@ def build_app(options: AppOptions) -> FastAPI:
     app.include_router(encryption_routes.router)
     app.include_router(containers_api.router)
     app.include_router(stacks_api.router)
+    app.include_router(swarm_api.router)
+    app.include_router(swarm_stacks_api.router)
     app.include_router(environments_api.router)
     app.include_router(jobs_api.router)
     app.include_router(rules_api.router)

@@ -12,6 +12,7 @@ from app.services.service_restrictions import (
     constraints_of,
     find_restricted_service,
     parse_constraint,
+    pinned_node,
     pinned_to,
     references,
     volume_pin_exempt,
@@ -782,3 +783,43 @@ def test_the_exemption_is_lost_when_a_mount_changes_or_is_added() -> None:
 
 def test_the_namespace_label_is_a_known_label_not_a_restricted_option() -> None:
     assert find_restricted_service(top(Labels={NAMESPACE_LABEL: "x"})) == []
+
+
+OTHER_NODE = "n" + "0" * 23 + "7"
+NODE_ENVIRONMENT = 5
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ([f"node.id=={OTHER_NODE}"], OTHER_NODE),
+        ([f"node.id == {OTHER_NODE}", "node.role==worker"], OTHER_NODE),
+        ([f"node.id=={OTHER_NODE}", f"NODE.ID=={OTHER_NODE.upper()}"], OTHER_NODE),
+        ([f"node.id=={OTHER_NODE}", f"node.id=={NODE}"], None),
+        ([f"node.id!={OTHER_NODE}"], None),
+        (["node.role==worker"], None),
+        ([], None),
+    ],
+    ids=["single", "with-other", "same-id-twice", "two-ids", "inequality", "no-id", "none"],
+)
+def test_pinned_node_is_the_one_node_id_the_constraints_equate(
+    constraints: list[str], expected: str | None
+) -> None:
+    assert pinned_node(with_constraints(*constraints)) == expected
+
+
+def test_a_pin_to_another_node_needs_its_environment_to_lift_the_placement_finding() -> None:
+    spec = copy.deepcopy(pinned_and_unpinned()[0])
+    spec["TaskTemplate"]["Placement"] = {"Constraints": [f"node.id=={OTHER_NODE}"]}
+
+    without = volume_placement_findings(None, spec, NODE)
+    with_environment = volume_placement_findings(None, spec, NODE, NODE_ENVIRONMENT)
+
+    assert len(without) == 1
+    assert with_environment == []
+
+
+def test_an_environment_does_not_lift_the_finding_for_an_unpinned_service() -> None:
+    _, unpinned = pinned_and_unpinned()
+
+    assert len(volume_placement_findings(None, unpinned, NODE, NODE_ENVIRONMENT)) == 1

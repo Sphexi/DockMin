@@ -175,6 +175,17 @@ async def test_the_first_step_offers_both_automations_and_the_second_prefills_a_
     ) == ("interval", RESTARTER_INTERVAL)
 
 
+async def test_the_restarter_form_describes_the_swarm_force_update(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    page = await admin_client.get(
+        f"/automation/rules/new?subsystem={RESTARTER}&environment_id={world.remote_id}"
+    )
+
+    assert "A Swarm service or Swarm stack is force-updated" in page.text
+    assert "Swarm stacks are not supported" not in page.text
+
+
 @pytest.mark.parametrize(
     ("kind", "target", "field", "expected"),
     [

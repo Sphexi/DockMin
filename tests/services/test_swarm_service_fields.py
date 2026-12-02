@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from app.auth.errors import ValidationFailed
 from app.services.swarm_service_views import RestrictedService
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.object_support import rows_of
@@ -140,3 +141,24 @@ async def test_a_standard_users_edit_carries_a_stored_value_and_the_walker_still
     assert set(raised.value.refused) == {"cap_add", "sysctls"}
     assert len(swarm.host.mutating()) == before
     assert container_of(swarm, service_id)["CapabilityAdd"] == ["CAP_NET_ADMIN"]
+
+
+NODE_ID = "n" * 25
+
+
+async def test_run_on_node_adds_the_node_pin_once_and_a_malformed_id_is_a_field_error(
+    swarm: SwarmRig,
+) -> None:
+    pin = f"node.id=={NODE_ID}"
+
+    pinned = await deploy(swarm, ADMIN, name="pinned", run_on_node=NODE_ID)
+    kept = await deploy(swarm, ADMIN, name="kept", run_on_node=NODE_ID, constraints=pin)
+    with pytest.raises(ValidationFailed) as refused:
+        await deploy(swarm, ADMIN, name="bad", run_on_node="not a node")
+
+    placements = {
+        key: swarm.host.services[key]["Spec"]["TaskTemplate"]["Placement"]["Constraints"]
+        for key in (pinned, kept)
+    }
+    assert placements == {pinned: [pin], kept: [pin]}
+    assert "run_on_node" in refused.value.fields

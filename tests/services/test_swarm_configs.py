@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 
 import pytest
 
@@ -18,12 +19,16 @@ from app.services.swarm_configs import (
     SwarmObjectRefused,
 )
 from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, control
+from tests.docker_engine.fake_engine import Reply
 from tests.object_support import drain_background, rows_of
 from tests.services.conftest import SwarmRig
-from tests.swarm_support import MISSING_ID, NAMESPACE_LABEL
+from tests.swarm_support import MISSING_ID, NAMESPACE_LABEL, SENTINEL
 
 MAX_CONFIG_BYTES = 128 * 1024
 SETTLE_SECONDS = 0.05
+BUDGET_BREAKING_LABELS = 200
+LABEL_VALUE = "v" * 1000
+API_TOKEN_KEY = "api-token"
 
 
 def form(name: str, **fields: str) -> dict[str, str]:
@@ -357,3 +362,276 @@ async def test_a_create_still_unfinished_is_outcome_unknown_then_settles_late(
     assert first[0]["detail"]["reason"] == "outcome_unknown"
     assert [r["result"] for r in rows] == ["failure", "success"]
     assert rows[1]["detail"]["settled_late"] is True and rows[1]["detail"]["control_created"]
+
+
+def label_form(**labels: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for index, (key, value) in enumerate(labels.items()):
+        fields[f"label-{index}-key"] = key
+        fields[f"label-{index}-value"] = value
+    return fields
+
+
+def script_update(swarm: SwarmRig, config_id: str, status: int = 200) -> None:
+    body = b"" if status == 200 else b'{"message": "engine detail"}'
+    swarm.host.route("POST", f"/configs/{config_id}/update", Reply(status, body, {}))
+
+
+def updates(swarm: SwarmRig, config_id: str) -> list[tuple[dict[str, str], dict[str, object]]]:
+    return [
+        (dict(call.query), json.loads(call.body))
+        for call in swarm.host.calls("POST", f"/configs/{config_id}/update")
+    ]
+
+
+async def test_labels_change_in_place_with_the_exact_body_and_the_namespace_carried(
+    swarm: SwarmRig,
+) -> None:
+    config_id = swarm.host.add_config(
+        "app-conf", labels={NAMESPACE_LABEL: "web", "tier": "a", "old": "x"}
+    )
+    script_update(swarm, config_id)
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    result = await swarm.sw.config_actions.update_labels(
+        ADMIN, ENV_A, config_id, form=label_form(tier="b", new="1"), expected_version=version
+    )
+
+    [row] = await rows_of(swarm.db, "config_labels_changed")
+    assert updates(swarm, config_id) == [
+        (
+            {"version": str(version)},
+            {"Name": "app-conf", "Labels": {NAMESPACE_LABEL: "web", "tier": "b", "new": "1"}},
+        )
+    ]
+    assert (result.added, result.changed, result.removed, result.unchanged) == (1, 1, 1, False)
+    assert row["detail"] == {
+        "name": "app-conf",
+        "labels_before": 3,
+        "labels_after": 3,
+        "labels_added": 1,
+        "labels_changed": 1,
+        "labels_removed": 1,
+        "keys": "new,old,tier",
+    }
+    assert (row["target_type"], row["target_id"]) == ("config", config_id)
+    assert swarm.host.create_bodies == []
+
+
+async def test_a_label_edit_that_changes_nothing_sends_nothing_and_records_no_row(
+    swarm: SwarmRig,
+) -> None:
+    config_id = swarm.host.add_config("app-conf", labels={NAMESPACE_LABEL: "web", "tier": "a"})
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    result = await swarm.sw.config_actions.update_labels(
+        ADMIN, ENV_A, config_id, form=label_form(tier="a"), expected_version=version
+    )
+
+    assert result.unchanged is True
+    assert await rows_of(swarm.db, "config_labels_changed") == []
+    assert updates(swarm, config_id) == []
+
+
+@pytest.mark.parametrize(
+    ("labels", "field"),
+    [
+        pytest.param({NAMESPACE_LABEL: "other"}, "labels", id="the namespace label"),
+        pytest.param({"k\x01": "v"}, "label-0-key", id="control character in a key"),
+    ],
+)
+async def test_a_label_edit_naming_a_reserved_or_malformed_key_is_refused_unsent(
+    swarm: SwarmRig, labels: dict[str, str], field: str
+) -> None:
+    config_id = swarm.host.add_config("app-conf", labels={NAMESPACE_LABEL: "web"})
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    with pytest.raises(SwarmObjectInvalid) as raised:
+        await swarm.sw.config_actions.update_labels(
+            ADMIN, ENV_A, config_id, form=label_form(**labels), expected_version=version
+        )
+
+    [row] = await rows_of(swarm.db, "config_labels_changed")
+    assert set(raised.value.fields) == {field}
+    assert (row["result"], row["detail"]["reason"]) == ("failure", "invalid")
+    assert updates(swarm, config_id) == []
+
+
+async def test_a_label_edit_on_a_stale_version_is_changed_since_review_and_unsent(
+    swarm: SwarmRig,
+) -> None:
+    config_id = swarm.host.add_config("app-conf", labels={"tier": "a"})
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    with pytest.raises(SwarmObjectChangedSinceReview):
+        await swarm.sw.config_actions.update_labels(
+            ADMIN, ENV_A, config_id, form=label_form(tier="b"), expected_version=version - 1
+        )
+
+    [row] = await rows_of(swarm.db, "config_labels_changed")
+    assert row["detail"]["reason"] == "changed_since_review"
+    assert updates(swarm, config_id) == []
+
+
+async def test_stored_labels_cut_by_the_budget_refuse_an_edit_as_labels_truncated(
+    swarm: SwarmRig,
+) -> None:
+    many = {f"k{i:04d}": LABEL_VALUE for i in range(BUDGET_BREAKING_LABELS)}
+    config_id = swarm.host.add_config("app-conf", labels=many)
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    with pytest.raises(SwarmObjectInvalid):
+        await swarm.sw.config_actions.update_labels(
+            ADMIN, ENV_A, config_id, form=label_form(tier="b"), expected_version=version
+        )
+    form_view = await swarm.sw.configs.label_form(ADMIN, ENV_A, config_id)
+
+    [row] = await rows_of(swarm.db, "config_labels_changed")
+    assert row["detail"]["reason"] == "labels_truncated" and form_view.editable is False
+    assert updates(swarm, config_id) == []
+
+
+async def test_an_engine_refusal_of_a_label_edit_is_engine_rejected(swarm: SwarmRig) -> None:
+    config_id = swarm.host.add_config("app-conf")
+    script_update(swarm, config_id, status=400)
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    with pytest.raises(SwarmObjectRefused):
+        await swarm.sw.config_actions.update_labels(
+            ADMIN, ENV_A, config_id, form=label_form(tier="b"), expected_version=version
+        )
+
+    [row] = await rows_of(swarm.db, "config_labels_changed")
+    assert (row["result"], row["detail"]["reason"]) == ("failure", "engine_rejected")
+
+
+async def test_the_label_form_and_impact_carry_planning_lines_and_the_reserved_label(
+    swarm: SwarmRig,
+) -> None:
+    config_id = swarm.host.add_config("app-conf", labels={NAMESPACE_LABEL: "web", "tier": "a"})
+
+    edit = await swarm.sw.configs.label_form(ADMIN, ENV_A, config_id)
+    impact = await swarm.sw.configs.labels_impact(
+        ADMIN, ENV_A, config_id, label_form(tier="b", extra="1")
+    )
+
+    assert [(r.key, r.value) for r in edit.labels] == [("tier", "a")]
+    assert [(r.key, r.value) for r in edit.reserved] == [(NAMESPACE_LABEL, "web")]
+    assert (
+        edit.editable and len(edit.lines) == 2 and "namespace label cannot change" in edit.lines[1]
+    )
+    assert [(c.key, c.before, c.after) for c in impact.changes] == [
+        ("extra", None, "1"),
+        ("tier", "a", "b"),
+    ]
+    assert impact.version == edit.version and impact.unchanged is False
+
+
+async def test_a_standard_user_edits_labels_without_overwriting_a_value_shown_redacted(
+    swarm: SwarmRig,
+) -> None:
+    mine = await swarm.sw.config_actions.create(
+        STANDARD,
+        ENV_A,
+        form("mine", content="x", **label_form(**{API_TOKEN_KEY: SENTINEL})),
+    )
+    script_update(swarm, mine.id)
+    swarm.fresh()
+    shown = (await swarm.sw.configs.label_form(STANDARD, ENV_A, mine.id)).labels
+    version = swarm.host.configs[mine.id]["Version"]["Index"]
+
+    await swarm.sw.config_actions.update_labels(
+        STANDARD,
+        ENV_A,
+        mine.id,
+        form=label_form(**{API_TOKEN_KEY: shown[0].value, "tier": "b"}),
+        expected_version=version,
+    )
+
+    [(_, body)] = updates(swarm, mine.id)
+    assert shown[0].redacted and shown[0].value != SENTINEL
+    assert body["Labels"] == {API_TOKEN_KEY: SENTINEL, "tier": "b"}
+
+
+async def test_a_standard_user_guessing_a_hidden_label_value_sees_a_change_either_way(
+    swarm: SwarmRig,
+) -> None:
+    mine = await swarm.sw.config_actions.create(
+        STANDARD,
+        ENV_A,
+        form("mine", content="x", **label_form(**{API_TOKEN_KEY: SENTINEL})),
+    )
+    swarm.fresh()
+    shown = (await swarm.sw.configs.label_form(STANDARD, ENV_A, mine.id)).labels[0].value
+
+    guessed_right = await swarm.sw.configs.labels_impact(
+        STANDARD, ENV_A, mine.id, label_form(**{API_TOKEN_KEY: SENTINEL})
+    )
+    guessed_wrong = await swarm.sw.configs.labels_impact(
+        STANDARD, ENV_A, mine.id, label_form(**{API_TOKEN_KEY: "wrong"})
+    )
+    kept = await swarm.sw.configs.labels_impact(
+        STANDARD, ENV_A, mine.id, label_form(**{API_TOKEN_KEY: shown})
+    )
+
+    assert [(c.key, c.before, c.after) for c in guessed_right.changes] == [
+        (API_TOKEN_KEY, shown, shown)
+    ]
+    assert [c.key for c in guessed_wrong.changes] == [API_TOKEN_KEY]
+    assert guessed_right.unchanged is False and guessed_wrong.unchanged is False
+    assert kept.changes == () and kept.unchanged is True
+
+
+async def test_an_administrator_resubmitting_the_stored_hidden_value_changes_nothing(
+    swarm: SwarmRig,
+) -> None:
+    config_id = swarm.host.add_config("app-conf", labels={API_TOKEN_KEY: SENTINEL})
+
+    impact = await swarm.sw.configs.labels_impact(
+        ADMIN, ENV_A, config_id, label_form(**{API_TOKEN_KEY: SENTINEL})
+    )
+
+    assert impact.changes == () and impact.unchanged is True
+
+
+async def test_a_reader_of_a_config_cannot_edit_its_labels(swarm: SwarmRig) -> None:
+    config_id = swarm.host.add_config("b-visible")
+    await control(swarm.access, ResourceKey(ENV_B, "config", config_id), users=(STANDARD.user_id,))
+    swarm.fresh()
+    version = swarm.host.configs[config_id]["Version"]["Index"]
+
+    with pytest.raises(PermissionDenied):
+        await swarm.sw.config_actions.update_labels(
+            STANDARD, ENV_B, config_id, form=label_form(tier="b"), expected_version=version
+        )
+    with pytest.raises(PermissionDenied):
+        await swarm.sw.configs.label_form(STANDARD, ENV_B, config_id)
+
+    assert updates(swarm, config_id) == []
+
+
+async def test_a_templated_config_is_created_with_the_golang_templating_and_the_row_says_so(
+    swarm: SwarmRig,
+) -> None:
+    created = await swarm.sw.config_actions.create(
+        ADMIN, ENV_A, form("tpl", content="{{ .Node.Hostname }}", templating="golang")
+    )
+
+    [row] = await rows_of(swarm.db, "config_created")
+    [(_, body)] = swarm.host.create_bodies
+    swarm.fresh()
+    detail = await swarm.sw.configs.detail(ADMIN, ENV_A, created.id)
+    assert body["Templating"] == {"Name": "golang"}
+    assert row["detail"]["templating"] == "golang"
+    assert detail.templated is True
+
+
+@pytest.mark.parametrize("fields", [{"templating": "jinja"}, {"source": "driver"}])
+async def test_a_config_form_with_an_unknown_templating_or_a_driver_source_is_refused_unsent(
+    swarm: SwarmRig, fields: dict[str, str]
+) -> None:
+    with pytest.raises(SwarmObjectInvalid) as raised:
+        await swarm.sw.config_actions.create(ADMIN, ENV_A, form("tpl", content="x", **fields))
+
+    assert set(raised.value.fields) <= {"templating", "source"} and raised.value.fields
+    assert swarm.host.create_bodies == []

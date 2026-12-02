@@ -251,6 +251,7 @@ OPTION_CASES: list[tuple[str, dict[str, Any], str, str, str | None]] = [
 
 HOST_BACKED_ID = "host_backed_volume"
 SWARM_PLACEMENT_ID = "swarm_volume_placement"
+SECRET_DRIVER_ID = "secret_driver"
 
 
 @pytest.mark.parametrize(
@@ -269,7 +270,11 @@ def test_each_restricted_option_is_found_at_its_engine_path_and_form_field(
 def test_every_option_id_that_a_body_can_reveal_has_a_case_above() -> None:
     covered = {option for _, _, option, _, _ in OPTION_CASES}
 
-    assert set(OPTION_IDS) - covered == {HOST_BACKED_ID, SWARM_PLACEMENT_ID}
+    assert set(OPTION_IDS) - covered == {
+        HOST_BACKED_ID,
+        SWARM_PLACEMENT_ID,
+        SECRET_DRIVER_ID,
+    }
 
 
 @pytest.mark.parametrize("mode", ["host", "HOST", " Host ", "host\t", "\thost\n"])
@@ -714,5 +719,5 @@ def test_every_option_id_but_the_catch_all_names_the_engine_paths_it_covers(opti
     assert isinstance(option_form_fields(option), tuple)
 
 
-def test_the_option_vocabulary_has_thirty_four_ids_without_repeats() -> None:
-    assert len(OPTION_IDS) == len(set(OPTION_IDS)) == 34
+def test_the_option_vocabulary_has_thirty_five_ids_without_repeats() -> None:
+    assert len(OPTION_IDS) == len(set(OPTION_IDS)) == 35

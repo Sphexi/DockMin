@@ -21,7 +21,12 @@ from app.services.pull_credentials import (
     PullCredentialResolver,
     PullCredentials,
 )
-from app.services.service_restrictions import added_references, volume_placement_findings
+from app.services.service_restrictions import (
+    added_references,
+    constraints_of,
+    references,
+    volume_placement_findings,
+)
 from app.services.swarm import swarm_read
 
 __all__ = [
@@ -176,15 +181,26 @@ async def volume_reach(
     before: Mapping[str, Any] | None,
     spec: Mapping[str, Any],
     manager_node_id: str | None,
+    node_environment: int | None,
     slots: Mapping[str, Sequence[int]],
 ) -> tuple[list[Finding], dict[str, str]]:
-    """Apply the named-volume rule: the manager pin, then the container reach rule.
+    """Apply the named-volume rule: the node pin, then the container reach rule.
 
-    `access` raises ResourceNotFound or PermissionDenied when the caller lacks the level.
+    A pin to another node is inspected and authorised on that node's environment; every other
+    spec on `environment_id`. `access` raises ResourceNotFound or PermissionDenied when the
+    caller lacks the level.
+
+    A changed constraint set can move the service to a different host, where a name already
+    held refers to another volume, so every mount is then authorised again.
     """
-    findings = volume_placement_findings(before, spec, manager_node_id, slots=slots)
+    findings = volume_placement_findings(
+        before, spec, manager_node_id, node_environment, slots=slots
+    )
+    volume_environment = environment_id if node_environment is None else node_environment
     errors: dict[str, str] = {}
-    added = set(added_references(before, spec).volumes)
+    moved = before is None or constraints_of(before) != constraints_of(spec)
+    held = references(spec) if moved else added_references(before, spec)
+    added = set(held.volumes)
     mounts = entries_of(
         mapping_of(mapping_of(spec.get("TaskTemplate")).get("ContainerSpec")).get("Mounts")
     )
@@ -198,13 +214,13 @@ async def volume_reach(
         path = f"TaskTemplate.ContainerSpec.Mounts[{ordinal}].Source"
         read_only = mount.get("ReadOnly") is True
         try:
-            volume = await inspector.volume(environment_id, source)
+            volume = await inspector.volume(volume_environment, source)
         except ResourceNotFound:
             continue
         if (source, read_only, str(mount.get("Target") or "")) in added:
             try:
                 await access(
-                    ResourceKey(environment_id, "volume", source),
+                    ResourceKey(volume_environment, "volume", source),
                     "read" if read_only else "write",
                 )
             except (ResourceNotFound, PermissionDenied):

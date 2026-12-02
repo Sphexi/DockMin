@@ -25,7 +25,7 @@
 </div>
 {% endif %}
 {% if not administrator %}
-<p class="field__help">Host bind mounts, host networking, added capabilities, a custom runtime and the other administrator options are not available. A named volume needs the placement option "Run on this manager node".</p>
+<p class="field__help">Host bind mounts, host networking, added capabilities, a custom runtime and the other administrator options are not available. A named volume needs a placement option: "Run on this manager node", or "Run on node" for a node registered as an environment you can reach.</p>
 {% endif %}
 {{ service_form(false, "Create service") }}
 {% endblock %}

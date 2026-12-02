@@ -40,6 +40,7 @@ __all__ = [
     "constraints_of",
     "find_restricted_service",
     "parse_constraint",
+    "pinned_node",
     "pinned_to",
     "references",
     "volume_pin_exempt",
@@ -571,6 +572,16 @@ def pinned_to(spec: Mapping[str, Any], node_id: str) -> bool:
     return False
 
 
+def pinned_node(spec: Mapping[str, Any]) -> str | None:
+    """Return the one node id the constraints equate `node.id` to, or None."""
+    found: dict[str, str] = {}
+    for text in constraints_of(spec):
+        parsed = parse_constraint(text)
+        if parsed is not None and parsed[1] == "==" and parsed[0].casefold() == "node.id":
+            found.setdefault(parsed[2].casefold(), parsed[2])
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
 def volume_pin_exempt(before: Mapping[str, Any] | None, after: Mapping[str, Any]) -> bool:
     """Report whether after holds no named mount or constraint change relative to before.
 
@@ -588,12 +599,19 @@ def volume_placement_findings(
     before: Mapping[str, Any] | None,
     after: Mapping[str, Any],
     manager_node_id: str | None,
+    node_environment: int | None = None,
     *,
     slots: Mapping[str, Sequence[int]] | None = None,
 ) -> list[Finding]:
-    """Return one finding per named mount when the service is not pinned to this manager."""
+    """Return one finding per named mount unless the service is pinned to a node it can reach.
+
+    The manager is reachable by being the connected host; any other node only through the
+    environment registered for it, which `node_environment` carries once verified.
+    """
     volumes = references(after).volumes
     if not volumes or (manager_node_id is not None and pinned_to(after, manager_node_id)):
+        return []
+    if node_environment is not None and pinned_node(after) is not None:
         return []
     if volume_pin_exempt(before, after):
         return []

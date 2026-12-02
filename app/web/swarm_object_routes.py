@@ -1,5 +1,6 @@
 """Swarm config and secret pages."""
 
+import re
 from collections.abc import Mapping
 from typing import Annotated, Any, Final
 
@@ -11,21 +12,19 @@ from app.auth.dependencies import CurrentUser
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.assembly import (
-    Environments,
-    Swarm,
-    SwarmServices,
-)
+from app.services.assembly import Environments
 from app.services.host_objects import (
     DEFAULT_PAGE_SIZE,
 )
 from app.services.object_locks import ObjectBusy
+from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_configs import (
     CONTENT_FIELD,
     MAX_CONFIG_BYTES,
     MAX_SECRET_BYTES,
     VALUE_FIELD,
     ObjectKind,
+    ObjectLabelForm,
     SwarmConfigActions,
     SwarmConfigQueries,
     SwarmObjectChangedSinceReview,
@@ -38,12 +37,14 @@ from app.services.swarm_configs import (
     SwarmSecretQueries,
     redisplay,
 )
+from app.services.swarm_object_forms import MAX_DRIVER_OPTIONS
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import (
     ACCESS_REMOVED,
     ACCESS_SAVED,
     CURSOR_MAX,
+    FORM_ROW,
     ROW_CAP,
     AccessData,
     DigestField,
@@ -80,6 +81,7 @@ from app.web.swarm_routes import (
     removal_flash,
     swarm_path,
     swarm_router,
+    version_of,
     whole_number,
 )
 from app.web.templating import is_htmx_request
@@ -93,6 +95,13 @@ router = swarm_router()
 OBJECT_TABLES: Final = "swarm/objects/_tables.html"
 OBJECT_DETAIL: Final = "swarm/objects/_detail.html"
 UPLOAD_FIELD: Final = "upload"
+CREATE_FIELDS: Final = frozenset({"name", "rows", "templating", "source", "driver"})
+LABEL_FORM_FIELDS: Final = frozenset({"stage", "rows", "expected_version"})
+DRIVER_ROW: Final = re.compile(r"driver-opt-[0-9]{1,4}-(key|value)")
+DRIVER_ROWS_MAX: Final = 2 * ROW_CAP
+MIN_OPTION_ROWS: Final = 2
+ADD_ROWS: Final = frozenset({"label", "driver-opt"})
+LABELS_CHANGED: Final = "Labels changed. Services using it keep running; no task is replaced."
 OBJECT_COLUMNS: Final = (
     Column("name", "Name", sortable=True),
     Column("stack", "Stack", sortable=True, optional=True),
@@ -120,12 +129,27 @@ async def _read_object_form(
 ) -> tuple[dict[str, str], bytes | None]:
     """Read the create form and the one uploaded file, taking at most the limit and one byte."""
     field = CONTENT_FIELD if kind == "config" else VALUE_FIELD
-    values = await read_form(request, frozenset({"name", field, "rows"}))
-    upload = (await request.form()).get(UPLOAD_FIELD)
+    values = await read_form(request, CREATE_FIELDS | {field})
+    posted = await request.form()
+    if kind == "secret":
+        taken = 0
+        for key, value in posted.items():
+            if taken < DRIVER_ROWS_MAX and DRIVER_ROW.fullmatch(key) and isinstance(value, str):
+                values[key] = value
+                taken += 1
+    upload = posted.get(UPLOAD_FIELD)
     if isinstance(upload, UploadFile) and upload.filename:
         limit = MAX_CONFIG_BYTES if kind == "config" else MAX_SECRET_BYTES
         return values, await upload.read(limit + 1)
     return values, None
+
+
+def _option_rows(values: Mapping[str, str], *, add: bool) -> int:
+    """Return how many driver option rows the form shows."""
+    indices = [int(key.split("-")[2]) for key in values if DRIVER_ROW.fullmatch(key)]
+    used = max(indices, default=-1) + 1
+    shown = max(MIN_OPTION_ROWS, used) + (2 if add else 0)
+    return max(min(shown, MAX_DRIVER_OPTIONS), used)
 
 
 def _object_failure(
@@ -264,6 +288,9 @@ def _register_objects(kind: ObjectKind) -> None:
                 region=None,
             )
         shown = redisplay(kind, values)
+        row_errors = dict(errors)
+        if "driver_options" in errors:
+            row_errors["driver-opts"] = errors["driver_options"]
         return page_response(
             request,
             "swarm/objects/new.html",
@@ -273,9 +300,14 @@ def _register_objects(kind: ObjectKind) -> None:
                 "context": context,
                 "values": shown,
                 "errors": errors,
+                "row_errors": row_errors,
                 "banner": banner,
                 "reenter": reenter,
+                "reenter_options": kind == "secret"
+                and any(DRIVER_ROW.fullmatch(key) and value for key, value in values.items()),
                 "label_count": row_count(shown, "label", add=adding == "label"),
+                "option_count": _option_rows(shown, add=adding == "driver-opt"),
+                "option_cap": MAX_DRIVER_OPTIONS,
                 "row_cap": ROW_CAP,
                 "max_kib": context.max_bytes // 1024,
                 "submit_href": _object_name(request, kind, "create", environment_id=environment_id),
@@ -323,7 +355,7 @@ def _register_objects(kind: ObjectKind) -> None:
                 reenter=kind == "secret" and bool(values.get(VALUE_FIELD) or uploaded),
             )
 
-        if values.get("rows") == "label":
+        if values.get("rows") in ADD_ROWS:
             return await again({}, 200)
         try:
             created = await _object_actions(swarm, kind).create(
@@ -527,6 +559,159 @@ def _register_objects(kind: ObjectKind) -> None:
             request,
             _object_name(request, kind, "list", environment_id=environment_id),
             [removal_flash(f"{kind}_removed")],
+        )
+
+    def labels_page(
+        request: Request,
+        form: ObjectLabelForm,
+        values: Mapping[str, str],
+        errors: Mapping[str, str],
+        *,
+        adding: bool = False,
+        status_code: int = 200,
+    ) -> Response:
+        return page_response(
+            request,
+            "swarm/objects/labels_edit.html",
+            {
+                "kind": kind,
+                "form": form,
+                "values": values,
+                "errors": errors,
+                "label_count": row_count(values, "label", add=adding),
+                "row_cap": ROW_CAP,
+                "post_href": _object_name(
+                    request,
+                    kind,
+                    "labels_run",
+                    environment_id=form.environment_id,
+                    object_id=form.id,
+                ),
+                "detail_href": _object_name(
+                    request, kind, "detail", environment_id=form.environment_id, object_id=form.id
+                ),
+            },
+            status_code,
+        )
+
+    def labels_problem(
+        request: Request,
+        swarm: SwarmServices,
+        actor: Principal,
+        error: Exception,
+        environment_id: int,
+        object_id: str,
+        review: bool,
+    ) -> Response:
+        return problem_page(
+            request,
+            heading="Edit labels",
+            failure=_object_failure(error, swarm, actor, kind),
+            back_href=_object_name(
+                request, kind, "detail", environment_id=environment_id, object_id=object_id
+            ),
+            back_label=f"Back to the {kind}",
+            review_href=(
+                _object_name(
+                    request, kind, "labels", environment_id=environment_id, object_id=object_id
+                )
+                if review
+                else None
+            ),
+            region=None,
+        )
+
+    @router.get(
+        f"/{plural}/{{object_id}}/labels", response_class=HTMLResponse, name=named("labels")
+    )
+    async def labels_edit(
+        object_id: ObjectId,
+        request: Request,
+        swarm: Swarm,
+        actor: CurrentUser,
+        environment_id: PathId,
+    ) -> Response:
+        """Show the label editor with the labels the object has; write holders only."""
+        try:
+            form = await _queries(swarm, kind).label_form(actor, environment_id, object_id)
+        except ACTION_ERRORS as error:
+            return labels_problem(request, swarm, actor, error, environment_id, object_id, False)
+        values: dict[str, str] = {}
+        for index, label in enumerate(form.labels):
+            values[f"label-{index}-key"] = label.key
+            values[f"label-{index}-value"] = label.value
+        return labels_page(request, form, values, {})
+
+    @router.post(
+        f"/{plural}/{{object_id}}/labels", response_class=HTMLResponse, name=named("labels_run")
+    )
+    async def labels_submit(
+        object_id: ObjectId,
+        request: Request,
+        swarm: Swarm,
+        actor: CurrentUser,
+        environment_id: PathId,
+    ) -> Response:
+        """Review the edited labels, add rows to the editor, or apply the reviewed labels."""
+        values = await read_form(request, LABEL_FORM_FIELDS)
+        if values.get("stage") == "apply":
+            try:
+                changed = await _object_actions(swarm, kind).update_labels(
+                    actor,
+                    environment_id,
+                    object_id,
+                    form=values,
+                    expected_version=version_of(values.get("expected_version", ""), kind),
+                )
+            except ACTION_ERRORS as error:
+                return labels_problem(request, swarm, actor, error, environment_id, object_id, True)
+            text = (
+                f"Nothing changed: the {kind} already has these labels."
+                if changed.unchanged
+                else LABELS_CHANGED
+            )
+            return redirect(
+                request,
+                _object_name(
+                    request, kind, "detail", environment_id=environment_id, object_id=object_id
+                ),
+                [Flash("ok", text)],
+            )
+        try:
+            form = await _queries(swarm, kind).label_form(actor, environment_id, object_id)
+        except ACTION_ERRORS as error:
+            return labels_problem(request, swarm, actor, error, environment_id, object_id, False)
+        if not form.editable:
+            return labels_page(request, form, values, {}, status_code=409)
+        if values.get("rows") == "label":
+            return labels_page(request, form, values, {}, adding=True)
+        try:
+            impact = await _queries(swarm, kind).labels_impact(
+                actor, environment_id, object_id, values
+            )
+        except ValidationFailed as invalid:
+            return labels_page(request, form, values, invalid.fields, status_code=400)
+        except ACTION_ERRORS as error:
+            return labels_problem(request, swarm, actor, error, environment_id, object_id, False)
+        return page_response(
+            request,
+            "swarm/objects/labels_confirm.html",
+            {
+                "kind": kind,
+                "impact": impact,
+                "carried": [
+                    (key, value) for key, value in values.items() if FORM_ROW.fullmatch(key)
+                ],
+                "edit_href": _object_name(
+                    request, kind, "labels", environment_id=environment_id, object_id=object_id
+                ),
+                "detail_href": _object_name(
+                    request, kind, "detail", environment_id=environment_id, object_id=object_id
+                ),
+                "run_href": _object_name(
+                    request, kind, "labels_run", environment_id=environment_id, object_id=object_id
+                ),
+            },
         )
 
     def access_href(request: Request, environment_id: int, object_id: str) -> str:

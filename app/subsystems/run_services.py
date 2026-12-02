@@ -17,7 +17,6 @@ from app.services.assembly import (
     build_pull_credentials,
     build_replaced_images,
     build_stack_services,
-    build_swarm_services,
 )
 from app.services.authorisation import Authoriser
 from app.services.container_actions import ContainerActionService
@@ -28,8 +27,10 @@ from app.services.images import ImageActionService
 from app.services.object_inspector import EngineObjectInspector, HostClients
 from app.services.replaced_images import ReplacedImages
 from app.services.stacks import StackService
+from app.services.swarm_assembly import build_swarm_services
 from app.services.swarm_services import SwarmServiceActions
 from app.services.swarm_stack_actions import SwarmStackActions
+from app.services.swarm_stack_restart import SwarmStackRestart
 from app.subsystems.base import RunContext, SubsystemDeps
 from app.subsystems.selectors import SelectorKind, authorise_selector, parse_selector_text
 
@@ -43,7 +44,8 @@ class RunServices:
 
     `stacks` and `swarm_stack_actions` are None without a Compose runtime. `image_actions`,
     `updates`, `recreation` and `replaced` are None unless the run asked for images;
-    `service_actions` and `pull_credentials` unless it asked for Swarm.
+    `service_actions` and `pull_credentials` unless it asked for Swarm; `swarm_stack_restart`
+    unless it asked for Swarm services.
     """
 
     hosts: HostClients
@@ -57,6 +59,7 @@ class RunServices:
     service_actions: SwarmServiceActions | None = None
     swarm_stack_actions: SwarmStackActions | None = None
     pull_credentials: BindingPullCredentials | None = None
+    swarm_stack_restart: SwarmStackRestart | None = None
 
 
 def run_services(
@@ -66,6 +69,7 @@ def run_services(
     stacks: bool = True,
     images: bool = False,
     swarm: bool = False,
+    swarm_services: bool = False,
     self_identity: SelfIdentitySource | None = None,
 ) -> RunServices:
     """Build the run's services on its session and recorder, taking locks through its registry.
@@ -74,7 +78,9 @@ def run_services(
     Pass `stacks=False` when the handler never runs a Compose stack operation. With `images` the
     run also gets image pulls, update checks and container recreation; with `swarm` the Swarm
     service and stack operations and the bound-credential resolver. Either raises RunFailed
-    `registry_runtime_missing` when the application has no registry runtime. `self_identity`
+    `registry_runtime_missing` when the application has no registry runtime. `swarm_services`
+    builds the force-update path and the Swarm stack restart, which resolve no credential and
+    need no registry runtime. `self_identity`
     is handed to every service that refuses to act on the container dockmin runs in.
     """
     registries = deps.registries
@@ -113,9 +119,10 @@ def run_services(
         stack_service = stack_parts.actions if stacks else None
         swarm_stack_actions = stack_parts.swarm_actions if swarm else None
     service_actions = None
+    swarm_stack_restart = None
     pull_credentials = None
-    if swarm and registries is not None:
-        service_actions = build_swarm_services(
+    if swarm or swarm_services:
+        built = build_swarm_services(
             context.db,
             deps.database,
             deps.auth,
@@ -125,8 +132,11 @@ def run_services(
             inspector,
             context.activity,
             self_identity,
-        ).service_actions
-        pull_credentials = build_pull_credentials(context.db, deps.auth, registries)
+        )
+        service_actions = built.service_actions
+        swarm_stack_restart = built.stack_restart if swarm_services else None
+        if swarm and registries is not None:
+            pull_credentials = build_pull_credentials(context.db, deps.auth, registries)
     if not images or registries is None:
         return RunServices(
             hosts,
@@ -136,6 +146,7 @@ def run_services(
             service_actions=service_actions,
             swarm_stack_actions=swarm_stack_actions,
             pull_credentials=pull_credentials,
+            swarm_stack_restart=swarm_stack_restart,
         )
     image_services = build_image_services(
         context.db,
@@ -176,6 +187,7 @@ def run_services(
         service_actions=service_actions,
         swarm_stack_actions=swarm_stack_actions,
         pull_credentials=pull_credentials,
+        swarm_stack_restart=swarm_stack_restart,
     )
 
 

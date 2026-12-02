@@ -18,9 +18,12 @@ Messages from the Swarm Compose file checks: object names, translation, refused 
 |---|---|---|
 | `A Swarm service cannot clear the image command.` | A present, empty `command` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
 | `Set this variable; a variable without a value is not supported.` | An `environment` entry without a value (`- NAME`) | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
-| `Job services have no Swarm stack form.` | `deploy.mode` is `replicated-job` or `global-job` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
+| `Must be replicated, global, replicated-job or global-job.` | `deploy.mode` has another value | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
+| `A job service has no update or rollback configuration.` | `deploy.update_config` or `deploy.rollback_config` on a `replicated-job` or `global-job` service | Remove the key |
+| `Must be an operating system and an architecture, such as linux/amd64.` | `platform` that is not two parts, such as a variant `linux/arm/v7` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
+| `The operating system and architecture can use a-z, 0-9 and '_' only.` | A `platform` part outside `a-z`, `0-9` and `_` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
 | `A service can run at most {N} replicas.` | `deploy.replicas` is above 100 for a standard user, above 1000 for an administrator | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
-| `Replicas apply only to replicated mode.` | `deploy.replicas` with mode `global` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
+| `Replicas apply only to replicated modes.` | `deploy.replicas` with mode `global` or `global-job` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
 | `Must be a single port from 1 to 65535.` | A port range in `ports` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
 | `Use deploy.restart_policy alone.` | `restart` and `deploy.restart_policy` together | Use `deploy.restart_policy` alone |
 | `test and disable can't be set at the same time.` | `healthcheck` has `test` and `disable: true` | [Translation of the Compose file](Usage-Stacks-Swarm-Compose-File#translation-of-the-compose-file) |
@@ -52,9 +55,7 @@ Refused for everyone, administrators included. The message names the Compose pat
 | `Only the overlay driver is supported for a Swarm network.` | A network `driver` other than `overlay` | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `Address pool options have no Swarm form.` | Network `ipam.options` | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `Auxiliary addresses have no Swarm form.` | Network `ipam.config[].aux_addresses` | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
-| `Templating has no Swarm form.` | `template_driver` on a config or secret | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `a secret value must come from a secret variable, not from the file.` | Secret `content` | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
-| `Secret drivers have no Swarm form.` | Secret `driver` or `driver_opts` | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `dockmin cannot read other files on the server for a stack.` | Config or secret `file` spelled in another case | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `a config must be read from a plain file.` | A config `file` names a secret file | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
 | `a secret must be read from a secret file.` | A secret `file` names a plain file | [Refused keys](Usage-Stacks-Swarm-Compose-File#refused-keys) |
@@ -76,6 +77,11 @@ Refused for everyone, administrators included. The message names the Compose pat
 | `This config contains the value of a secret variable, which every reader of configs would see.` | Config content holds a secret value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `This value contains the value of a secret variable, which every reader of services would see.` | A service specification string other than an environment value holds a secret value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `Content must be from 1 byte to 128 KiB.` / `A secret must be from 1 byte to 64 KiB.` | A config or secret outside its size range | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `Must be golang.` | `template_driver` on a config or secret with another value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `Must be a secret driver name.` | Secret `driver` that is not a driver name | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `Use either a driver or environment.` | A secret with `driver` and `environment` or a secret file | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `Set a driver for the options.` | Secret `driver_opts` without `driver` | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `Only administrators may use secret drivers.` | A standard user's secret with `driver` or `driver_opts` | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 
 ## Networks and volumes
 
@@ -89,6 +95,9 @@ Refused for everyone, administrators included. The message names the Compose pat
 | Message | Cause | Fix |
 |---|---|---|
 | `Network {name} already exists and does not belong to this stack.` | The stack declares a network that exists without the stack's namespace label | See [Objects that already exist](Usage-Stacks-Swarm-Compose-File-Resources#objects-that-already-exist) |
+| `A service cannot change between {old} and {new} mode. Remove it from the file, redeploy with orphan removal, then add it again.` | A redeploy changes a service between `replicated`, `global`, `replicated-job` and `global-job` | Follow the message, or keep the mode |
+| `No environment you can reach is registered for this node.` | A standard user's service mounts a named volume and is pinned with `node.id` to a node that no environment the user can reach verifies as. Shown at the service's `deploy.placement.constraints` | [Node environment](Usage-Swarm-Services-Create-Restrictions#node-environment) |
+| `More than one environment is registered for this node.` | Two environments verify as the pinned node. Activity reason `node_environment_ambiguous` | Remove one of the two environments, or pin to another node |
 
 ## Existing objects and port collisions
 

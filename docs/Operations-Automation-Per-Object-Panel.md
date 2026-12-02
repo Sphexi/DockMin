@@ -63,8 +63,8 @@ An automation is listed when all of these hold:
   |---|---|---|
   | Container | Container names | `container-health-checker`, `stack-restarter`, `container-updater`, `container-log-exporter`, `webhook-receiver` |
   | Compose stack | Stack names | The same five types |
-  | Swarm stack | Stack names | `container-updater`, `container-log-exporter`, `webhook-receiver` |
-  | Swarm service | Service names | `container-updater`, `container-log-exporter`, `webhook-receiver` |
+  | Swarm stack | Stack names | `stack-restarter`, `container-updater`, `container-log-exporter`, `webhook-receiver` |
+  | Swarm service | Service names | `stack-restarter`, `container-updater`, `container-log-exporter`, `webhook-receiver` |
 
 - It does not already name the object. Stack names are compared ignoring case.
 - It names fewer than 20 targets, and the object's name passes the name rules of the target kind ([Targets](Operations-Automation-Targets#targets)).

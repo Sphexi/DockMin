@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import app.docker_engine.resources as engine_resources
+import app.docker_engine.swarm_resources as swarm_resources
 import app.services.environment_snapshots as snapshot_module
 from app.crypto.vault import Vault
 from app.db.engine import Database
@@ -1026,7 +1027,7 @@ async def test_a_manager_counts_the_union_of_compose_projects_and_swarm_namespac
 async def test_a_namespace_list_over_its_cap_leaves_only_the_stack_count_unknown(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(engine_resources, "STACK_NAMESPACES_BYTES", 64)
+    monkeypatch.setattr(swarm_resources, "STACK_NAMESPACES_BYTES", 64)
     engine = manager_engine(
         namespaces=namespace_services("shop", "blog", "mail"), projects=project_rows("shop")
     )

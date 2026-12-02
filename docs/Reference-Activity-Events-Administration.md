@@ -234,7 +234,7 @@ An action refused because it would stop the container dockmin runs in, or take a
 | Networks and volumes | `network_disconnected`, `volume_removed`, `volume_export_started`, `volume_imported` |
 | Export | `stack_export_started`, `container_export_started` |
 | Stacks | `stack_deployed`, `stack_redeployed`, `stack_stopped`, `stack_restarted`, `stack_removed` |
-| Swarm | `service_updated`, `service_scaled`, `service_force_updated`, `service_rolled_back`, `service_removed`, `node_availability_changed` |
+| Swarm | `service_updated`, `service_scaled`, `service_force_updated`, `service_rolled_back`, `service_removed`, `node_availability_changed`, `node_removed` |
 
 A subsystem skips such a target before acting; the run counts the skip ([Automation](Operations-Automation)).
 

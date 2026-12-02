@@ -16,11 +16,10 @@ from app.services.assembly import (
     JobServices,
     Stacks,
     StackServices,
-    Swarm,
-    SwarmServices,
 )
 from app.services.automation_rules import PanelRules
 from app.services.containers import AccessPanel
+from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_stacks import ManagedStackDetail
 from app.web.activity_routes import (
     ACCESS_ACTIVITY,

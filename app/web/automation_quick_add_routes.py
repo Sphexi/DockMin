@@ -21,7 +21,6 @@ from app.services.assembly import (
     get_engine_runtime,
     get_object_inspector,
     get_stack_services,
-    get_swarm_services,
 )
 from app.services.authorisation import ObjectInspector
 from app.services.automation_quick_add import (
@@ -37,6 +36,7 @@ from app.services.object_inspector import (
     ObjectTooLarge,
 )
 from app.services.stack_document import STACK_NAME, SWARM_STACK_NAME
+from app.services.swarm_assembly import get_swarm_services
 from app.web.automation_routes import (
     FIELD_MAX,
     RETURN_MAX,

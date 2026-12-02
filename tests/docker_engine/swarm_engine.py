@@ -195,6 +195,13 @@ class SwarmEngine(ContainerEngine):
     def add_log(self, task_id: str, ts: str, text: str, stream: str = "out") -> None:
         self.logs.setdefault(task_id, []).append((ts, text, stream))
 
+    def complete_task(self, task_id: str) -> None:
+        """Mark a task as having run to completion."""
+        task = self.tasks[task_id]
+        task["DesiredState"] = "complete"
+        task["Status"]["State"] = "complete"
+        task["Status"]["Message"] = "finished"
+
     def service_tasks(self, service_id: str) -> list[str]:
         return [t for t, v in self.tasks.items() if v["ServiceID"] == service_id]
 
@@ -308,7 +315,19 @@ class SwarmEngine(ContainerEngine):
             mine = [t for t in self.tasks.values() if t["ServiceID"] == service["ID"]]
             desired = [t for t in mine if t["DesiredState"] == "running"]
             running = [t for t in desired if t["Status"]["State"] == "running"]
-            out["ServiceStatus"] = {"RunningTasks": len(running), "DesiredTasks": len(desired)}
+            counts = {"RunningTasks": len(running), "DesiredTasks": len(desired)}
+            mode = service.get("Spec", {}).get("Mode", {})
+            if "ReplicatedJob" in mode:
+                counts["DesiredTasks"] = mode["ReplicatedJob"].get("TotalCompletions", 1)
+            elif "GlobalJob" in mode:
+                counts["DesiredTasks"] = sum(
+                    1 for n in self.nodes.values() if n["Spec"]["Availability"] == "active"
+                )
+            if "ReplicatedJob" in mode or "GlobalJob" in mode:
+                counts["CompletedTasks"] = sum(
+                    1 for t in mine if t["Status"]["State"] == "complete"
+                )
+            out["ServiceStatus"] = counts
         else:
             out["ServiceStatus"] = None
         return out
@@ -500,11 +519,15 @@ class SwarmEngine(ContainerEngine):
                 return json_reply({"message": "engine detail"}, self.create_status)
             if any(o["Spec"]["Name"] == spec["Name"] for o in table.values()):
                 return json_reply({"message": "already exists"}, 409)
+            if "Data" not in spec and "Driver" not in spec:
+                return json_reply({"message": "data is required"}, 400)
             number = self._next()
             object_id = swarm_id("c" if config else "x", number)
-            table[object_id] = _object(
-                object_id, number, spec["Name"], spec.get("Labels"), base64.b64decode(spec["Data"])
-            )
+            data = base64.b64decode(spec["Data"]) if "Data" in spec else None
+            table[object_id] = _object(object_id, number, spec["Name"], spec.get("Labels"), data)
+            for key in ("Templating", "Driver"):
+                if key in spec:
+                    table[object_id]["Spec"][key] = spec[key]
             return json_reply({"ID": object_id}, 201)
         found = self._resolve(table, parts[1])
         if found is None:

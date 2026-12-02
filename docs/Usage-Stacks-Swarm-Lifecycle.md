@@ -69,7 +69,8 @@ The sequence of a deploy or redeploy:
 - A service already holds the specification when it equals the file's definition, image included, once the Engine's own defaults (`Isolation: default`, `Runtime: container`) are set aside and a network written by name in one and by id in the other counts as equal. The force-update counter is kept as the service holds it.
 - Only services that differ are sent, so the others keep their previous configuration, which the service page's `Roll back` uses.
 - Swarm replaces a service's running tasks where its task definition changed, rolling according to the service's update configuration. Convergence continues after the job ends; the stack page shows running and desired counts read from the cluster when it loads.
-- A change of mode between replicated and global is refused before anything changes.
+- A change between `replicated`, `global`, `replicated-job` and `global-job` mode is refused before anything changes: `A service cannot change between {old} and {new} mode. Remove it from the file, redeploy with orphan removal, then add it again.`
+- An unchanged job service is not sent and does not run again. A job service whose definition changed is sent, and Swarm runs it again. Docker fills a restart policy on a job that has none; dockmin compares an omitted `restart_policy` or `update_config` key with Docker's default as equal, so a partial setting does not make an unchanged service differ.
 - A redeploy of a stack that holds objects named by the Docker command line (an adopted stack) replaces every service's tasks, because the command line writes an empty privileges block that dockmin's specification does not.
 - Redeploy and remove are refused when they would change the Swarm service that runs the container dockmin runs in ([Swarm services](Usage-Swarm-Services#dockmins-own-service)).
 
@@ -88,6 +89,7 @@ Result of a deploy or redeploy:
 | Networks | To create; to remove |
 | Configs, secrets | To create; to remove; kept (with the reason `used by a service that stays`) |
 | Services | To create; to update (`Swarm replaces a service's running tasks where its task definition changed`); to remove; kept because the file no longer declares them |
+| Jobs that run again | Each job service the redeploy sends because its definition or image changed. Absent when none runs again |
 | Remove services no longer in the file | Chosen with `Review removing them as well`, and back with `Review keeping them instead`. Default: the services keep running |
 | Images that change | Per service: `Service`, `Now`, `After`; `not pinned to a digest` where the lookup failed |
 | Unpinned references | Listed |

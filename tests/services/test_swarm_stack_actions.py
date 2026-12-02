@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import pytest
+import yaml
 
 import app.services.swarm_stack_actions as actions_module
 from app.auth.errors import PermissionDenied, ResourceNotFound
@@ -37,8 +38,11 @@ from tests.object_support import drain_background
 from tests.stack_support import Rig, wait_job
 from tests.support import present
 from tests.swarm_stack_support import (
+    CONFIG_VALUE,
+    CONFIG_VARIABLE,
     NAME,
     NAMESPACE_LABEL,
+    PLAIN_IMAGE,
     SECRET_VALUE,
     StackDaemon,
     compose_commands,
@@ -208,6 +212,50 @@ class TestCreateAndDeploy:
         ]
 
         assert sent == [SECRET_VALUE.encode()]
+
+
+def driver_file() -> str:
+    return yaml.safe_dump(
+        {
+            "services": {"web": {"image": PLAIN_IMAGE, "configs": ["cfg"], "secrets": ["sec"]}},
+            "configs": {"cfg": {"environment": CONFIG_VARIABLE, "template_driver": "golang"}},
+            "secrets": {"sec": {"driver": "vault", "driver_opts": {"path": "kv/web"}}},
+        }
+    )
+
+
+def driver_variables() -> list[Any]:
+    return stack_support.form_variables((CONFIG_VARIABLE, CONFIG_VALUE, False))
+
+
+class TestTemplatingAndSecretDrivers:
+    async def test_an_administrators_templated_config_and_driver_backed_secret_are_created_as_such(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        await create_stack(swarm_stack_rig, driver_file(), driver_variables())
+
+        view = await deploy_stack(swarm_stack_rig)
+
+        assert view.state == "succeeded", view.outcome
+        [config] = [b for kind, b in stack_daemon.create_bodies if kind == "configs"]
+        [secret] = [b for kind, b in stack_daemon.create_bodies if kind == "secrets"]
+        assert config["Templating"] == {"Name": "golang"}
+        assert "Data" not in secret and "Templating" not in secret
+        assert secret["Driver"] == {"Name": "vault", "Options": {"path": "kv/web"}}
+        [row] = await rows(swarm_stack_rig, "stack_deployed")
+        assert row["detail"]["restricted"] == "secret_driver"
+
+    async def test_a_standard_users_secret_driver_is_refused_at_its_key_and_nothing_is_created(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        with pytest.raises(StackRejected) as raised:
+            await create_stack(
+                swarm_stack_rig, driver_file(), driver_variables(), name="Mine", who=STANDARD
+            )
+
+        assert "secrets.sec.driver" in raised.value.fields
+        assert raised.value.restricted == ("secret_driver",)
+        assert await count(swarm_stack_rig, "stack") == 0 and stack_daemon.mutating() == []
 
 
 class TestRedeploy:

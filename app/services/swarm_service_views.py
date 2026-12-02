@@ -237,6 +237,7 @@ class ServiceRow:
     short_id: str
     name: str
     mode: str
+    mode_type: str
     replicas: int | None
     running: int | None
     desired: int | None
@@ -285,9 +286,11 @@ class ServiceDetail:
     updated_at: datetime | None
     version: int
     mode: str
+    mode_type: str
     replicas: int | None
     running: int | None
     desired: int | None
+    completed: int | None
     image: str
     image_display: str
     digest_pinned: bool
@@ -385,6 +388,7 @@ class ForceImpact:
     running_tasks: int
     nodes: tuple[NodeCount, ...]
     nodes_more: int
+    is_job: bool = False
 
 
 @dataclass(frozen=True, slots=True)

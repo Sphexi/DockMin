@@ -45,8 +45,8 @@ SELECTOR_OF_OBJECT = {
 TAKERS = {
     "container": SUBSYSTEM_NAMES,
     "stack": SUBSYSTEM_NAMES,
-    "swarm_stack": (UPDATER, WEBHOOK, EXPORTER),
-    "service": (UPDATER, WEBHOOK, EXPORTER),
+    "swarm_stack": (UPDATER, WEBHOOK, RESTARTER, EXPORTER),
+    "service": (UPDATER, WEBHOOK, RESTARTER, EXPORTER),
 }
 OFFERED = frozenset(
     (kind, subsystem, SELECTOR_OF_OBJECT[kind])

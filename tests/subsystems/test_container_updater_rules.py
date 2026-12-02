@@ -217,11 +217,11 @@ OFFERED = [
     (ContainerHealthChecker, "environment"),
     (StackRestarter, "container"),
     (StackRestarter, "stack"),
+    (StackRestarter, "service"),
 ]
 NOT_OFFERED_KINDS = [
     (ContainerUpdater, "environment"),
     (ContainerHealthChecker, "service"),
-    (StackRestarter, "service"),
     (StackRestarter, "environment"),
     (StackRestarter, "labels"),
 ]
@@ -244,10 +244,10 @@ def test_each_automation_refuses_the_target_kinds_it_cannot_act_on(
     assert refused.value.fields["target_selector"] == NOT_OFFERED
 
 
-def test_only_the_updater_acts_on_swarm_stacks() -> None:
+def test_the_updater_and_the_restarter_act_on_swarm_stacks() -> None:
     assert ContainerUpdater.stack_kinds == {"compose", "swarm"}
     assert ContainerHealthChecker.stack_kinds == {"compose"}
-    assert StackRestarter.stack_kinds == {"compose"}
+    assert StackRestarter.stack_kinds == {"compose", "swarm"}
 
 
 def test_the_notes_of_targets_that_act_on_nothing_are_cut_at_a_name_boundary() -> None:

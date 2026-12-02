@@ -3,11 +3,13 @@
 import io
 import re
 from html import unescape
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
+from app.services.swarm_node_environments import NodeEnvironmentChoice
 from app.services.swarm_service_queries import SwarmServiceQueries
 from app.services.swarm_service_views import ServiceInvalid
 from app.services.swarm_services import SwarmServiceActions
@@ -662,3 +664,58 @@ async def test_the_stack_list_reads_the_engine_the_same_number_of_times_for_any_
     await standard_client.get(f"{base}/stacks")
 
     assert len(swarm_host.requests) == one
+
+
+NODE_ID = "n" * 25
+JOB_MODE = {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 2}}
+
+
+def choose_nodes(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    async def choices(self: SwarmServiceQueries, actor: Any, environment_id: int) -> Any:
+        return tuple(NodeEnvironmentChoice(NODE_ID, 10 + n, name) for n, name in enumerate(names))
+
+    monkeypatch.setattr(SwarmServiceQueries, "node_choices", choices)
+
+
+async def test_the_form_lists_each_node_environment_and_the_chosen_node_becomes_a_pin(
+    admin_client: AsyncClient,
+    world: World,
+    swarm_host: SwarmEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    choose_nodes(monkeypatch, "worker-a", "worker-b")
+
+    page = await admin_client.get(f"{base_of(world)}/services/new")
+    service_id = await create_through_the_form(admin_client, world, run_on_node=NODE_ID)
+
+    assert re.findall(r'<option value="n{25}"[^>]*>([^<]+)</option>', page.text) == [
+        "worker-a",
+        "worker-b",
+    ]
+    placement = swarm_host.services[service_id]["Spec"]["TaskTemplate"]["Placement"]
+    assert placement["Constraints"] == [f"node.id=={NODE_ID}"]
+
+
+async def test_the_form_has_no_node_choice_when_no_node_is_registered(
+    admin_client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    choose_nodes(monkeypatch)
+
+    page = await admin_client.get(f"{base_of(world)}/services/new")
+
+    assert 'name="run_on_node"' not in page.text
+
+
+async def test_a_job_force_update_says_the_job_runs_again_and_its_detail_counts_completions(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    job = swarm_host.add_service({**plain_spec("batch"), "Mode": JOB_MODE})
+    service = swarm_host.add_service(plain_spec("web"))
+
+    job_page = await admin_client.get(f"{base_of(world)}/services/{job}/force-update")
+    service_page = await admin_client.get(f"{base_of(world)}/services/{service}/force-update")
+    detail = await admin_client.get(f"{base_of(world)}/services/{job}")
+
+    assert "The job runs again." in job_page.text
+    assert "The job runs again." not in service_page.text
+    assert "0 of 2 completed" in detail.text

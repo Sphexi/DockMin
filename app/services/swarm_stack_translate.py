@@ -1,26 +1,20 @@
 """Translation of a resolved Compose model into Swarm networks, configs, secrets and services."""
 
 import copy
-import hashlib
-import ipaddress
-import posixpath
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final, Literal
 
 from app.auth.errors import ValidationFailed
+from app.docker_engine.swarm_resources import SecretDriver
 from app.services.access import RESERVED_LABELS, SWARM_NAMESPACE_LABEL
 from app.services.container_restrictions import is_blank
 from app.services.container_spec import (
-    CAPABILITIES,
-    DNS_LABEL,
     MAX_COMMAND_CHARS,
     MAX_ENV_CHARS,
     MAX_LABEL_CHARS,
-    USER_PATTERN,
     parse_image,
 )
 from app.services.service_restrictions import parse_constraint
@@ -28,12 +22,10 @@ from app.services.service_spec import (
     MAX_ALIASES,
     MAX_CONSTRAINT_CHARS,
     MAX_CONSTRAINTS,
-    MAX_CPUS,
     MAX_INT32,
     MAX_PREFERENCES,
     MAX_REPLICAS,
     MIN_MEMORY_BYTES,
-    MIN_NANO_CPUS,
     OBJECT_NAME,
     SERVICE_NAME,
 )
@@ -45,6 +37,43 @@ from app.services.stack_restrictions import (
     swarm_refusals,
 )
 from app.services.swarm_configs import MAX_CONFIG_BYTES, MAX_SECRET_BYTES, SecretValue
+from app.services.swarm_stack_values import (
+    _absolute,
+    _address,
+    _alias,
+    _Bad,
+    _byte_count,
+    _capability,
+    _dns_option,
+    _duration,
+    _extra_host,
+    _file_mode,
+    _flag,
+    _health_test,
+    _hostname,
+    _integer,
+    _ipam,
+    _is_external,
+    _mapping,
+    _nano_cpus,
+    _optional_flag,
+    _platform,
+    _published,
+    _safe,
+    _search_domain,
+    _secret_driver,
+    _sequence,
+    _signal,
+    _string_map,
+    _templating,
+    _text,
+    _ulimit,
+    _user,
+    _working_dir,
+    config_suffix,
+    driver_suffix,
+    secret_suffix,
+)
 
 __all__ = [
     "FileItem",
@@ -59,23 +88,13 @@ __all__ = [
     "translate",
 ]
 
-_ESCAPED_DOLLAR: Final = "$$"
-_MAX_NS: Final = 24 * 3600 * 1_000_000_000
-_MIN_NS: Final = 1_000_000
-_MAX_INT64: Final = 2**63 - 1
 _MIN_API_FOR_NEW_FIELDS: Final = (1, 47)
-_FILE_MODE_MAX: Final = 0o7777
 _TOKEN: Final = re.compile(r"[0-9a-z]{12}")
-_DIGEST_LENGTH: Final = 12
 _IMAGE_ID: Final = re.compile(r"sha256:[0-9a-f]{64}")
 _VOLUME_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
 _NETWORK_REFERENCE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
-_ALIAS: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9])?")
 _ENV_NAME: Final = re.compile(r"[^=\x00]+")
-_STOP_SIGNAL: Final = re.compile(r"(?:SIG)?[A-Za-z0-9+_-]{1,20}", re.IGNORECASE)
 _GROUP: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_DNS_OPTION: Final = re.compile(r"[A-Za-z0-9_:.-]{1,128}")
-_SEARCH_DOMAIN: Final = re.compile(r"[A-Za-z0-9._-]{1,253}")
 _LOG_DRIVER: Final = re.compile(r"[a-z0-9_-]{1,64}")
 _LOG_KEY: Final = re.compile(r"[a-z0-9_.-]{1,64}")
 _SYSCTL: Final = re.compile(r"[A-Za-z0-9_.-]{1,255}")
@@ -83,41 +102,9 @@ _PREFERENCE: Final = re.compile(r"[A-Za-z0-9_.-]{1,256}")
 _PORT_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 _OPTION_KEY: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _FILE_ID: Final = re.compile(r"[0-9]{1,10}")
-_FILE_MODE_TEXT: Final = re.compile(r"(?:0o|0)?[0-7]{1,4}")
 _RESOURCE_KIND: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_IPAM_DRIVER: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _RESTART_SHORT: Final = re.compile(r"(no|always|unless-stopped|on-failure)(?::([0-9]{1,10}))?")
-_GO_DURATION: Final = re.compile(r"(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|ms|s|m|h))+")
-_GO_PART: Final = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|ms|s|m|h)")
-_GO_UNITS: Final[Mapping[str, int]] = {
-    "ns": 1,
-    "us": 1_000,
-    "µs": 1_000,
-    "ms": 1_000_000,
-    "s": 1_000_000_000,
-    "m": 60_000_000_000,
-    "h": 3_600_000_000_000,
-}
 _RESERVED_FOLDED: Final = frozenset(label.casefold() for label in RESERVED_LABELS)
-_ULIMITS: Final = frozenset(
-    {
-        "core",
-        "cpu",
-        "data",
-        "fsize",
-        "locks",
-        "memlock",
-        "msgqueue",
-        "nice",
-        "nofile",
-        "nproc",
-        "rss",
-        "rtprio",
-        "rttime",
-        "sigpending",
-        "stack",
-    }
-)
 _PREDEFINED_NETWORKS: Final = frozenset({"host", "bridge", "none", "default"})
 _PROPAGATION: Final = frozenset({"private", "rprivate", "shared", "rshared", "slave", "rslave"})
 _CONDITIONS: Final = ("none", "on-failure", "any")
@@ -139,6 +126,7 @@ _CAP_HOSTS: Final = 64
 _CAP_ULIMITS: Final = 32
 _CAP_SYSCTLS: Final = 64
 _CAP_OPTIONS: Final = 32
+_CAP_DRIVER_OPTIONS: Final = 16
 
 _TOO_LONG: Final = "The stack name and this key are too long together."
 
@@ -197,7 +185,7 @@ class NetworkItem:
 
 @dataclass(frozen=True, slots=True)
 class FileItem:
-    """A config or secret the stack uses; data is None for an external one."""
+    """A config or secret the stack uses; data is None when external or driver-backed."""
 
     kind: Literal["config", "secret"]
     key: str
@@ -205,6 +193,8 @@ class FileItem:
     external: bool
     labels: Mapping[str, str]
     data: SecretValue | None = field(repr=False)
+    templating: Literal["golang"] | None = None
+    driver: SecretDriver | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,14 +228,6 @@ class Translation:
     services: tuple[ServiceItem, ...]
     volumes: tuple[VolumeUse, ...]
     images: Mapping[str, tuple[str, ...]]
-
-
-class _Bad(Exception):
-    def __init__(self, path: str, message: str, reason: str = "invalid") -> None:
-        super().__init__(message)
-        self.path = path
-        self.message = message
-        self.reason = reason
 
 
 def compose_path(service: ServiceItem, engine_path: str) -> str:
@@ -306,140 +288,6 @@ def translate(source: TranslationInput) -> Translation:
     return _Translator(source).run()
 
 
-def _parse_go_duration(text: str) -> int | None:
-    value = text.strip()
-    if value == "0":
-        return 0
-    if len(value) > 64 or _GO_DURATION.fullmatch(value) is None:
-        return None
-    total = sum(
-        (Decimal(number) * _GO_UNITS[unit] for number, unit in _GO_PART.findall(value)),
-        Decimal(0),
-    )
-    return int(total)
-
-
-def _plain(text: str) -> str:
-    return text.replace(_ESCAPED_DOLLAR, "$")
-
-
-def _text(value: object, path: str, *, empty: bool = False, limit: int = 4096) -> str:
-    if not isinstance(value, str):
-        raise _Bad(path, "Must be text.")
-    text = _plain(value)
-    if "\0" in text:
-        raise _Bad(path, "Must not contain a NUL character.")
-    if not text and not empty:
-        raise _Bad(path, "Must not be empty.")
-    if len(text) > limit:
-        raise _Bad(path, f"Must be at most {limit} characters.")
-    return text
-
-
-def _integer(value: object, path: str, low: int, high: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise _Bad(path, f"Must be a whole number from {low} to {high}.")
-    return value
-
-
-def _flag(value: object, path: str) -> bool:
-    if not isinstance(value, bool):
-        raise _Bad(path, "Must be true or false.")
-    return value
-
-
-def _mapping(value: object, path: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise _Bad(path, "Must be a mapping.")
-    return value
-
-
-def _sequence(value: object, path: str, cap: int) -> list[Any]:
-    if not isinstance(value, list | tuple):
-        raise _Bad(path, "Must be a list.")
-    if len(value) > cap:
-        raise _Bad(path, f"At most {cap} entries are allowed.")
-    return list(value)
-
-
-def _duration(value: object, path: str) -> int:
-    parsed = _parse_go_duration(value) if isinstance(value, str) else None
-    if parsed is None or not (parsed == 0 or _MIN_NS <= parsed <= _MAX_NS):
-        raise _Bad(path, "Must be 0 or a duration between 1ms and 24h, such as 30s or 1m30s.")
-    return parsed
-
-
-def _byte_count(value: object, path: str, minimum: int) -> int:
-    if isinstance(value, bool):
-        raise _Bad(path, "Must be a number of bytes.")
-    if isinstance(value, int):
-        count = value
-    elif isinstance(value, str) and value.isascii() and value.isdigit():
-        count = int(value)
-    else:
-        raise _Bad(path, "Must be a number of bytes.")
-    if not minimum <= count <= _MAX_INT64:
-        floor = f"{minimum // (1024 * 1024)} MiB" if minimum >= 1024 * 1024 else f"{minimum} byte"
-        raise _Bad(path, f"Must be a number of bytes, at least {floor}.")
-    return count
-
-
-def _nano_cpus(value: object, path: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
-        raise _Bad(path, "Must be a number of CPUs such as 0.5 or 2.")
-    try:
-        amount = Decimal(repr(value) if isinstance(value, float) else str(value).strip())
-    except InvalidOperation:
-        raise _Bad(path, "Must be a number of CPUs such as 0.5 or 2.") from None
-    if not amount.is_finite():
-        raise _Bad(path, "Must be a number of CPUs such as 0.5 or 2.")
-    nano = amount * 1_000_000_000
-    if nano != nano.to_integral_value():
-        raise _Bad(path, "Must be a number of CPUs with at most 9 decimal places.")
-    if not MIN_NANO_CPUS <= nano <= MAX_CPUS * 1_000_000_000:
-        raise _Bad(path, f"Must be between 0.001 and {MAX_CPUS} CPUs.")
-    return int(nano)
-
-
-def _file_mode(value: object, path: str) -> int:
-    if isinstance(value, bool):
-        raise _Bad(path, "Must be a file mode such as 0440.")
-    if isinstance(value, int):
-        if 0 <= value <= _FILE_MODE_MAX:
-            return value
-    elif isinstance(value, str) and _FILE_MODE_TEXT.fullmatch(value.strip()):
-        return int(value.strip().removeprefix("0o"), 8)
-    raise _Bad(path, "Must be a file mode such as 0440.")
-
-
-def _absolute(value: object, path: str, *, root_ok: bool = False) -> str:
-    text = _text(value, path)
-    if not text.startswith("/") or text.startswith("//") or posixpath.normpath(text) != text:
-        raise _Bad(path, "Must be an absolute, normalised path.")
-    if text == "/" and not root_ok:
-        raise _Bad(path, "Must not be /.")
-    return text
-
-
-def _string_map(
-    value: object, path: str, *, cap: int, key: re.Pattern[str], limit: int = 1024
-) -> dict[str, str]:
-    entries = _mapping(value, path)
-    if len(entries) > cap:
-        raise _Bad(path, f"At most {cap} entries are allowed.")
-    result: dict[str, str] = {}
-    for name, content in entries.items():
-        if not isinstance(name, str) or key.fullmatch(name) is None:
-            raise _Bad(path, "Has a key that is not valid.")
-        result[name] = _text(content, f"{path}.{name}", empty=True, limit=limit)
-    return result
-
-
-def _is_external(entry: Mapping[str, Any]) -> bool:
-    external = entry.get("external")
-    return external is True or (isinstance(external, Mapping) and bool(external))
-
-
 @dataclass(slots=True)
 class _Draft:
     key: str
@@ -460,6 +308,11 @@ class _Draft:
 
 _CONTAINER = "TaskTemplate.ContainerSpec"
 _TASK = "TaskTemplate"
+
+
+def _is_job(spec: Mapping[str, Any]) -> bool:
+    mode = spec.get("Mode")
+    return isinstance(mode, Mapping) and ("ReplicatedJob" in mode or "GlobalJob" in mode)
 
 
 class _Translator:
@@ -568,6 +421,7 @@ class _Translator:
             self._logging,
             self._mode,
             self._placement,
+            self._platforms,
             self._resources,
             self._restart,
             self._rollouts,
@@ -896,7 +750,7 @@ class _Translator:
         replicas = deploy.get("replicas")
         if mode == "global":
             if replicas is not None:
-                raise _Bad(f"{path}.replicas", "Replicas apply only to replicated mode.")
+                raise _Bad(f"{path}.replicas", "Replicas apply only to replicated modes.")
             draft.spec["Mode"] = {"Global": {}}
             draft.note("Mode", f"{path}.mode")
         elif mode == "replicated":
@@ -906,8 +760,22 @@ class _Translator:
             draft.spec["Mode"] = {"Replicated": {"Replicas": count}}
             draft.note("Mode", f"{path}.mode")
             draft.note("Mode.Replicated", f"{path}.replicas")
+        elif mode == "replicated-job":
+            count = (
+                1 if replicas is None else _integer(replicas, f"{path}.replicas", 1, MAX_REPLICAS)
+            )
+            draft.spec["Mode"] = {
+                "ReplicatedJob": {"MaxConcurrent": count, "TotalCompletions": count}
+            }
+            draft.note("Mode", f"{path}.mode")
+            draft.note("Mode.ReplicatedJob", f"{path}.replicas")
+        elif mode == "global-job":
+            if replicas is not None:
+                raise _Bad(f"{path}.replicas", "Replicas apply only to replicated modes.")
+            draft.spec["Mode"] = {"GlobalJob": {}}
+            draft.note("Mode", f"{path}.mode")
         else:
-            raise _Bad(f"{path}.mode", "Must be replicated or global.")
+            raise _Bad(f"{path}.mode", "Must be replicated, global, replicated-job or global-job.")
         endpoint = deploy.get("endpoint_mode")
         if endpoint is not None:
             chosen = _text(endpoint, f"{path}.endpoint_mode").lower()
@@ -968,6 +836,15 @@ class _Translator:
         if built:
             draft.task["Placement"] = built
             draft.note(f"{_TASK}.Placement", path)
+
+    def _platforms(self, draft: _Draft) -> None:
+        value = self._get(draft, "platform")
+        if value is None:
+            return
+        path = self._path(draft, "platform")
+        platform = _platform(value, path)
+        draft.task.setdefault("Placement", {})["Platforms"] = [platform]
+        draft.note(f"{_TASK}.Placement.Platforms", path)
 
     def _resources(self, draft: _Draft) -> None:
         resources = self._deploy(draft).get("resources")
@@ -1091,6 +968,8 @@ class _Translator:
             if value is None:
                 continue
             path = self._path(draft, "deploy", key)
+            if _is_job(draft.spec):
+                raise _Bad(path, "A job service has no update or rollback configuration.")
             entries = _mapping(value, path)
             built: dict[str, Any] = {"Parallelism": 1}
             if entries.get("parallelism") is not None:
@@ -1523,11 +1402,21 @@ class _Translator:
         content = entry.get("content")
         variable = entry.get("environment")
         file_source = self._file_source(variable, kind, key)
-        if kind == "secret":
-            data, suffix = self._secret_data(variable, path, file_source)
+        templating = _templating(entry.get("template_driver"), f"{path}.template_driver")
+        driver: SecretDriver | None = None
+        data: bytes | None
+        if kind == "secret" and (entry.get("driver") is not None or entry.get("driver_opts")):
+            if variable is not None or file_source is not None:
+                raise _Bad(path, "Use either a driver or environment.")
+            driver = self._driver(entry, path)
+            data = None
+            suffix = driver_suffix(driver.name, driver.options, templating)
+        elif kind == "secret":
+            data, token = self._secret_data(variable, path, file_source)
+            suffix = secret_suffix(token, templating)
         else:
             data = self._config_data(content, variable, path, file_source)
-            suffix = hashlib.sha256(data).hexdigest()[:_DIGEST_LENGTH]
+            suffix = config_suffix(data, templating)
         name = f"{self.namespace}_{key}_{suffix}"
         if OBJECT_NAME.fullmatch(name) is None:
             raise _Bad(
@@ -1537,7 +1426,34 @@ class _Translator:
                 else f"A Swarm {kind} name can use letters, digits, '-', '_' and '.' only.",
             )
         labels = self._stamped(self._label_map(entry.get("labels"), f"{path}.labels"))
-        return FileItem(kind, key, name, False, labels, SecretValue(data))
+        return FileItem(
+            kind,
+            key,
+            name,
+            False,
+            labels,
+            SecretValue(data) if data is not None else None,
+            templating,
+            driver,
+        )
+
+    def _driver(self, entry: Mapping[str, Any], path: str) -> SecretDriver:
+        if entry.get("driver") is None:
+            raise _Bad(f"{path}.driver_opts", "Set a driver for the options.")
+        name = _secret_driver(entry["driver"], f"{path}.driver")
+        options = entry.get("driver_opts")
+        chosen = (
+            {}
+            if options is None
+            else _string_map(
+                options,
+                f"{path}.driver_opts",
+                cap=_CAP_DRIVER_OPTIONS,
+                key=_LOG_KEY,
+                limit=1024,
+            )
+        )
+        return SecretDriver(name, chosen)
 
     def _file_source(self, variable: object, kind: str, key: str) -> Source | None:
         found = self.source.sources.get(variable) if isinstance(variable, str) else None
@@ -1601,174 +1517,3 @@ class _Translator:
         if not 1 <= len(data) <= MAX_SECRET_BYTES:
             raise _Bad(where, f"A secret must be from 1 byte to {MAX_SECRET_BYTES // 1024} KiB.")
         return data, token
-
-
-def _safe(key: object) -> str:
-    return key if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key) else "<key>"
-
-
-def _optional_flag(value: object, path: str) -> bool:
-    return False if value is None else _flag(value, path)
-
-
-def _user(value: object, path: str) -> str:
-    text = _text(value, path, limit=128)
-    if USER_PATTERN.fullmatch(text) is None:
-        raise _Bad(path, "Must be a user name or id, optionally with a group.")
-    return text
-
-
-def _working_dir(value: object, path: str) -> str:
-    return _absolute(value, path, root_ok=True)
-
-
-def _hostname(value: object, path: str) -> str:
-    text = _text(value, path, limit=63)
-    if DNS_LABEL.fullmatch(text) is None:
-        raise _Bad(path, "Must be a host name.")
-    return text
-
-
-def _signal(value: object, path: str) -> str:
-    text = _text(value, path, limit=24)
-    if _STOP_SIGNAL.fullmatch(text) is None:
-        raise _Bad(path, "Must be a signal name or number.")
-    return text
-
-
-def _capability(value: object, path: str) -> str:
-    name = _text(value, path, limit=64).strip().upper().removeprefix("CAP_")
-    if name != "ALL" and name not in CAPABILITIES:
-        raise _Bad(path, "Must be Linux capability names such as NET_ADMIN, or ALL.")
-    return name
-
-
-def _address(value: object, path: str) -> str:
-    try:
-        return str(ipaddress.ip_address(_text(value, path, limit=64).strip()))
-    except ValueError:
-        raise _Bad(path, "Must be an IP address.") from None
-
-
-def _search_domain(value: object, path: str) -> str:
-    text = _text(value, path, limit=253)
-    if _SEARCH_DOMAIN.fullmatch(text) is None:
-        raise _Bad(path, "Must be a domain name.")
-    return text
-
-
-def _dns_option(value: object, path: str) -> str:
-    text = _text(value, path, limit=128)
-    if _DNS_OPTION.fullmatch(text) is None:
-        raise _Bad(path, "Must be a resolver option such as ndots:2.")
-    return text
-
-
-def _extra_host(value: object, path: str) -> str:
-    text = _text(value, path, limit=512)
-    host, separator, address = text.partition("=")
-    parts = host.split(".")
-    if (
-        not separator
-        or not host
-        or len(host) > 253
-        or not all(DNS_LABEL.fullmatch(part) for part in parts)
-    ):
-        raise _Bad(path, "Must be a host name and an IP address.")
-    try:
-        literal = str(ipaddress.ip_address(address.strip()))
-    except ValueError:
-        raise _Bad(path, "The address must be an IPv4 or IPv6 literal.") from None
-    return f"{literal} {host}"
-
-
-def _ulimit(name: object, value: object, path: str) -> dict[str, Any]:
-    where = f"{path}.{_safe(name)}"
-    if not isinstance(name, str) or name not in _ULIMITS:
-        raise _Bad(where, "Is not a known resource limit.")
-    if isinstance(value, Mapping):
-        soft = _integer(value.get("soft"), f"{where}.soft", -1, _MAX_INT64)
-        hard = _integer(value.get("hard"), f"{where}.hard", -1, _MAX_INT64)
-    else:
-        soft = hard = _integer(value, where, -1, _MAX_INT64)
-    return {"Name": name, "Soft": soft, "Hard": hard}
-
-
-def _health_test(value: object, path: str) -> list[str]:
-    words = [_text(item, path, empty=True) for item in _sequence(value, path, 64)]
-    if not words:
-        raise _Bad(path, "Must not be empty.")
-    if sum(len(word) for word in words) > MAX_COMMAND_CHARS:
-        raise _Bad(path, f"Must total at most {MAX_COMMAND_CHARS} characters.")
-    form = words[0]
-    if form == "NONE":
-        if len(words) != 1:
-            raise _Bad(path, "NONE takes no arguments.")
-    elif form not in ("CMD", "CMD-SHELL") or len(words) < 2:
-        raise _Bad(path, "Must start with CMD, CMD-SHELL or NONE and give a command.")
-    return words
-
-
-def _alias(value: object, path: str) -> str:
-    text = _text(value, path, limit=64)
-    if _ALIAS.fullmatch(text) is None:
-        raise _Bad(path, "Must be a network alias.")
-    return text
-
-
-def _published(value: object, path: str) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise _Bad(path, "Must be a single port from 1 to 65535.")
-    if isinstance(value, int):
-        number = value
-    elif isinstance(value, str) and value.isascii() and value.isdigit():
-        number = int(value)
-    else:
-        raise _Bad(path, "Must be a single port from 1 to 65535.")
-    if not 1 <= number <= 65535:
-        raise _Bad(path, "Must be a single port from 1 to 65535.")
-    return number
-
-
-def _ipam(value: object, path: str) -> dict[str, Any]:
-    if value is None:
-        return {}
-    fields = _mapping(value, path)
-    built: dict[str, Any] = {}
-    driver = fields.get("driver")
-    if driver is not None:
-        name = _text(driver, f"{path}.driver", limit=64)
-        if _IPAM_DRIVER.fullmatch(name) is None:
-            raise _Bad(f"{path}.driver", "Must be an address driver name.")
-        built["Driver"] = name
-    pools: list[dict[str, str]] = []
-    for ordinal, pool in enumerate(_sequence(fields.get("config") or [], f"{path}.config", 16)):
-        where = f"{path}.config[{ordinal}]"
-        entries = _mapping(pool, where)
-        entry: dict[str, str] = {}
-        try:
-            subnet = ipaddress.ip_network(_text(entries.get("subnet"), f"{where}.subnet", limit=64))
-        except ValueError:
-            raise _Bad(f"{where}.subnet", "Must be a subnet such as 10.20.0.0/24.") from None
-        entry["Subnet"] = str(subnet)
-        if entries.get("gateway") is not None:
-            gateway = _address(entries["gateway"], f"{where}.gateway")
-            if ipaddress.ip_address(gateway) not in subnet:
-                raise _Bad(f"{where}.gateway", "Must be inside the subnet.")
-            entry["Gateway"] = gateway
-        if entries.get("ip_range") is not None:
-            try:
-                pool_range = ipaddress.ip_network(
-                    _text(entries["ip_range"], f"{where}.ip_range", limit=64)
-                )
-            except ValueError:
-                raise _Bad(f"{where}.ip_range", "Must be a range such as 10.20.0.0/25.") from None
-            if pool_range.version != subnet.version or not pool_range.subnet_of(subnet):  # type: ignore[arg-type]
-                raise _Bad(f"{where}.ip_range", "Must be inside the subnet.")
-            entry["IPRange"] = str(pool_range)
-        pools.append(entry)
-    if pools:
-        built["Config"] = pools
-    return built

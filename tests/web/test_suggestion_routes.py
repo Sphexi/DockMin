@@ -356,7 +356,7 @@ async def test_the_stacks_kind_offers_the_stack_kinds_asked_for(
 @pytest.mark.parametrize(
     ("subsystem", "target_kind", "expected"),
     [
-        pytest.param(RESTARTER, "stack", ["shop-c"], id="restarter stacks are compose only"),
+        pytest.param(RESTARTER, "stack", ["shop-c", "shop-s"], id="restarter both kinds"),
         pytest.param(UPDATER, "stack", ["shop-c", "shop-s"], id="updater stacks are both kinds"),
         pytest.param(RESTARTER, "container", ["shop-box"], id="restarter containers"),
         pytest.param(UPDATER, "service", ["shop-svc"], id="updater services"),
@@ -365,7 +365,7 @@ async def test_the_stacks_kind_offers_the_stack_kinds_asked_for(
             HEALTH_CHECKER, "stack", ["shop-c"], id="health checker stacks are compose only"
         ),
         pytest.param(HEALTH_CHECKER, "service", [], id="health checker has no service targets"),
-        pytest.param(RESTARTER, "service", [], id="restarter has no service targets"),
+        pytest.param(RESTARTER, "service", ["shop-svc"], id="restarter services"),
         pytest.param(UPDATER, "labels", [], id="labels are not a name"),
         pytest.param(UPDATER, "bogus", [], id="unknown target kind"),
         pytest.param("nonexistent", "container", [], id="unknown subsystem"),

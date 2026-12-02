@@ -10,18 +10,12 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from app.auth.dependencies import CurrentUser
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import (
-    Environments,
-    Stacks,
-    StackServices,
-    Swarm,
-    SwarmServices,
-    start_stack_job,
-)
+from app.services.assembly import Environments, Stacks, StackServices, start_stack_job
 from app.services.object_locks import StreamSlot, StreamSlots, TooManyStreams
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
 from app.services.stack_jobs import StackJobRegistry, TooManyStackJobs
 from app.services.stack_views import ValidationReport
+from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_stack_actions import RefusableOperation
 from app.services.swarm_stack_plan import UNWRITABLE_MEMBERS
 from app.web.flash import Flash

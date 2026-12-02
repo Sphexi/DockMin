@@ -414,6 +414,7 @@ def test_every_option_a_container_can_carry_is_covered_by_the_cases_above() -> N
         "host_backed_volume",
         "container_id_file",
         "swarm_volume_placement",
+        "secret_driver",
     }
 
 

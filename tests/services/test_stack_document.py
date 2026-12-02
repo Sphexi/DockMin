@@ -849,6 +849,25 @@ class TestSwarmPrecheck:
     def test_the_same_secret_content_is_accepted_for_a_compose_file(self) -> None:
         sd.precheck(WEB + "    secrets: [s]\nsecrets:\n  s:\n    content: x\n")
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            WEB + "    configs: [c]\nconfigs:\n  c:\n    content: x\n    template_driver: golang\n",
+            WEB
+            + "    secrets: [s]\nsecrets:\n  s:\n    environment: V\n    template_driver: golang\n",
+            WEB + "    secrets: [s]\nsecrets:\n  s:\n    driver: vault\n    driver_opts: {a: b}\n",
+            WEB + "    secrets: [s]\nsecrets:\n  s:\n    driver: vault\n",
+        ],
+        ids=["templated-config", "templated-secret", "driver-with-options", "driver-alone"],
+    )
+    def test_templating_and_a_secret_driver_are_admitted_for_a_swarm_file_only(
+        self, text: str
+    ) -> None:
+        sd.precheck(text, kind="swarm")
+
+        error = rejection(lambda t: sd.precheck(t, kind="compose"), text)
+        assert error.reason == "refused_construct"
+
     def test_a_config_may_still_carry_content_for_swarm(self) -> None:
         sd.precheck(WEB + "    configs: [c]\nconfigs:\n  c:\n    content: x\n", kind="swarm")
 

@@ -5,6 +5,28 @@
 {% from "partials/key_value_rows.html" import key_value_rows with context %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/page_header.html" import page_header %}
+{% macro choice_field(name, label, help, options, selected, error, blank=none) %}
+{% set field_id = "field-" ~ name %}
+<div class="field"{% if error %} data-invalid{% endif %}>
+  <div class="field__head">
+    <label class="field__label" for="{{ field_id }}">{{ label }}</label>
+    <p class="field__help" id="{{ field_id }}-help">{{ help }}</p>
+  </div>
+  <select class="field__input" id="{{ field_id }}" name="{{ name }}"
+          {%- if error %} aria-invalid="true"{% endif %}
+          aria-describedby="{{ field_id }}-help{% if error %} {{ field_id }}-error{% endif %}">
+    {% if blank %}<option value="">{{ blank }}</option>{% endif %}
+    {% for option in options %}
+    {% set value = option[0] if option is not string else option %}
+    {% set text = option[1] if option is not string else option %}
+    <option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ text }}</option>
+    {% endfor %}
+  </select>
+  {% if error %}
+  <p class="field__error" id="{{ field_id }}-error">{{ error }}</p>
+  {% endif %}
+</div>
+{% endmacro %}
 {% block title %}Create {{ kind }} on {{ environment.name }} - dockmin{% endblock %}
 {% set crumb_page = "Create " ~ kind %}
 {% block content %}
@@ -27,17 +49,33 @@
   <p>Swarm stores the value encrypted and hands it to the tasks that use the secret. dockmin does not keep it, and neither dockmin nor Docker shows it again. If a create is refused the value is not put back in the form: enter it again.</p>
 </div>
 {% else %}
-<p class="field__help">A config is not secret: its content is shown to everyone who can read it. A config cannot be changed after it is created; create a new one to replace it.</p>
+<p class="field__help">A config is not secret: its content is shown to everyone who can read it. Its content cannot be changed after it is created; create a new config to replace it. Its labels can be edited.</p>
 {% endif %}
 
 <form class="form create-form" method="post" action="{{ submit_href }}" enctype="multipart/form-data" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {{ form_field("name", "Name", value=values.get("name", ""), error=errors.get("name"), help="Letters, digits, hyphens, underscores and periods, starting and ending with a letter or digit. It cannot be changed.", required=true) }}
 
+  {% set driver_source = kind == "secret" and context.can_use_driver %}
+  {% if driver_source %}
+  <h2 class="create-section__title">Value source</h2>
+  {% set drivers = context.drivers %}
+  {{ choice_field("source", "Value from", "An entered value is stored by Swarm. A driver supplies the value when a task starts, and dockmin never holds it. Drivers are available to administrators.", [("value", "Entered value"), ("driver", "Driver")], values.get("source", "value"), errors.get("source")) }}
+  {% if drivers %}
+  {{ choice_field("driver", "Driver", "Used only when the value comes from a driver. These are the secret-provider plugins enabled on the manager.", drivers, values.get("driver", ""), errors.get("driver"), "Choose a driver") }}
+  {{ key_value_rows("driver-opt", "Driver options", "Driver option", "Options passed to the driver, at most " ~ option_cap ~ ". Keys are lower-case letters, digits, periods, hyphens and underscores. Values are not put back in the form if a create is refused.", option_count, option_cap, values, row_errors, submit_href) }}
+  {% if reenter_options %}
+  <p class="field__help" role="status"><strong>Enter the option values again.</strong> They are not put back in the form.</p>
+  {% endif %}
+  {% else %}
+  <p class="field__help">No secret-provider plugin is enabled on this environment's manager, so a value cannot come from a driver.</p>
+  {% endif %}
+  {% endif %}
+
   <div class="field field--wide"{% if content_error %} data-invalid{% endif %}>
     <div class="field__head">
-      <label class="field__label" for="field-{{ field }}">{{ "Content" if kind == "config" else "Value" }} <span class="field__required" aria-hidden="true">*</span></label>
-      <p class="field__help" id="field-{{ field }}-help">{% if kind == "config" %}Type or paste the content, or choose a file below.{% else %}Type or paste the value, or choose a file below. Some browsers show the value as you type.{% endif %} At most {{ max_kib }} KiB.</p>
+      <label class="field__label" for="field-{{ field }}">{{ "Content" if kind == "config" else "Value" }}{% if not driver_source %} <span class="field__required" aria-hidden="true">*</span>{% endif %}</label>
+      <p class="field__help" id="field-{{ field }}-help">{% if kind == "config" %}Type or paste the content, or choose a file below.{% else %}Type or paste the value, or choose a file below. Some browsers show the value as you type.{% endif %} At most {{ max_kib }} KiB.{% if driver_source %} Leave it empty when the value comes from a driver.{% endif %}</p>
     </div>
     {% if kind == "secret" %}
     <textarea class="field__input field__input--code field__input--secret" id="field-{{ field }}" name="{{ field }}" rows="6"
@@ -60,6 +98,9 @@
     <p class="field__error" id="field-{{ field }}-error">{{ content_error }}</p>
     {% endif %}
   </div>
+
+  <h2 class="create-section__title">Templating</h2>
+  {{ choice_field("templating", "Templating", "A Go template is expanded on each node when a task starts, from references its own task already carries and fields of its own service, node and task. The " ~ ("content" if kind == "config" else "value") ~ " is stored as written.", [("", "None"), ("golang", "Go template")], values.get("templating", ""), errors.get("templating")) }}
 
   <h2 class="create-section__title">Labels</h2>
   {{ key_value_rows("label", "Labels", "Label", "Labels are kept with the " ~ kind ~ ". The stack membership labels cannot be set here.", label_count, row_cap, values, errors, submit_href) }}

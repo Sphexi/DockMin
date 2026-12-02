@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import Annotated, cast
+from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import Depends, FastAPI, Request
 
@@ -92,7 +92,6 @@ from app.services.replaced_images import ReplacedImages
 from app.services.resource_controls import ResourceControlService
 from app.services.restore import RestoreCoordinator
 from app.services.restore_gate import RestoreGate
-from app.services.service_logs import ServiceLogService
 from app.services.stack_contexts import StackContextService
 from app.services.stack_deploy import StackValidator
 from app.services.stack_host_read import StackHostReader
@@ -101,20 +100,9 @@ from app.services.stack_jobs import StackJobKind, StackJobRegistry, StackProgres
 from app.services.stack_logs import StackLogService
 from app.services.stack_queries import StackQueryService
 from app.services.stacks import StackService, remove_orphan_directories
-from app.services.swarm import NodeService, SwarmQueryService
-from app.services.swarm_configs import (
-    AccessPanelReader,
-    SwarmConfigActions,
-    SwarmConfigQueries,
-    SwarmSecretActions,
-    SwarmSecretQueries,
-)
-from app.services.swarm_service_queries import SwarmServiceQueries
-from app.services.swarm_services import SwarmServiceActions
 from app.services.swarm_stack_actions import SwarmStackActions
 from app.services.swarm_stack_adopt import SwarmStackAdopter
 from app.services.swarm_stack_plan import SwarmStackPlanner
-from app.services.swarm_stacks import SwarmStackQueries
 from app.services.tags import TagService
 from app.services.teams import TeamService
 from app.services.template_catalogues import TemplateCatalogueService
@@ -124,6 +112,9 @@ from app.services.template_targets import TemplateTargetService
 from app.services.terminals import TerminalService
 from app.services.volumes import VolumeQueryService, VolumeService
 from app.services.webhooks import AuthoriseWrite, WebhookCallLimiter, WebhookService
+
+if TYPE_CHECKING:
+    from app.services.swarm_assembly import SwarmServices
 
 
 @dataclass(frozen=True, slots=True)
@@ -1003,7 +994,7 @@ class StackServices:
 
 
 @dataclass(frozen=True, slots=True)
-class _StackParts:
+class StackParts:
     """What the Compose and Swarm stack services share, built once per request."""
 
     stacks: StackRepository
@@ -1016,7 +1007,7 @@ class _StackParts:
     logs: StackLogService
 
 
-def _stack_parts(
+def build_stack_parts(
     db: Session,
     runtime: AuthRuntime,
     engine: EngineRuntime,
@@ -1026,7 +1017,7 @@ def _stack_parts(
     inspector: EngineObjectInspector,
     activity: ActivityRecorder,
     self_identity: SelfIdentitySource | None = None,
-) -> _StackParts:
+) -> StackParts:
     clock = runtime.clock
     hosts = inspector.hosts
     poke = engine.refresher.poke
@@ -1072,6 +1063,7 @@ def _stack_parts(
         authoriser=access.authoriser,
         inspector=inspector,
         hosts=hosts,
+        environments=EnvironmentRepository(db, clock),
         stacks=stacks,
         queries=queries,
         credentials=credentials,
@@ -1090,7 +1082,7 @@ def _stack_parts(
         poke=poke,
         instance_name=engine.instance_name,
     )
-    return _StackParts(stacks, control_repo, tls, bindings, validator, queries, planner, logs)
+    return StackParts(stacks, control_repo, tls, bindings, validator, queries, planner, logs)
 
 
 def build_stack_services(
@@ -1113,7 +1105,7 @@ def build_stack_services(
         raise RuntimeError("the Compose runtime has not been started")
     clock = runtime.clock
     hosts = inspector.hosts
-    parts = _stack_parts(
+    parts = build_stack_parts(
         db, runtime, engine, compose, registries, access, inspector, activity, self_identity
     )
     stacks, control_repo, tls = parts.stacks, parts.control_repo, parts.tls
@@ -1314,240 +1306,6 @@ def start_stack_job(
     return engine.stack_jobs.start(
         kind, principal, environment_id, stack, run, stack_kind=stack_kind
     )
-
-
-@dataclass(frozen=True, slots=True)
-class SwarmServices:
-    """The Swarm services for one request."""
-
-    queries: SwarmQueryService
-    nodes: NodeService
-    services: SwarmServiceQueries
-    service_actions: SwarmServiceActions
-    logs: ServiceLogService
-    configs: SwarmConfigQueries
-    config_actions: SwarmConfigActions
-    secrets: SwarmSecretQueries
-    secret_actions: SwarmSecretActions
-    stacks: SwarmStackQueries
-    stack_logs: StackLogService
-    access: AccessServices
-    bindings: ImageBindingService | None
-
-
-def build_swarm_services(
-    db: Session,
-    database: Database,
-    runtime: AuthRuntime,
-    engine: EngineRuntime,
-    registries: RegistryRuntime | None,
-    access: AccessServices,
-    inspector: EngineObjectInspector,
-    activity: ActivityRecorder,
-    self_identity: SelfIdentitySource | None = None,
-) -> SwarmServices:
-    """Wire the Swarm services around the request's authoriser, inspector and recorder.
-
-    Without a registry runtime every pull is anonymous and writes no binding.
-    """
-    clock = runtime.clock
-    hosts = inspector.hosts
-    poke = engine.refresher.poke
-    credentials: PullCredentialResolver = (
-        AnonymousPullCredentials()
-        if registries is None
-        else build_pull_credentials(db, runtime, registries)
-    )
-    bindings = (
-        None
-        if registries is None
-        else build_image_bindings(db, runtime, access.authoriser, hosts, activity)
-    )
-    panels = AccessPanelReader(
-        controls=access.controls, users=UserRepository(db, clock), teams=TeamRepository(db, clock)
-    )
-    # Only the stack operations use Compose, and without it they fail at their first call.
-    stack_parts = _stack_parts(
-        db,
-        runtime,
-        engine,
-        cast(ComposeRuntime, engine.compose),
-        registries,
-        access,
-        inspector,
-        activity,
-        self_identity,
-    )
-    return SwarmServices(
-        queries=SwarmQueryService(authoriser=access.authoriser, inspector=inspector, poke=poke),
-        nodes=NodeService(
-            database=database,
-            authoriser=access.authoriser,
-            inspector=inspector,
-            locks=engine.locks,
-            activity=activity,
-            clock=clock,
-            poke=poke,
-            self_identity=self_identity,
-        ),
-        services=SwarmServiceQueries(
-            authoriser=access.authoriser,
-            inspector=inspector,
-            pull=credentials,
-            controls_read=panels,
-            poke=poke,
-        ),
-        service_actions=SwarmServiceActions(
-            db=db,
-            database=database,
-            authoriser=access.authoriser,
-            inspector=inspector,
-            locks=engine.locks,
-            controls=access.controls,
-            pull=credentials,
-            bindings=bindings,
-            activity=activity,
-            clock=clock,
-            poke=poke,
-            bindings_factory=(
-                None
-                if registries is None
-                else lambda session, recorder: build_image_bindings(
-                    session, runtime, access.authoriser, hosts, recorder
-                )
-            ),
-            self_identity=self_identity,
-        ),
-        logs=ServiceLogService(
-            authoriser=access.authoriser,
-            inspector=inspector,
-            slots=engine.stream_slots,
-            poke=poke,
-            instance_name=engine.instance_name,
-        ),
-        configs=SwarmConfigQueries(
-            authoriser=access.authoriser,
-            inspector=inspector,
-            hosts=hosts,
-            locks=engine.locks,
-            controls_read=panels,
-            poke=poke,
-        ),
-        config_actions=SwarmConfigActions(
-            db=db,
-            database=database,
-            authoriser=access.authoriser,
-            inspector=inspector,
-            hosts=hosts,
-            locks=engine.locks,
-            controls=access.controls,
-            activity=activity,
-            clock=clock,
-            poke=poke,
-        ),
-        secrets=SwarmSecretQueries(
-            authoriser=access.authoriser,
-            inspector=inspector,
-            hosts=hosts,
-            locks=engine.locks,
-            controls_read=panels,
-            poke=poke,
-        ),
-        secret_actions=SwarmSecretActions(
-            db=db,
-            database=database,
-            authoriser=access.authoriser,
-            inspector=inspector,
-            hosts=hosts,
-            locks=engine.locks,
-            controls=access.controls,
-            activity=activity,
-            clock=clock,
-            poke=poke,
-        ),
-        stacks=SwarmStackQueries(
-            authoriser=access.authoriser,
-            inspector=inspector,
-            hosts=hosts,
-            controls_read=panels,
-            stacks=StackListRepository(db),
-            rows=stack_parts.stacks,
-            planner=stack_parts.planner,
-            locks=engine.locks,
-            dismissals=StackDismissalRepository(db, clock),
-            poke=poke,
-        ),
-        stack_logs=stack_parts.logs,
-        access=access,
-        bindings=bindings,
-    )
-
-
-@asynccontextmanager
-async def open_swarm_services(
-    database: Database,
-    runtime: AuthRuntime,
-    engine: EngineRuntime,
-    registries: RegistryRuntime | None,
-    self_identity: SelfIdentitySource | None = None,
-) -> AsyncIterator[SwarmServices]:
-    """Open the Swarm services on a database session of their own, closed with the block.
-
-    For work that outlives a request: a log stream authorises on one of these and holds no
-    session while it runs.
-    """
-    async with database.session() as db:
-        activity = ActivityRecorder(db, runtime.clock)
-        inspector = EngineObjectInspector(
-            build_host_clients(db, runtime, engine), poke=engine.refresher.poke
-        )
-        access = build_access_services(db, runtime, inspector, activity)
-        yield build_swarm_services(
-            db, database, runtime, engine, registries, access, inspector, activity, self_identity
-        )
-
-
-def app_swarm_services(app: FastAPI) -> AbstractAsyncContextManager[SwarmServices]:
-    """Open the Swarm services on a fresh session of the running application's database."""
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    if engine is None:
-        raise RuntimeError("the Engine runtime has not been started")
-    return open_swarm_services(
-        app.state.database,
-        app.state.auth,
-        engine,
-        getattr(app.state, "registries", None),
-        source_of(app),
-    )
-
-
-async def get_swarm_services(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    access: Annotated[AccessServices, Depends(get_access_services)],
-    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> SwarmServices:
-    """Provide the Swarm services bound to this request's session and inspector."""
-    if not isinstance(inspector, EngineObjectInspector):
-        raise RuntimeError("the Engine runtime has not been started")
-    database: Database = request.app.state.database
-    return build_swarm_services(
-        db,
-        database,
-        runtime,
-        engine,
-        getattr(request.app.state, "registries", None),
-        access,
-        inspector,
-        activity,
-        source_of(request.app),
-    )
-
-
-Swarm = Annotated[SwarmServices, Depends(get_swarm_services)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1879,14 +1637,17 @@ async def get_name_suggestions(
             db, database, runtime, engine, registries, access, hosts, activity
         ).queries
 
-    def swarm() -> SwarmServices:
+    def swarm() -> "SwarmServices":
+        # Imported here: swarm_assembly imports this module.
+        from app.services.swarm_assembly import build_swarm_services
+
         return build_swarm_services(
             db, database, runtime, engine, registries, access, hosts, activity
         )
 
     def stacks() -> StackQueryService:
         compose = cast(ComposeRuntime, engine.compose)
-        return _stack_parts(
+        return build_stack_parts(
             db, runtime, engine, compose, registries, access, hosts, activity
         ).queries
 
@@ -1942,7 +1703,7 @@ async def get_environment_overview(
         containers=build_container_services(
             db, database, runtime, engine, access, inspector, activity
         ).queries,
-        stacks=_stack_parts(
+        stacks=build_stack_parts(
             db, runtime, engine, compose, registries, access, inspector, activity
         ).queries,
         images=(

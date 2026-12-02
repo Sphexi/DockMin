@@ -14,7 +14,7 @@ from starlette.types import Receive, Scope, Send
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import app_stack_services, app_swarm_services
+from app.services.assembly import app_stack_services
 from app.services.container_logs import (
     DEFAULT_PAGE_TAIL,
     MAX_FILTER_CHARS,
@@ -36,6 +36,7 @@ from app.services.stack_logs import (
     StackLogStream,
     StackLogTail,
 )
+from app.services.swarm_assembly import app_swarm_services
 from app.web.container_routes import (
     CHECKED_FLAG,
     LOG_BUDGET_CHOICES,

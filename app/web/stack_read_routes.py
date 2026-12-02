@@ -8,9 +8,10 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, StackServices, Swarm
+from app.services.assembly import Environments, Stacks, StackServices
 from app.services.host_read_stash import HostReadStash
 from app.services.stack_host_read import HostReadReport
+from app.services.swarm_assembly import Swarm
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import (

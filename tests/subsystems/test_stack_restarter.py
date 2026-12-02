@@ -1,5 +1,6 @@
-"""stack-restarter: scheduled restarts of one container or one Compose stack."""
+"""stack-restarter: scheduled restarts of containers, Compose stacks, Swarm services and stacks."""
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -7,13 +8,22 @@ from typing import Any
 
 import pytest
 
+from app.auth.errors import ValidationFailed
+from app.config import Settings
 from app.db.repositories.resource_control import canonical_stack_key
+from app.services.access import ResourceKey
 from app.services.activity import ActivityRecorder, UserActor
 from app.services.object_locks import LockHolder, ObjectKey
-from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD
+from app.services.resource_controls import ControlSpec
+from app.subsystems.selectors import NOT_OFFERED
+from app.subsystems.stack_restarter import StackRestarter
+from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD, digest_of
 from tests.automation_support import STACK_RESTARTER, Subject, counts, detail_of
-from tests.docker_engine.fake_engine import Refuse
-from tests.stack_support import project_box, read_records, seed_stack_row
+from tests.docker_engine.fake_engine import Refuse, json_reply
+from tests.docker_engine.swarm_engine import plain_spec
+from tests.self_support import Held, home_identity
+from tests.stack_support import Rig, project_box, read_records, seed_stack_row
+from tests.swarm_stack_support import StackDaemon, namespaced_service, seed_swarm_stack
 
 SHOP = "shop"
 ALPHA = "alpha"
@@ -278,7 +288,7 @@ async def test_a_stack_target_without_compose_fails_the_run(
     ("selector", "kind"),
     [(container("ghost"), None), (stack("ghost"), None), (stack(SHOP), "swarm")],
 )
-async def test_a_target_that_is_gone_or_is_not_a_compose_stack_fails_as_target_missing(
+async def test_a_target_that_is_gone_or_is_a_swarm_stack_in_a_standalone_environment_is_missing(
     restarter: Subject, record: Path, selector: dict[str, Any], kind: str | None
 ) -> None:
     if kind is not None:
@@ -473,14 +483,14 @@ async def test_a_host_that_answers_with_an_error_fails_the_run_under_one_reason(
     assert restarter.host.mutations() == []
 
 
-async def test_a_stored_service_selector_is_refused_at_run_time_and_touches_nothing(
+async def test_a_service_target_in_a_standalone_environment_fails_as_target_missing(
     restarter: Subject,
 ) -> None:
     _, job = await restarter.rule({"kind": "service", "names": ["web"]})
 
     result = await restarter.run(job)
 
-    assert (result.outcome, result.reason) == ("failure", "selector_invalid")
+    assert (result.outcome, result.reason) == ("failure", "target_missing")
     assert restarter.events() == [] and restarter.host.mutations() == []
 
 
@@ -632,3 +642,327 @@ async def test_a_container_target_that_leaves_a_joiner_behind_fails_it_with_its_
     assert set(rows) == {WEB_ID, DB_ID, CACHE_ID}
     assert (rows[DB_ID]["result"], detail_of(rows[DB_ID])["reason"]) == ("failure", "object_busy")
     assert rows[CACHE_ID]["result"] == "success"
+
+
+SWARM_STACK = "shop"
+SERVICE_FORCE_UPDATED = "service_force_updated"
+JOB_MODE = {"Mode": {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 1}}}
+NO_REPLICAS = {"Mode": {"Replicated": {"Replicas": 0}}}
+OVER_LABEL_BUDGET = {"Labels": {"big": "x" * 70_000}}
+MAX_STACK_SERVICES = 200
+
+
+def service(*names: str) -> dict[str, Any]:
+    return {"kind": "service", "names": list(names)}
+
+
+@pytest.fixture
+def swarm_restarter(swarm_stack_rig: Rig, settings: Settings) -> Subject:
+    return Subject(swarm_stack_rig, settings, StackRestarter)
+
+
+def daemon_of(subject: Subject) -> StackDaemon:
+    host: StackDaemon = subject.host
+    return host
+
+
+def add_member(subject: Subject, name: str, **fields: Any) -> str:
+    return daemon_of(subject).add_service(namespaced_service(name, SWARM_STACK, **fields))
+
+
+def update_calls(subject: Subject) -> list[str]:
+    return [call for call in daemon_of(subject).mutating() if call.endswith("/update")]
+
+
+async def seed_swarm_shop(subject: Subject, **options: Any) -> dict[str, str]:
+    await seed_swarm_stack(subject.rig, name=SWARM_STACK, **options)
+    return {
+        "web": add_member(subject, "shop_web", **{"Mode": {"Replicated": {"Replicas": 2}}}),
+        "api": add_member(subject, "shop_api"),
+        "batch": add_member(subject, "shop_batch", **JOB_MODE),
+        "idle": add_member(subject, "shop_idle", **NO_REPLICAS),
+    }
+
+
+async def test_a_service_target_is_force_updated_under_its_rule_with_one_row(
+    swarm_restarter: Subject,
+) -> None:
+    sid = swarm_restarter.host.add_service(plain_spec("web", replicas=2))
+    rule_id, job = await swarm_restarter.rule(service("web"), name="Nightly web")
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 1)
+    assert counts(result) == {
+        "restarted": 1,
+        "target_kind": "service",
+        "services": 1,
+        "targets": "web",
+        "target_outcomes": "web: done",
+    }
+    assert update_calls(swarm_restarter) == [f"POST /services/{sid}/update"]
+    [row] = swarm_restarter.events(SERVICE_FORCE_UPDATED)
+    assert (row["actor_type"], row["actor_subsystem"], row["rule_id"]) == (
+        "subsystem",
+        STACK_RESTARTER,
+        rule_id,
+    )
+    assert row["job_run_id"] is not None
+    assert detail_of(row)["trigger"] == "schedule"
+    assert {event["action"] for event in swarm_restarter.subsystem_events()} == {
+        SERVICE_FORCE_UPDATED
+    }
+
+
+@pytest.mark.parametrize(
+    ("reason", "fields", "state"),
+    [
+        ("job_mode", JOB_MODE, None),
+        ("not_running", NO_REPLICAS, None),
+        ("update_in_progress", {}, "updating"),
+        ("update_paused", {}, "paused"),
+        ("unaddressable", OVER_LABEL_BUDGET, None),
+    ],
+)
+async def test_a_service_that_cannot_be_force_updated_is_skipped_with_its_reason_and_no_row(
+    swarm_restarter: Subject, reason: str, fields: dict[str, Any], state: str | None
+) -> None:
+    sid = swarm_restarter.host.add_service(plain_spec("web", **fields))
+    if state is not None:
+        swarm_restarter.host.services[sid]["UpdateStatus"] = {"State": state}
+    _, job = await swarm_restarter.rule(service("web"))
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)[reason] == 1
+    assert update_calls(swarm_restarter) == []
+    assert swarm_restarter.subsystem_events() == []
+
+
+async def test_a_service_dockmin_runs_as_is_skipped_as_self_protected(
+    swarm_stack_rig: Rig, settings: Settings
+) -> None:
+    held = Held()
+    subject = Subject(
+        swarm_stack_rig, settings, lambda deps: StackRestarter(deps, self_identity=held)
+    )
+    sid = subject.host.add_service(plain_spec("web"))
+    held.identity = home_identity(swarm_service=sid)
+    _, job = await subject.rule(service("web"))
+
+    result = await subject.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)["self_protected"] == 1
+    assert update_calls(subject) == [] and subject.subsystem_events() == []
+
+
+async def test_a_standard_owner_fails_on_a_readable_service_and_never_sees_an_uncontrolled_one(
+    swarm_restarter: Subject,
+) -> None:
+    readable = swarm_restarter.host.add_service(plain_spec("web"))
+    swarm_restarter.host.add_service(plain_spec("api"))
+    key = ResourceKey(ENV_A, "service", readable)
+    await swarm_restarter.rig.access.controls.create(
+        ADMIN,
+        key,
+        ControlSpec(access_level="read", owner_user_id=PEER_ID, user_ids=(STANDARD.user_id,)),
+        expected_digest=await digest_of(swarm_restarter.rig.access, key),
+    )
+    _, job = await swarm_restarter.rule(service("api", "web"), owner=STANDARD.user_id)
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("failure", 0)
+    detail = counts(result)
+    assert detail["target_outcomes"] == "web: failed (permission_denied)"
+    assert (detail["not_found"], detail["not_found_names"]) == (1, "api")
+    assert update_calls(swarm_restarter) == []
+
+
+async def test_a_swarm_stack_is_force_updated_member_by_member_with_one_row_for_the_stack(
+    swarm_restarter: Subject,
+) -> None:
+    ids = await seed_swarm_shop(swarm_restarter)
+    rule_id, job = await swarm_restarter.rule(stack(SWARM_STACK), name="Nightly shop")
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 1)
+    assert counts(result) == {
+        "restarted": 1,
+        "target_kind": "stack",
+        "services": 2,
+        "jobs_left": 1,
+        "scaled_to_zero_left": 1,
+        "targets": SWARM_STACK,
+        "target_outcomes": f"{SWARM_STACK}: done",
+    }
+    assert update_calls(swarm_restarter) == [
+        f"POST /services/{ids['api']}/update",
+        f"POST /services/{ids['web']}/update",
+    ]
+    [row] = swarm_restarter.events(STACK_RESTARTED)
+    assert (row["actor_subsystem"], row["rule_id"], row["target_id"], row["result"]) == (
+        STACK_RESTARTER,
+        rule_id,
+        SWARM_STACK,
+        "success",
+    )
+    detail = detail_of(row)
+    assert (detail["kind"], detail["force_updated_count"]) == ("swarm", 2)
+    assert detail["force_updated"] == "service/shop_api,service/shop_web"
+    assert swarm_restarter.events(SERVICE_FORCE_UPDATED) == []
+
+
+async def test_a_swarm_stack_that_fails_midway_counts_only_the_services_sent_before_it(
+    swarm_restarter: Subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await seed_swarm_shop(swarm_restarter)
+    daemon = daemon_of(swarm_restarter)
+    update = daemon._service_update
+
+    def refusing(service: Any, query: Any, body: Any, headers: Any) -> Any:
+        if service["ID"] == ids["web"]:
+            return json_reply({"message": "engine detail"}, 400)
+        return update(service, query, body, headers)
+
+    monkeypatch.setattr(daemon, "_service_update", refusing)
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK))
+
+    result = await swarm_restarter.run(job)
+
+    assert counts(result)["services"] == 1
+    assert update_calls(swarm_restarter) == [
+        f"POST /services/{ids['api']}/update",
+        f"POST /services/{ids['web']}/update",
+    ]
+
+
+async def test_a_dry_run_on_a_swarm_stack_reports_the_planned_services(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_shop(swarm_restarter)
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK))
+
+    result = await swarm_restarter.run(job, dry=True)
+
+    assert counts(result)["services"] == 2
+
+
+@pytest.mark.parametrize("selector", [service("web"), stack(SWARM_STACK)])
+async def test_a_dry_run_on_swarm_names_the_target_and_writes_nothing(
+    swarm_restarter: Subject, selector: dict[str, Any]
+) -> None:
+    await seed_swarm_shop(swarm_restarter)
+    swarm_restarter.host.add_service(plain_spec("web"))
+    _, job = await swarm_restarter.rule(selector)
+
+    result = await swarm_restarter.run(job, dry=True)
+
+    assert result.outcome == "success"
+    assert counts(result)["would_restart_count"] == 1
+    assert update_calls(swarm_restarter) == [] and swarm_restarter.subsystem_events() == []
+
+
+async def test_a_swarm_stack_with_nothing_running_to_update_is_left_alone(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_stack(swarm_restarter.rig, name=SWARM_STACK)
+    add_member(swarm_restarter, "shop_batch", **JOB_MODE)
+    add_member(swarm_restarter, "shop_idle", **NO_REPLICAS)
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK))
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)["not_running"] == 1
+    assert update_calls(swarm_restarter) == [] and swarm_restarter.subsystem_events() == []
+
+
+async def test_a_swarm_stack_over_the_member_limit_is_deferred_untouched(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_stack(swarm_restarter.rig, name=SWARM_STACK)
+    for number in range(MAX_STACK_SERVICES + 1):
+        add_member(swarm_restarter, f"shop_s{number:03d}")
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK))
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)["deferred"] == 1
+    assert update_calls(swarm_restarter) == []
+
+
+async def test_a_swarm_stack_holding_dockmins_service_is_skipped_as_self_protected(
+    swarm_stack_rig: Rig, settings: Settings
+) -> None:
+    held = Held()
+    subject = Subject(
+        swarm_stack_rig, settings, lambda deps: StackRestarter(deps, self_identity=held)
+    )
+    ids = await seed_swarm_shop(subject)
+    held.identity = home_identity(swarm_service=ids["idle"])
+    _, job = await subject.rule(stack(SWARM_STACK))
+
+    result = await subject.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)["self_protected"] == 1
+    assert update_calls(subject) == [] and subject.subsystem_events() == []
+
+
+async def test_a_swarm_stack_member_a_user_just_acted_on_suppresses_the_run(
+    swarm_restarter: Subject,
+) -> None:
+    ids = await seed_swarm_shop(swarm_restarter)
+    swarm_restarter.suppressions.note(ObjectKey(ENV_A, "service", ids["web"]))
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK))
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.reason) == ("skipped", "suppressed")
+    assert update_calls(swarm_restarter) == []
+
+
+async def test_a_swarm_stack_a_standard_owner_cannot_see_is_missing_and_left_alone(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_shop(swarm_restarter)
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK), owner=STANDARD.user_id)
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.reason) == ("failure", "target_missing")
+    assert update_calls(swarm_restarter) == [] and swarm_restarter.subsystem_events() == []
+
+
+async def test_a_swarm_stack_a_standard_owner_may_write_is_force_updated_through_its_control(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_shop(swarm_restarter, owner=STANDARD.user_id)
+    _, job = await swarm_restarter.rule(stack(SWARM_STACK), owner=STANDARD.user_id)
+
+    result = await swarm_restarter.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 1)
+    assert len(update_calls(swarm_restarter)) == 2
+
+
+async def test_a_swarm_stack_saves_as_a_target_and_a_service_label_selector_is_still_refused(
+    swarm_restarter: Subject,
+) -> None:
+    await seed_swarm_stack(swarm_restarter.rig, name=SWARM_STACK)
+    authoriser = swarm_restarter.rig.access.authoriser
+    subsystem = swarm_restarter.subsystem
+    labels = {"kind": "service_labels", "labels": [["tier", "web"]]}
+
+    await subsystem.authorise_target(
+        ADMIN, ENV_A, subsystem.parse_selector(json.dumps(stack(SWARM_STACK))), authoriser
+    )
+    with pytest.raises(ValidationFailed) as refused:
+        subsystem.parse_selector(json.dumps(labels))
+
+    assert refused.value.fields["target_selector"] == NOT_OFFERED

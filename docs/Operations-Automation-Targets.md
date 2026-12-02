@@ -23,8 +23,8 @@ The target of an automation names the objects each run acts on. Names are resolv
 |---|---|---|---|---|---|---|
 | Container | The containers with these names | Yes | Yes | Yes | Yes | Yes |
 | Compose stack | The containers of the Compose projects with these names | Yes | Yes | Yes | Yes | Yes |
-| Swarm stack | The services of the Swarm stacks with these names | No | No | Yes | Yes (managed stacks) | Yes |
-| Swarm service | The Swarm services with these names | No | No | Yes | Yes | Yes |
+| Swarm stack | The services of the Swarm stacks with these names | No | Yes (managed stacks) | Yes | Yes (managed stacks) | Yes |
+| Swarm service | The Swarm services with these names | No | Yes | Yes | Yes | Yes |
 | Containers with labels | Every container carrying all the label terms | Yes | No | Yes | Yes | No |
 | Services with labels | Every Swarm service whose own labels carry all the terms | No | No | No | Yes | No |
 | Every container in the environment | Every container | Yes | No | No | Yes | No |
@@ -44,9 +44,10 @@ The stored target is at most 4 KiB. Refusal messages: [Troubleshooting](Troubles
 - A container is found by its name on every run. A recreated container keeps its name, so the automation keeps working.
 - Containers carrying the label `com.docker.swarm.service.id` are never acted on and are counted `swarm_managed`. `container-updater` reaches them through the Swarm service or Swarm stack target.
 - A stack target may name Compose and Swarm stacks together for `container-updater`. The kind of a named stack is read from the stored stack at each run.
-- The form offers one stack target: `Compose stack` for `container-health-checker` and `stack-restarter`, and `Stack` for `container-updater`, `container-log-exporter` and `webhook-receiver`, whose list holds the Compose and Swarm stacks dockmin manages.
-- `container-health-checker` and `stack-restarter` refuse a Swarm stack on save, to a user who may write the stack. A stored Swarm stack found at a run is reported as not found.
-- A service target is offered by `container-updater`, `container-log-exporter` and `webhook-receiver`. `container-log-exporter` offers it in Swarm manager environments.
+- The form offers one stack target: `Compose stack` for `container-health-checker`, and `Stack` for `stack-restarter`, `container-updater`, `container-log-exporter` and `webhook-receiver`, whose list holds the Compose and Swarm stacks dockmin manages.
+- `container-health-checker` refuses a Swarm stack on save, to a user who may write the stack. A stored Swarm stack found at a run is reported as not found.
+- `stack-restarter` reads the kind of a named stack from the stored stack at each run: a Compose stack is restarted, a Swarm stack has its services force-updated ([Swarm](Operations-Automation-Health-Checker#stack-restarter-on-swarm)).
+- A service target is offered by `stack-restarter`, `container-updater`, `container-log-exporter` and `webhook-receiver`. `container-log-exporter` offers it in Swarm manager environments.
 - `Services with labels` is offered by `container-log-exporter` only, in Swarm manager environments. `com.docker.stack.namespace=<name>` selects the services of a Swarm stack that dockmin does not manage. A service whose labels were cut when read is not matched. Such an automation is not listed on a service's `Automation` tab.
 - A container that carries `com.docker.compose.project` is counted `compose_managed` by `container-updater` and `webhook-receiver` under a container or labels target. It is updated through the automation for its stack.
 - A container whose full id or labels could not be read is counted `unaddressable` and not acted on.

@@ -2,9 +2,9 @@
 
 from collections.abc import Callable
 from enum import StrEnum
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +65,7 @@ class ReasonCode(StrEnum):
     DISABLED = "disabled"
     DRY_RUN_UNSUPPORTED = "dry_run_unsupported"
     ENGINE = "engine"
+    ENGINE_REJECTED = "engine_rejected"
     FILE_IN_USE = "file_in_use"
     FILE_MISSING = "file_missing"
     HOST_UNRESOLVED = "host_unresolved"
@@ -73,7 +74,9 @@ class ReasonCode(StrEnum):
     INVALID_COMPOSE = "invalid_compose"
     NAME_CHANGED = "name_changed"
     NAME_IN_USE = "name_in_use"
+    NETWORK_DIFFERS = "network_differs"
     NOT_DEPLOYED = "not_deployed"
+    NOT_REPLICATED = "not_replicated"
     NOT_RUNNING = "not_running"
     NOT_SWARM_MANAGER = "not_swarm_manager"
     OBJECT_BUSY = "object_busy"
@@ -88,6 +91,7 @@ class ReasonCode(StrEnum):
     RESTRICTED = "restricted"
     RULE_DISABLED = "rule_disabled"
     RUNNING = "running"
+    SECRET_IN_CONFIG = "secret_in_config"
     SECRETS_UNREADABLE = "secrets_unreadable"
     SELF_PROTECTED = "self_protected"
     SERVICE_NAME_INVALID = "service_name_invalid"
@@ -223,6 +227,10 @@ class ErrorDetail(BaseModel):
     )
     events: int | None = Field(default=None, description="The number of Compose events seen.")
     progress: str | None = Field(default=None, description="A summary of the progress made.")
+    failed_object: str | None = Field(
+        default=None,
+        description="The object a Swarm stack redeploy stopped at, as `kind:name`.",
+    )
     installed: str | None = Field(
         default=None,
         description="The installed Docker Compose version; null for `compose_unavailable`.",
@@ -281,6 +289,7 @@ UNAUTHORIZED: Final = error_response("Invalid token, or a missing token on a rea
 FORBIDDEN_NOT_ADMINISTRATOR: Final = error_response("The token's user is not an administrator")
 BAD_CURSOR: Final = error_response("Invalid cursor")
 UNPROCESSABLE: Final = error_response("A parameter or body outside its bounds")
+PageLimit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description=LIMIT_TEXT)]
 
 MUTATING_METHODS: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 NO_BEARER_TOKEN: Final = "the request carries no bearer token"

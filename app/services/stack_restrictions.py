@@ -220,7 +220,6 @@ _SWARM_NO_FORM_KEYS: Final[frozenset[str]] = frozenset(
         "scale",
         "pull_policy",
         "attach",
-        "platform",
         "runtime",
         "credential_spec",
         "annotations",
@@ -302,8 +301,12 @@ _SWARM_NETWORK_KEYS: Final = frozenset(
 )
 _SWARM_IPAM_KEYS: Final = frozenset({"driver", "config"})
 _SWARM_IPAM_CONFIG_KEYS: Final = frozenset({"subnet", "gateway", "ip_range"})
-_SWARM_CONFIG_KEYS: Final = frozenset({"name", "content", "environment", "labels", "external"})
-_SWARM_SECRET_KEYS: Final = frozenset({"name", "environment", "labels", "external"})
+_SWARM_CONFIG_KEYS: Final = frozenset(
+    {"name", "content", "environment", "labels", "external", "template_driver"}
+)
+_SWARM_SECRET_KEYS: Final = frozenset(
+    {"name", "environment", "labels", "external", "template_driver", "driver", "driver_opts"}
+)
 _SWARM_UNSUPPORTED: Final = "This key is not supported for a Swarm stack."
 _SWARM_NETWORK_OPTIONS: Final = STANDARD_OPTIONS["overlay"]
 _BLKIO_DEVICE_KEYS: Final[Mapping[str, str]] = {
@@ -782,7 +785,7 @@ class _SwarmRefusals:
             self.network(f"networks.{path_part(key)}", key, network)
         for key, volume in self.project.volumes.items():
             self.volume(f"volumes.{path_part(key)}", key, volume)
-        self.source_entries("configs", self.project.configs, _SWARM_CONFIG_KEYS, _CONFIG_REFUSED)
+        self.source_entries("configs", self.project.configs, _SWARM_CONFIG_KEYS, {})
         self.source_entries("secrets", self.project.secrets, _SWARM_SECRET_KEYS, _SECRET_REFUSED)
 
     def service(self, base: str, service: Mapping[str, Any]) -> None:
@@ -818,9 +821,6 @@ class _SwarmRefusals:
         if not isinstance(deploy, Mapping):
             return
         self.keys_within(path, deploy, _SWARM_DEPLOY_KEYS)
-        mode = deploy.get("mode")
-        if isinstance(mode, str) and mode in ("replicated-job", "global-job"):
-            self.add(f"{path}.mode", "Job services have no Swarm stack form.")
         for key in ("update_config", "rollback_config"):
             self.keys_within(f"{path}.{key}", deploy.get(key), _SWARM_ROLLOUT_KEYS)
         self.keys_within(
@@ -940,12 +940,8 @@ _IPAM_REFUSED: Final[Mapping[str, str]] = {
     "options": "Address pool options have no Swarm form.",
     "aux_addresses": "Auxiliary addresses have no Swarm form.",
 }
-_CONFIG_REFUSED: Final[Mapping[str, str]] = {"template_driver": "Templating has no Swarm form."}
 _SECRET_REFUSED: Final[Mapping[str, str]] = {
     "content": "A secret value must come from a secret variable, not from the file.",
-    "driver": "Secret drivers have no Swarm form.",
-    "driver_opts": "Secret drivers have no Swarm form.",
-    "template_driver": "Templating has no Swarm form.",
 }
 
 
@@ -1197,7 +1193,7 @@ class _Scan:
         for key, item in value.items():
             where = f"{path}.{path_part(key)}"
             if key == "mode":
-                if item not in ("replicated", "global"):
+                if item not in ("replicated", "global", "replicated-job", "global-job"):
                     self.add("unknown_option", where)
             elif key in ("replicas", "labels", "endpoint_mode"):
                 continue
@@ -1403,11 +1399,15 @@ class _Scan:
         if self.swarm:
             allowed = _SWARM_SECRET_KEYS if secret else _SWARM_CONFIG_KEYS
             sources = (
-                ("environment", "external") if secret else ("content", "environment", "external")
+                ("environment", "external", "driver")
+                if secret
+                else ("content", "environment", "external")
             )
         for key in entry:
             if not (isinstance(key, str) and (key in allowed or key.startswith("x-"))):
                 self.unknown(path, key)
+            elif self.swarm and secret and key in ("driver", "driver_opts"):
+                self.add("secret_driver", f"{path}.{key}")
         if not any(source in entry for source in sources):
             self.add("unknown_option", path)
 

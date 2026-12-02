@@ -128,7 +128,7 @@ A [Swarm stack](Usage-Stacks-Swarm) names the volumes its services mount. dockmi
 | Stack removed or redeployed | No volume is removed, on any node. The remove confirmation lists the stack's volumes visible on the manager and states that volumes on other nodes stay |
 | Stack removed | Each volume of the namespace visible on the manager that has no control of its own gets a copy of the stack's control, when the stack has one |
 | Anonymous volumes of a stack's tasks | Created by the nodes, without the stack's label. Not listed or removed by a stack operation. Remove them from the volume list where visible, or by [prune](Usage-Volumes#prune) |
-| Standard user | A named volume, project or external, is mounted only by a service pinned to the connected manager ([Swarm stack restrictions](Usage-Stacks-Swarm#access-and-ownership)) |
+| Standard user | A named volume, project or external, is mounted only by a service pinned to the connected manager or to a node registered as an environment the user can reach ([Named volumes](Usage-Swarm-Services-Create-Restrictions#named-volumes)) |
 | Standard user, external volume | Needs write access, or read access for a read-only mount, and the `local` driver with no driver options |
 
 ## See also

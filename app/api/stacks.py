@@ -1,15 +1,13 @@
 """JSON routes for Compose stacks, authenticated by bearer token only."""
 
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict
 from http import HTTPStatus
-from typing import Annotated, Any, Final
+from typing import Annotated, Final
 
-from fastapi import Depends, HTTPException, Path, Query, Request, Response
+from fastapi import Depends, Path, Query, Response
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from starlette.types import Message, Receive
 
 from app.api.containers import CredentialChoiceModel, EnvironmentId, Token
 from app.api.openapi_metadata import (
@@ -26,14 +24,13 @@ from app.api.openapi_metadata import (
     error_response,
     operation,
 )
-from app.auth.errors import ProductError, ResourceNotFound, SelfProtected, ValidationFailed
+from app.api.refusals import BodyCappedRoute, Refusal, attempt, common_refusal
+from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.assembly import Stacks, StackServices
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
-from app.services.object_locks import ObjectBusy
 from app.services.pull_credentials import CredentialChoice
 from app.services.stack_deploy import (
     ComposeNotReady,
@@ -63,9 +60,7 @@ from app.services.stack_views import (
     read_intake,
 )
 
-MAX_BODY_BYTES: Final = 256 * 1024
 MAX_REFERENCE: Final = 512
-SAFE_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS"})
 CHOICE_REASONS: Final = frozenset({"credential_choice_required", "credential_unavailable"})
 CONFLICT_REASONS: Final = frozenset(
     {"container_name_in_use", "port_in_use", "not_running", "file_in_use", "file_missing"}
@@ -77,59 +72,10 @@ BODY_FIELDS: Final = frozenset(
     {"name", "compose_file", "variables", "expected_containers", "files", "content"}
 )
 
-type Handler = Callable[[Request], Coroutine[Any, Any, Response]]
-type Refusal = tuple[int, str, dict[str, object]]
-
-
-def _problem(status: int, message: str, **extra: object) -> JSONResponse:
-    body = {"error": {"status": status, "message": message, **extra}}
-    return JSONResponse(body, status_code=status)
-
-
-def _rejection(error: ValidationFailed) -> JSONResponse:
-    fields = [{"loc": ["query", name], "msg": text} for name, text in error.fields.items()]
-    return _problem(HTTPStatus.BAD_REQUEST, HTTPStatus.BAD_REQUEST.phrase, fields=fields)
-
-
-def _capped(receive: Receive) -> Receive:
-    received = 0
-
-    async def limited() -> Message:
-        nonlocal received
-        message = await receive()
-        if message["type"] == "http.request":
-            received += len(message.get("body", b""))
-            if received > MAX_BODY_BYTES:
-                raise HTTPException(status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-        return message
-
-    return limited
-
-
-class StackRoute(APIRoute):
-    """Refuses a body over the cap while it is read, and answers query errors the services raise."""
-
-    def get_route_handler(self) -> Handler:
-        handle = super().get_route_handler()
-
-        async def guarded(request: Request) -> Response:
-            if request.method not in SAFE_METHODS:
-                declared = request.headers.get("content-length", "")
-                if declared.isascii() and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
-                    raise HTTPException(status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-                request = Request(request.scope, _capped(request.receive))
-            try:
-                return await handle(request)
-            except ValidationFailed as error:
-                return _rejection(error)
-
-        return guarded
-
-
 router = ApiRouter(
     prefix="/api/v1/environments/{environment_id}/stacks",
     tags=["stacks"],
-    route_class=StackRoute,
+    route_class=BodyCappedRoute,
 )
 
 
@@ -503,7 +449,7 @@ def _stack(row: StackRow) -> StackModel:
     )
 
 
-def _variable(variable: VariableView) -> StackVariableModel:
+def variable_model(variable: VariableView) -> StackVariableModel:
     return StackVariableModel(
         name=variable.name,
         secret=variable.secret,
@@ -511,7 +457,7 @@ def _variable(variable: VariableView) -> StackVariableModel:
     )
 
 
-def _file(view: FileView) -> StackFileModel:
+def file_model(view: FileView) -> StackFileModel:
     return StackFileModel(
         name=view.name,
         secret=view.secret,
@@ -534,7 +480,7 @@ def _detail(detail: StackDetail) -> StackDetailModel:
         inputs_digest=detail.inputs_digest,
         deployed_inputs_digest=detail.deployed_inputs_digest,
         resolved_digest=detail.resolved_digest,
-        variables=[_variable(variable) for variable in detail.variables],
+        variables=[variable_model(variable) for variable in detail.variables],
         services=[
             StackServiceModel(
                 name=service.name,
@@ -557,7 +503,7 @@ def _detail(detail: StackDetail) -> StackDetailModel:
         hidden_containers=detail.hidden_containers,
         containers_available=detail.containers_available,
         can_write=detail.can_write,
-        files=[_file(view) for view in detail.files],
+        files=[file_model(view) for view in detail.files],
     )
 
 
@@ -668,9 +614,6 @@ async def _refusal(
     error: ProductError, principal: Principal, services: StackServices, environment_id: int
 ) -> Refusal | None:
     match error:
-        case ObjectBusy():
-            holder = asdict(services.actions.describe_busy(error, principal))
-            return HTTPStatus.CONFLICT, str(error), {"reason": "object_busy", "holder": holder}
         case StackRejected():
             return await _rejected(error, principal, services, environment_id)
         case StackOperationFailed():
@@ -682,8 +625,6 @@ async def _refusal(
                 "required": error.required,
             }
             return HTTPStatus.SERVICE_UNAVAILABLE, str(error), extra
-        case SelfProtected():
-            return HTTPStatus.CONFLICT, str(error), {"reason": error.reason}
         case StackBusy():
             return HTTPStatus.SERVICE_UNAVAILABLE, str(error), {"reason": error.reason}
         case PreexistingObjects():
@@ -691,19 +632,14 @@ async def _refusal(
             return HTTPStatus.CONFLICT, str(error), extra
         case StackError():
             return HTTPStatus.CONFLICT, str(error), {"reason": error.reason}
-        case EnvironmentUnavailable():
-            return HTTPStatus.SERVICE_UNAVAILABLE, str(error), {"reason": error.kind}
         case TooManyStackJobs():
             return HTTPStatus.TOO_MANY_REQUESTS, str(error), {"reason": "too_many_operations"}
-        case (
-            ContainerListTooLarge()
-            | NetworkListTooLarge()
-            | VolumeListTooLarge()
-            | ObjectTooLarge()
-        ):
+        case ContainerListTooLarge() | NetworkListTooLarge() | VolumeListTooLarge():
             return HTTPStatus.SERVICE_UNAVAILABLE, str(error), {}
         case _:
-            return None
+            return common_refusal(
+                error, lambda busy: services.actions.describe_busy(busy, principal)
+            )
 
 
 async def _attempt[T](
@@ -717,16 +653,14 @@ async def _attempt[T](
 
     A name in `created` marks a stack that exists although the call failed, and the answer says so.
     """
-    try:
-        return await call()
-    except ProductError as error:
-        refusal = await _refusal(error, principal, services, environment_id)
-        if refusal is None:
-            raise
-        status, message, extra = refusal
-        if created:
-            extra = {**extra, "stack_created": True, "stack": created[0]}
-        return _problem(status, message, **extra)
+
+    async def refuse(error: ProductError) -> Refusal | None:
+        return await _refusal(error, principal, services, environment_id)
+
+    def marked() -> dict[str, object]:
+        return {"stack_created": True, "stack": created[0]} if created else {}
+
+    return await attempt(call, refuse, marked)
 
 
 _CHECK_REFUSALS: Final = (
@@ -1140,7 +1074,7 @@ async def put_stack_file(
                     for key, text in rejected.fields.items()
                 }
             raise
-        return _file(view)
+        return file_model(view)
 
     return await _attempt(write, principal, services, environment_id)
 

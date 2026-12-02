@@ -25,13 +25,13 @@ from app.services.assembly import (
     get_registry_runtime,
     get_scheduler_runtime,
     get_stack_services,
-    get_swarm_services,
     get_volume_services,
 )
 from app.services.authorisation import ObjectInspector
 from app.services.engine_setup import EngineRuntime
 from app.services.object_inspector import EngineObjectInspector
 from app.services.origins import LIST_KIND, OriginResolver, OriginTarget, Reader, list_target
+from app.services.swarm_assembly import get_swarm_services
 from app.web.origin_links import ORIGIN_PARAM
 
 ROUTES: dict[str, str] = {

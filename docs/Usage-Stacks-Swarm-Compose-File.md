@@ -6,8 +6,9 @@ How dockmin turns a Compose file into Swarm objects: names and labels, key trans
 |---|---|---|
 | Service | `{stack}_{key}`, `{key}` being the service key in the file | dockmin |
 | Network | `{stack}_{key}`; `{stack}_default` for a service that names no network | dockmin |
-| Config | `{stack}_{key}_{digest}`; `{digest}` is the first 12 hexadecimal digits of the SHA-256 of the content | dockmin |
-| Secret | `{stack}_{key}_{token}`; `{token}` is 12 random lower-case letters and digits stored with the secret variable and replaced each time a value is saved for that variable | dockmin |
+| Config | `{stack}_{key}_{digest}`; `{digest}` is the first 12 hexadecimal digits of the SHA-256 of the content, and of the templating when `template_driver` is set | dockmin |
+| Secret | `{stack}_{key}_{token}`; `{token}` is 12 random lower-case letters and digits stored with the secret variable and replaced each time a value is saved for that variable. With `template_driver` it is derived from the token and the templating | dockmin |
+| Driver-backed secret | `{stack}_{key}_{digest}`; `{digest}` is the first 12 hexadecimal digits of a SHA-256 over the driver name, the sorted options and the templating when set | dockmin |
 | Volume | `{stack}_{key}` | The first node that runs a task mounting it. dockmin never creates or removes a volume |
 | External network, config, secret, volume | The name the file gives (`name:`, else the key) | Not created or removed by dockmin |
 
@@ -29,13 +30,14 @@ Compose resolves the file. dockmin reads the resolved model, never the YAML, and
 | `environment` | `KEY=VALUE`, sorted. A variable without a value (`- NAME`) is refused |
 | `labels` | Container labels, plus the namespace |
 | `deploy.labels` | Service labels, plus the namespace |
-| `deploy.mode` | `replicated` (default) or `global`. `replicated-job` and `global-job` are refused |
-| `deploy.replicas` | Default 1; 0 is kept. Replicated mode only |
+| `deploy.mode` | `replicated` (default), `global`, `replicated-job` or `global-job`. `replicated-job` sends `MaxConcurrent` and `TotalCompletions` equal to `deploy.replicas`; `global-job` sends an empty global job |
+| `deploy.replicas` | Default 1; 0 is kept. `replicated` only. For `replicated-job` the default is 1 and 0 is refused. Refused with `global` and `global-job`: `Replicas apply only to replicated modes.` |
+| `platform` | `{os}/{arch}`, such as `linux/amd64`, becomes the service's one placement platform. Each part is 1 to 32 characters of `a-z`, `0-9` and `_`. A variant such as `linux/arm/v7` is refused at its path |
 | `deploy.placement` | `constraints` (`attribute`, `==` or `!=`, value), `preferences` (`spread`), `max_replicas_per_node` |
 | `deploy.resources` | `limits` (`cpus`, `memory`, `pids`), `reservations` (`cpus`, `memory`, `generic_resources` with a `discrete_resource_spec`). A reservation cannot exceed its limit. `reservations.devices` is refused |
-| `deploy.restart_policy` | `condition` (`none`, `on-failure`, `any`), `delay`, `window`, `max_attempts` |
+| `deploy.restart_policy` | `condition` (`none`, `on-failure`, `any`), `delay`, `window`, `max_attempts`. A job service is sent no restart policy unless the file sets one; `any` is accepted and does not restart a completed job |
 | `restart` | Mapped to a restart condition, below. Refused together with `deploy.restart_policy`; any other value is refused |
-| `deploy.update_config`, `deploy.rollback_config` | `parallelism`, `delay`, `failure_action`, `monitor`, `max_failure_ratio` (0 to 1), `order` (`stop-first`, `start-first`) |
+| `deploy.update_config`, `deploy.rollback_config` | `parallelism`, `delay`, `failure_action`, `monitor`, `max_failure_ratio` (0 to 1), `order` (`stop-first`, `start-first`). Refused on a job service: `A job service has no update or rollback configuration.` |
 | `deploy.endpoint_mode` | `vip` or `dnsrr`, in any case |
 | `ports` | `target` 1 to 65535; `published` a single port or absent for a port Swarm chooses; `protocol` `tcp`, `udp` or `sctp`; `mode` `ingress` (default) or `host`; `name`. A range is refused. `ingress` needs the `vip` endpoint mode |
 | `networks` | One attachment per network. `aliases`, including the service key that is added as an alias, except on `host`, `bridge` and `none`; `driver_opts` |
@@ -67,7 +69,6 @@ Refused for everyone, administrators included, whatever the value. The refusal n
 | Service | `tmpfs` | A `tmpfs` entry under `volumes` |
 | Service | `cpus`, `mem_limit`, `mem_reservation`, `memswap_limit`, `mem_swappiness`, `pids_limit` | `deploy.resources` |
 | Service | `links`, `external_links`, `network_mode`, `ipc`, `pid`, `uts`, `userns_mode`, `cgroup`, `cgroup_parent`, `privileged`, `devices`, `device_cgroup_rules`, `gpus`, `volumes_from`, `mac_address`, `domainname`, `shm_size`, `storage_opt`, `oom_kill_disable`, `cpu_rt_period`, `cpu_rt_runtime`, `cpu_shares`, `cpu_period`, `cpu_quota`, `cpuset`, `cpu_count`, `cpu_percent`, `blkio_config`, `expose`, `profiles`, `pull_policy`, `attach`, `platform`, `runtime`, `credential_spec`, `annotations`, `use_api_socket`, `post_start`, `pre_stop` | None |
-| `deploy.mode` | `replicated-job`, `global-job` | None |
 | `deploy.resources.reservations` | `devices` | None |
 | `ports[]` | `host_ip`, `app_protocol` | None |
 | Service `networks.{key}` | `ipv4_address`, `ipv6_address`, `mac_address`, `priority`, `gw_priority`, `link_local_ips`, `interface_name` | None |
@@ -76,9 +77,7 @@ Refused for everyone, administrators included, whatever the value. The refusal n
 | `volumes[].bind` | `selinux` | None |
 | Network | `driver` other than `overlay` | `overlay` |
 | Network `ipam` | `options`, `config[].aux_addresses` | None |
-| Config | `template_driver` | None |
 | Secret | `content` | A secret variable |
-| Secret | `driver`, `driver_opts`, `template_driver` | None |
 | Config, secret | `file` spelled in another case | The exact file name |
 | Config | `file` naming a secret file | A plain file |
 | Secret | `file` naming a plain file | A secret file |
@@ -127,8 +126,8 @@ A refusal names the Compose path (`services.web.cap_add`) and, when the specific
 
 | Service key | Standard user |
 |---|---|
-| `image`, `command`, `entrypoint`, `environment`, `working_dir`, `user`, `hostname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `ulimits`, `cap_drop`, `ports`, `labels`, `x-*` | Allowed |
-| `deploy` | Allowed: `mode` `replicated` or `global`, `replicas`, `labels`, `endpoint_mode`, `update_config`, `rollback_config`, `placement`, `restart_policy`, `resources.limits` and `resources.reservations` with `cpus` and `memory` (and `pids` for limits). `reservations.generic_resources` is a device request; any other key is refused |
+| `image`, `command`, `entrypoint`, `environment`, `working_dir`, `user`, `hostname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `ulimits`, `cap_drop`, `ports`, `labels`, `platform`, `x-*` | Allowed |
+| `deploy` | Allowed: `mode` `replicated`, `global`, `replicated-job` or `global-job`, `replicas`, `labels`, `endpoint_mode`, `update_config`, `rollback_config`, `placement`, `restart_policy`, `resources.limits` and `resources.reservations` with `cpus` and `memory` (and `pids` for limits). `reservations.generic_resources` is a device request; any other key is refused |
 | `volumes` | Allowed: `type: volume` (anonymous, project, external) with `read_only`, `volume.nocopy`, `volume.subpath`; `type: tmpfs` with `tmpfs.size`, `tmpfs.mode`. A bind mount, another type or another mount key is refused |
 | `networks` | Allowed: `aliases`. `driver_opts` is refused, and so is a network named `host` |
 | `configs`, `secrets` | Allowed: `source`, `target`, `uid`, `gid`, `mode` |
@@ -142,15 +141,15 @@ A refusal names the Compose path (`services.web.cap_add`) and, when the specific
 |---|---|
 | Network | Allowed: `name`, `driver` absent or `overlay`, `driver_opts` with `encrypted` and `com.docker.network.driver.mtu`, `internal`, `attachable`, `enable_ipv6`, `labels`, `external`. A non-empty `ipam`, another driver or another option is refused |
 | Volume | Allowed: `name`, `driver` absent or `local`, `labels`, `external`. `driver_opts` or another driver is refused |
-| Config | Allowed: `name`, `content`, `environment`, `labels`, `external` |
-| Secret | Allowed: `name`, `environment`, `labels`, `external` |
+| Config | Allowed: `name`, `content`, `environment`, `labels`, `external`, `template_driver` |
+| Secret | Allowed: `name`, `environment`, `labels`, `external`, `template_driver`. `driver` and `driver_opts` are refused: `Only administrators may use secret drivers.` |
 
 | Reference | Rule |
 |---|---|
 | External network | Write access. The `host` driver is refused. Refused when missing or not accessible |
 | External config | Read access. Refused when missing or not accessible |
 | External secret | Write access. Refused when missing or not accessible |
-| Named volume (project or external) | Placement constraints must include `node.id=={the connected manager's node id}`, else each named mount is refused. A name that does not exist is accepted |
+| Named volume (project or external) | Placement constraints must equate `node.id` to the connected manager's node id or to a [node registered as an environment](Usage-Swarm-Services-Create-Restrictions#node-environment) the user can reach. Otherwise each named mount is refused. A name that does not exist is accepted |
 | Redeploy | A reference the service already holds is not checked for access again. It is still checked for the `host` network, host-backed volumes and the pin |
 
 - An existing named volume needs write access (read access when the mount is read-only). A volume with a driver other than `local` or with driver options is refused.
@@ -174,7 +173,7 @@ The checks of create, check, save, redeploy and adopt run on the stored or submi
 | 8 | External networks, configs and secrets exist and are reachable |
 | 9 | Standard users: [restrictions](#standard-user-restrictions) and reach |
 | 10 | [Objects that already exist](Usage-Stacks-Swarm-Compose-File-Resources#objects-that-already-exist) |
-| 11 | A stack network that differs from the file; a service that would change between replicated and global mode |
+| 11 | A stack network that differs from the file; a service that would change between `replicated`, `global`, `replicated-job` and `global-job` mode |
 | 12 | [Published ports](Usage-Stacks-Swarm-Compose-File-Resources#port-collisions), where the operation asks for it |
 | 13 | Credentials and digests ([Images and credentials](#images-and-credentials)); not for save or adopt |
 

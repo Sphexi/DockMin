@@ -13,6 +13,7 @@
     </div>
     <div class="row-actions">
       {% if detail.can_remove %}
+      <a class="btn btn--compact" href="{{ route_path('environment_swarm_' ~ kind ~ '_labels', environment_id=detail.environment_id, object_id=detail.id) }}">Edit labels</a>
       <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_swarm_' ~ kind ~ '_remove', environment_id=detail.environment_id, object_id=detail.id) }}">Remove</a>
       {% endif %}
     </div>
@@ -46,7 +47,7 @@
 {% if kind == "config" %}
 <h3>Content</h3>
 {% if detail.templated %}
-<p class="field__help">This config is templated by Docker. Its stored text is shown as it is.</p>
+<p class="field__help">Templated: each task's file is this text expanded on its node. The expanded text is not shown.</p>
 {% endif %}
 {% if detail.content.text is none %}
 <p>Binary content, {{ detail.content.size|filesize }}. It is not shown.</p>
@@ -58,7 +59,11 @@
 {% endif %}
 {% else %}
 <h3>Value</h3>
+{% if detail.has_driver %}
+<p>Value supplied by a driver when a task starts; the product never holds it. It is not shown here or anywhere else, to anyone.</p>
+{% else %}
 <p>A secret's value is write-only. It is not stored by dockmin, and it is not shown here or anywhere else, to anyone. A service that uses the secret reads it as a file.</p>
+{% endif %}
 {% endif %}
 
 <h3>Labels</h3>

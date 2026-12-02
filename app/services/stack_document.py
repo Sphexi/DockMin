@@ -100,8 +100,13 @@ REFUSED_SERVICE_KEYS: Final[Mapping[str, str]] = {
 _FILE_SERVICE_KEYS: Final = frozenset({"env_file", "label_file"})
 _ENV_FILE_ENTRY_KEYS: Final = frozenset({"path", "required", "format"})
 _SOURCE_ENTRY_KEYS: Final = frozenset({"content", "environment", "file", "name", "labels"})
-_SWARM_SOURCE_ENTRY_KEYS: Final = _SOURCE_ENTRY_KEYS | {"external"}
-_SWARM_SOURCES: Final = ("content", "environment", "external", "file")
+_SWARM_SOURCE_ENTRY_KEYS: Final = _SOURCE_ENTRY_KEYS | {
+    "external",
+    "template_driver",
+    "driver",
+    "driver_opts",
+}
+_SWARM_SOURCES: Final = ("content", "environment", "external", "file", "driver")
 
 _CORE_TAGS: Final = frozenset(
     f"tag:yaml.org,2002:{name}" for name in ("str", "int", "float", "bool", "null", "seq", "map")

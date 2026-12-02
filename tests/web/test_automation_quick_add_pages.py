@@ -176,7 +176,7 @@ async def test_each_object_page_lists_the_automations_and_a_confirmed_add_return
     assert [options_of(tabs[kind].text) for kind in pages] == [
         [f"beat ({HEALTH}: Container worker)"],
         [f"roll ({RESTARTER}: Stack other)", f"redeploy ({UPDATER}: Stack other)"],
-        [f"redeploy ({UPDATER}: Stack other)"],
+        [f"roll ({RESTARTER}: Stack other)", f"redeploy ({UPDATER}: Stack other)"],
         [f"rollout ({UPDATER}: Swarm service web)"],
     ]
     assert {kind: response.status_code for kind, response in posted.items()} == dict.fromkeys(

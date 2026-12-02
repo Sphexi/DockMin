@@ -16,15 +16,10 @@ from app.compose_cli.binary import ComposeBinary
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.stack import StackRepository, StoredStack, VariableWrite
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    SwarmServices,
-    build_access_services,
-    build_host_clients,
-    build_swarm_services,
-    start_stack_job,
-)
+from app.services.assembly import build_access_services, build_host_clients, start_stack_job
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import file_digest
+from app.services.swarm_assembly import SwarmServices, build_swarm_services
 from app.services.swarm_stack_plan import PlanLine
 from tests import stack_support
 from tests.access_support import ADMIN, ENV_A

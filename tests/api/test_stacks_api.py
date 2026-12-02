@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
-from app.api.stacks import MAX_BODY_BYTES
+from app.api.refusals import MAX_BODY_BYTES
 from app.services.stack_views import containers_digest
 from tests.auth_support import Browsers, csrf_headers
 from tests.docker_engine.container_engine import ContainerEngine

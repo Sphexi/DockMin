@@ -1476,6 +1476,72 @@ class TestSwarmScan:
     ) -> None:
         assert swarm_found(swarm_doc(**changes)) == {expected}
 
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            pytest.param(
+                {"deploy": {"mode": "replicated-job", "replicas": 2}}, id="replicated-job"
+            ),
+            pytest.param({"deploy": {"mode": "global-job"}}, id="global-job"),
+            pytest.param({"platform": "linux/amd64"}, id="platform"),
+        ],
+    )
+    def test_job_modes_and_a_platform_are_allowed_for_a_standard_user(
+        self, changes: dict[str, Any]
+    ) -> None:
+        assert swarm_found(swarm_doc(**changes)) == set()
+
+    def test_a_deploy_mode_outside_the_four_swarm_modes_is_unknown(self) -> None:
+        assert swarm_found(swarm_doc(deploy={"mode": "cron"})) == {
+            ("unknown_option", "services.web.deploy.mode")
+        }
+
+    @pytest.mark.parametrize(
+        ("section", "entries", "expected"),
+        [
+            pytest.param(
+                "secrets",
+                {"s": {"name": "shop_s", "driver": "vault"}},
+                {("secret_driver", "secrets.s.driver")},
+                id="driver",
+            ),
+            pytest.param(
+                "secrets",
+                {"s": {"name": "shop_s", "driver": "vault", "driver_opts": {"a": "b"}}},
+                {("secret_driver", "secrets.s.driver"), ("secret_driver", "secrets.s.driver_opts")},
+                id="driver-and-options",
+            ),
+            pytest.param(
+                "secrets",
+                {"s": {"name": "shop_s", "environment": "V", "template_driver": "golang"}},
+                set(),
+                id="templated-secret",
+            ),
+            pytest.param(
+                "configs",
+                {"c": {"name": "shop_c", "content": "x", "template_driver": "golang"}},
+                set(),
+                id="templated-config",
+            ),
+            pytest.param(
+                "configs",
+                {"c": {"name": "shop_c", "content": "x", "driver": "vault"}},
+                {("unknown_option", "configs.c.driver")},
+                id="config-with-a-driver",
+            ),
+        ],
+    )
+    def test_a_secret_driver_is_found_at_its_key_and_templating_is_allowed(
+        self, section: str, entries: dict[str, Any], expected: set[tuple[str, str]]
+    ) -> None:
+        assert swarm_found(swarm_section(section, entries)) == expected
+
+    def test_a_secret_driver_is_an_administrator_only_option_with_a_label(self) -> None:
+        finding = sr.StackFinding("secret_driver", "secrets.s.driver")
+
+        assert sr.refused_stack_options([finding]) == ("secret_driver",)
+        assert finding.message == "Only administrators may use secret drivers."
+
     @pytest.mark.parametrize("value", [0, 100, 1000])
     def test_a_non_negative_oom_score_adjustment_is_allowed(self, value: int) -> None:
         assert swarm_found(swarm_doc(oom_score_adj=value)) == set()
@@ -1713,6 +1779,38 @@ class TestSwarmRefusals:
 
     def test_a_clean_model_has_no_refusal(self) -> None:
         assert sr.swarm_refusals(model(swarm_doc())) == {}
+
+    @pytest.mark.parametrize(
+        "doc",
+        [
+            pytest.param(swarm_doc(deploy={"mode": "replicated-job"}), id="replicated-job"),
+            pytest.param(swarm_doc(deploy={"mode": "global-job"}), id="global-job"),
+            pytest.param(swarm_doc(platform="linux/amd64"), id="platform"),
+            pytest.param(
+                swarm_section(
+                    "configs",
+                    {"c": {"name": "shop_c", "content": "y", "template_driver": "golang"}},
+                ),
+                id="templated-config",
+            ),
+            pytest.param(
+                swarm_section(
+                    "secrets",
+                    {"s": {"name": "shop_s", "driver": "d", "driver_opts": {"a": "b"}}},
+                ),
+                id="driver-backed-secret",
+            ),
+        ],
+    )
+    def test_jobs_a_platform_templating_and_a_secret_driver_are_not_refused(
+        self, doc: dict[str, Any]
+    ) -> None:
+        assert sr.swarm_refusals(model(doc)) == {}
+
+    def test_a_config_driver_is_refused_because_only_a_secret_has_one(self) -> None:
+        doc = swarm_section("configs", {"c": {"name": "shop_c", "content": "y", "driver": "d"}})
+
+        assert set(sr.swarm_refusals(model(doc))) == {"configs.c.driver"}
 
     def test_the_compose_refusals_are_included(self) -> None:
         doc = swarm_doc()

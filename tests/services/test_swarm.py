@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-import app.services.swarm as swarm_module
+import app.services.swarm_nodes as nodes_module
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
@@ -351,7 +351,7 @@ async def test_a_change_cancelled_after_dispatch_still_writes_its_row(
 async def test_a_change_still_unfinished_when_the_wait_ends_is_outcome_unknown(
     swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(swarm_module, "SETTLE_SECONDS", SETTLE_SECONDS)
+    monkeypatch.setattr(nodes_module, "SETTLE_SECONDS", SETTLE_SECONDS)
     drain = await impact(swarm)
     swarm.host.gate = asyncio.Event()
     task = asyncio.create_task(set_availability(swarm, DRAIN, drain.version))
@@ -365,3 +365,18 @@ async def test_a_change_still_unfinished_when_the_wait_ends_is_outcome_unknown(
 
     [row] = await rows_of(swarm.db, "node_availability_changed")
     assert (row["result"], row["detail"]["reason"]) == ("failure", "outcome_unknown")
+
+
+async def test_the_node_pages_walk_by_hostname_and_refuse_a_cursor_of_the_wrong_kind(
+    swarm: SwarmRig,
+) -> None:
+    first = await swarm.sw.queries.nodes_page(ADMIN, ENV_A, limit=1)
+    assert first.next_cursor is not None
+    second = await swarm.sw.queries.nodes_page(ADMIN, ENV_A, limit=1, cursor=first.next_cursor)
+
+    assert [row.hostname for row in first.rows] == ["mgr"]
+    assert [row.hostname for row in second.rows] == ["wrk"] and second.next_cursor is None
+    with pytest.raises(ValidationFailed):
+        await swarm.sw.queries.nodes_page(ADMIN, ENV_A, limit=1, cursor="not-a-cursor")
+    with pytest.raises(PermissionDenied):
+        await swarm.sw.queries.nodes_page(STANDARD, ENV_A, limit=1)

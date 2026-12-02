@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+import yaml
 
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.db.repositories.stack import StackRepository
@@ -400,3 +401,66 @@ async def test_managed_names_list_both_kinds_by_kind_and_text_without_touching_t
     assert [s.name for s in found] == [NAME]
     assert standard == ()
     assert len(rig.host.requests) == before
+
+
+class TestJobs:
+    JOB = "job"
+    COMPLETED = 3
+    TOTAL = 4
+
+    @classmethod
+    def file(cls, command: str) -> str:
+        job = {
+            "image": "busybox:latest",
+            "command": [command],
+            "deploy": {"mode": "replicated-job"},
+        }
+        return yaml.safe_dump({"services": {cls.JOB: job}})
+
+    async def test_the_redeploy_confirmation_lists_only_a_changed_job_as_running_again(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        rig = swarm_stack_rig
+        await create_stack(rig, self.file("true"), [])
+        await deploy_stack(rig)
+        queries = swarm_services(rig).stacks
+
+        same = await queries.redeploy_confirmation(ADMIN, ENV_A, NAME)
+        await rig.fresh().swarm_actions.update(ADMIN, ENV_A, NAME, compose_text=self.file("false"))
+        changed = await swarm_services(rig).stacks.redeploy_confirmation(ADMIN, ENV_A, NAME)
+
+        assert same.jobs_rerun == ()
+        assert changed.jobs_rerun == (f"{NAME}_{self.JOB}",)
+
+    async def test_the_stack_detail_carries_the_completed_count_of_a_job_only(
+        self,
+        swarm_stack_rig: Rig,
+        stack_daemon: StackDaemon,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        rig = swarm_stack_rig
+        both = yaml.safe_load(self.file("true"))
+        both["services"]["web"] = {"image": "busybox:latest"}
+        await create_stack(rig, yaml.safe_dump(both), [])
+        await deploy_stack(rig)
+        original = stack_daemon._view
+
+        def with_completions(service: dict[str, Any], status: bool) -> dict[str, Any]:
+            out = original(service, status)
+            if out["ServiceStatus"] is not None:
+                out["ServiceStatus"] = {
+                    **out["ServiceStatus"],
+                    "CompletedTasks": self.COMPLETED,
+                    "DesiredTasks": self.TOTAL,
+                }
+            return out
+
+        monkeypatch.setattr(stack_daemon, "_view", with_completions)
+
+        detail = await swarm_services(rig).stacks.managed_detail(ADMIN, ENV_A, NAME)
+
+        assert detail is not None
+        by_name = {s.name: s for s in detail.services}
+        job = by_name[f"{NAME}_{self.JOB}"]
+        assert (job.completed, job.desired) == (self.COMPLETED, self.TOTAL)
+        assert by_name[f"{NAME}_web"].completed is None

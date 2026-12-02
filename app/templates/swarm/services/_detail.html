@@ -46,7 +46,7 @@
   <dd>{{ detail.mode|capitalize }}</dd>
   <dt>Tasks</dt>
   <dd>
-    {{ replicas_text(detail.running, detail.desired, detail.replicas) }}
+    {% if detail.completed is not none and detail.desired %}{{ detail.completed }} of {{ detail.desired }} completed{% elif detail.completed is not none %}{{ detail.completed }} completed{% else %}{{ replicas_text(detail.running, detail.desired, detail.replicas) }}{% endif %}
     {% if detail.can_scale %}
     <form class="scale-form" method="post" action="{{ route_path('environment_swarm_service_scale_run', environment_id=detail.environment_id, service_id=detail.id) }}" data-submit-once>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

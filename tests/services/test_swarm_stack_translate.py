@@ -1,6 +1,7 @@
 """Tests for app/services/swarm_stack_translate.py: the resolved Compose model to Swarm objects."""
 
 import copy
+import hashlib
 import json
 import pickle
 from collections.abc import Mapping
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from app.compose_cli.parsers import ResolvedProject
+from app.docker_engine.swarm_resources import SecretDriver
 from app.services.swarm_stack_translate import (
     ServiceItem,
     Source,
@@ -41,6 +43,7 @@ CONTAINER = "TaskTemplate.ContainerSpec"
 TASK = "TaskTemplate"
 MAX_SERVICES = 50
 MAX_REPLICAS = 1000
+MAX_DRIVER_OPTIONS = 16
 
 
 def sample(name: str) -> dict[str, Any]:
@@ -451,6 +454,73 @@ SERVICE_ROWS = [
         {"deploy": {"replicas": 0}}, "Mode", {"Replicated": {"Replicas": 0}}, id="zero-replicas"
     ),
     pytest.param({"deploy": {"mode": "global"}}, "Mode", {"Global": {}}, id="global-mode"),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job"}},
+        "Mode",
+        {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 1}},
+        id="replicated-job-default-count",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job", "replicas": 3}},
+        "Mode",
+        {"ReplicatedJob": {"MaxConcurrent": 3, "TotalCompletions": 3}},
+        id="replicated-job-count",
+    ),
+    pytest.param({"deploy": {"mode": "global-job"}}, "Mode", {"GlobalJob": {}}, id="global-job"),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job"}},
+        f"{TASK}.RestartPolicy",
+        None,
+        id="job-without-a-policy-sends-none",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job", "restart_policy": {"condition": "any"}}},
+        f"{TASK}.RestartPolicy",
+        {"Condition": "any"},
+        id="job-restart-policy-any",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "global-job"}, "restart": "always"},
+        f"{TASK}.RestartPolicy",
+        {"Condition": "any"},
+        id="job-restart-always",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job"}, "restart": "unless-stopped"},
+        f"{TASK}.RestartPolicy",
+        {"Condition": "any"},
+        id="job-restart-unless-stopped",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job", "restart_policy": {"condition": "on-failure"}}},
+        f"{TASK}.RestartPolicy",
+        {"Condition": "on-failure"},
+        id="job-restart-on-failure",
+    ),
+    pytest.param(
+        {"platform": "linux/amd64"},
+        f"{TASK}.Placement",
+        {"Platforms": [{"OS": "linux", "Architecture": "amd64"}]},
+        id="platform",
+    ),
+    pytest.param(
+        {
+            "platform": "linux/arm64",
+            "deploy": {"placement": {"constraints": ["node.role==worker"]}},
+        },
+        f"{TASK}.Placement",
+        {
+            "Constraints": ["node.role==worker"],
+            "Platforms": [{"OS": "linux", "Architecture": "arm64"}],
+        },
+        id="platform-beside-constraints",
+    ),
+    pytest.param(
+        {"platform": "linux/riscv64_x"},
+        f"{TASK}.Placement.Platforms",
+        [{"OS": "linux", "Architecture": "riscv64_x"}],
+        id="platform-with-underscore",
+    ),
     pytest.param({"deploy": {"endpoint_mode": "dnsrr"}}, "EndpointSpec.Mode", "dnsrr", id="dnsrr"),
     pytest.param(
         {"deploy": {"endpoint_mode": "VIP"}},
@@ -804,6 +874,102 @@ class TestConfigsAndSecrets:
         assert one.name == again.name and one.name != other.name
         assert one.data is not None and one.data.reveal() == b"one"
 
+    def test_a_config_without_templating_keeps_the_plain_digest_name_and_sends_no_templating(
+        self,
+    ) -> None:
+        doc = with_section("configs", {"cfg": {"name": "shop_cfg", "content": "one"}})
+
+        [config] = translate_model(doc).files
+
+        assert config.name == f"Shop_cfg_{hashlib.sha256(b'one').hexdigest()[:SUFFIX_LENGTH]}"
+        assert config.templating is None
+
+    def test_a_templated_config_carries_golang_and_is_named_apart_from_the_plain_one(self) -> None:
+        plain = with_section("configs", {"cfg": {"name": "shop_cfg", "content": "one"}})
+        templated = with_section(
+            "configs", {"cfg": {"name": "shop_cfg", "content": "one", "template_driver": "golang"}}
+        )
+
+        [plain_config] = translate_model(plain).files
+        [config] = translate_model(templated).files
+        [again] = translate_model(templated).files
+
+        assert config.templating == "golang"
+        assert config.name != plain_config.name and config.name == again.name
+        assert config.data is not None and config.data.reveal() == b"one"
+
+    def test_a_templated_secret_carries_golang_and_is_named_apart_from_the_plain_one(self) -> None:
+        plain = with_section("secrets", {"sec": {"name": "shop_sec", "environment": "SECVAR"}})
+        templated = with_section(
+            "secrets",
+            {
+                "sec": {
+                    "name": "shop_sec",
+                    "environment": "SECVAR",
+                    "template_driver": "golang",
+                }
+            },
+        )
+
+        [plain_secret] = translate_model(plain).files
+        [secret] = translate_model(templated).files
+
+        assert plain_secret.templating is None
+        assert secret.templating == "golang"
+        assert secret.name != plain_secret.name and secret.name.startswith("Shop_sec_")
+        assert secret.data is not None and secret.data.reveal() == SECRET_VALUE.encode()
+
+    def test_a_driver_backed_secret_carries_the_driver_and_no_data(self) -> None:
+        doc = with_section(
+            "secrets",
+            {
+                "sec": {
+                    "name": "shop_sec",
+                    "driver": "vault",
+                    "driver_opts": {"path": "kv/app", "role": "web"},
+                    "labels": {"own": "label"},
+                }
+            },
+        )
+
+        [secret] = translate_model(doc).files
+
+        assert secret.data is None and not secret.external
+        assert secret.driver == SecretDriver("vault", {"path": "kv/app", "role": "web"})
+        assert secret.labels == {NAMESPACE_LABEL: NAMESPACE, "own": "label"}
+
+    def test_a_driver_backed_secret_is_named_from_the_driver_and_its_sorted_options(self) -> None:
+        def named(options: dict[str, str], driver: str = "vault") -> str:
+            doc = with_section(
+                "secrets",
+                {"sec": {"name": "shop_sec", "driver": driver, "driver_opts": options}},
+            )
+            return translate_model(doc).files[0].name
+
+        digest = hashlib.sha256(b'["vault",[["a","1"],["b","2"]]]').hexdigest()[:SUFFIX_LENGTH]
+
+        assert named({"a": "1", "b": "2"}) == f"Shop_sec_{digest}"
+        assert named({"b": "2", "a": "1"}) == named({"a": "1", "b": "2"})
+        assert named({"a": "1", "b": "3"}) != named({"a": "1", "b": "2"})
+        assert named({"a": "1", "b": "2"}, driver="other") != named({"a": "1", "b": "2"})
+
+    def test_a_driver_backed_secret_without_options_is_accepted(self) -> None:
+        doc = with_section("secrets", {"sec": {"name": "shop_sec", "driver": "vault"}})
+
+        [secret] = translate_model(doc).files
+
+        assert secret.driver == SecretDriver("vault", {})
+
+    def test_a_driver_option_value_is_in_no_repr(self) -> None:
+        doc = with_section(
+            "secrets",
+            {"sec": {"name": "shop_sec", "driver": "vault", "driver_opts": {"k": SECRET_VALUE}}},
+        )
+
+        result = translate_model(doc)
+
+        assert SECRET_VALUE not in repr(result) + str(result.files)
+
     def test_a_config_read_from_a_variable_carries_that_variables_value(self) -> None:
         doc = with_section("configs", {"cfg": {"name": "shop_cfg", "environment": "CFGVAR"}})
 
@@ -1018,7 +1184,6 @@ SERVICE_REFUSALS = [
         "oom_kill_disable",
         "pid",
         "pids_limit",
-        "platform",
         "post_start",
         "pre_stop",
         "privileged",
@@ -1045,17 +1210,51 @@ SERVICE_REFUSALS = [
         id="deploy-unknown",
     ),
     pytest.param(
-        {"deploy": {"mode": "replicated-job"}},
-        "refused_construct",
-        "services.web.deploy.mode",
-        id="replicated-job",
+        {"deploy": {"mode": "replicated-job", "update_config": {"parallelism": 1}}},
+        "invalid",
+        "services.web.deploy.update_config",
+        id="job-update-config",
     ),
     pytest.param(
-        {"deploy": {"mode": "global-job"}},
-        "refused_construct",
-        "services.web.deploy.mode",
-        id="global-job",
+        {"deploy": {"mode": "global-job", "rollback_config": {"parallelism": 1}}},
+        "invalid",
+        "services.web.deploy.rollback_config",
+        id="job-rollback-config",
     ),
+    pytest.param(
+        {"deploy": {"mode": "global-job", "replicas": 2}},
+        "invalid",
+        "services.web.deploy.replicas",
+        id="global-job-replicas",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job", "replicas": 0}},
+        "invalid",
+        "services.web.deploy.replicas",
+        id="job-zero-replicas",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "replicated-job", "replicas": MAX_REPLICAS + 1}},
+        "invalid",
+        "services.web.deploy.replicas",
+        id="job-replicas-over-the-cap",
+    ),
+    pytest.param(
+        {"deploy": {"mode": "cron"}}, "invalid", "services.web.deploy.mode", id="unknown-mode"
+    ),
+    *[
+        pytest.param({"platform": value}, "invalid", "services.web.platform", id=f"platform-{name}")
+        for name, value in (
+            ("variant", "linux/arm/v7"),
+            ("one-segment", "linux"),
+            ("empty-architecture", "linux/"),
+            ("empty-os", "/amd64"),
+            ("upper-case", "Linux/amd64"),
+            ("punctuation", "linux/amd-64"),
+            ("too-long", "linux/" + "a" * 33),
+            ("not-text", 64),
+        )
+    ],
     pytest.param(
         {"deploy": {"resources": {"reservations": {"devices": [{"capabilities": ["gpu"]}]}}}},
         "refused_construct",
@@ -1720,10 +1919,10 @@ SECTION_REFUSALS = [
     ),
     pytest.param(
         "configs",
-        {"c": {"name": "shop_c", "content": "x", "template_driver": "golang"}},
-        "refused_construct",
+        {"c": {"name": "shop_c", "content": "x", "template_driver": "jinja"}},
+        "invalid",
         "configs.c.template_driver",
-        id="config-template",
+        id="config-template-other-engine",
     ),
     pytest.param(
         "configs",
@@ -1800,24 +1999,58 @@ SECTION_REFUSALS = [
     ),
     pytest.param(
         "secrets",
-        {"s": {"name": "shop_s", "environment": "SECVAR", "driver": "vault"}},
-        "refused_construct",
-        "secrets.s.driver",
-        id="secret-driver",
-    ),
-    pytest.param(
-        "secrets",
-        {"s": {"name": "shop_s", "environment": "SECVAR", "driver_opts": {"a": "b"}}},
-        "refused_construct",
-        "secrets.s.driver_opts",
-        id="secret-driver-options",
-    ),
-    pytest.param(
-        "secrets",
-        {"s": {"name": "shop_s", "environment": "SECVAR", "template_driver": "golang"}},
-        "refused_construct",
+        {"s": {"name": "shop_s", "environment": "SECVAR", "template_driver": "jinja"}},
+        "invalid",
         "secrets.s.template_driver",
-        id="secret-template",
+        id="secret-template-other-engine",
+    ),
+    pytest.param(
+        "secrets",
+        {"s": {"name": "shop_s", "environment": "SECVAR", "driver": "vault"}},
+        "invalid",
+        "secrets.s",
+        id="secret-driver-with-environment",
+    ),
+    pytest.param(
+        "secrets",
+        {"s": {"name": "shop_s", "driver_opts": {"a": "b"}}},
+        "invalid",
+        "secrets.s.driver_opts",
+        id="secret-driver-options-without-driver",
+    ),
+    pytest.param(
+        "secrets",
+        {"s": {"name": "shop_s", "driver": "bad name"}},
+        "invalid",
+        "secrets.s.driver",
+        id="secret-driver-name",
+    ),
+    pytest.param(
+        "secrets",
+        {"s": {"name": "shop_s", "driver": "vault", "driver_opts": {"Bad Key": "v"}}},
+        "invalid",
+        "secrets.s.driver_opts",
+        id="secret-driver-option-key",
+    ),
+    pytest.param(
+        "secrets",
+        {"s": {"name": "shop_s", "driver": "vault", "driver_opts": {"k": "v" * 1025}}},
+        "invalid",
+        "secrets.s.driver_opts.k",
+        id="secret-driver-option-value-length",
+    ),
+    pytest.param(
+        "secrets",
+        {
+            "s": {
+                "name": "shop_s",
+                "driver": "vault",
+                "driver_opts": {f"k{n}": "v" for n in range(MAX_DRIVER_OPTIONS + 1)},
+            }
+        },
+        "invalid",
+        "secrets.s.driver_opts",
+        id="secret-driver-option-count",
     ),
     pytest.param(
         "secrets",

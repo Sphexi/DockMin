@@ -27,7 +27,6 @@ from app.services.assembly import (
     EnvironmentServices,
     ImageServices,
     NetworkServices,
-    SwarmServices,
     VolumeServices,
     build_access_services,
     build_container_services,
@@ -35,12 +34,12 @@ from app.services.assembly import (
     build_host_clients,
     build_image_services,
     build_network_services,
-    build_swarm_services,
     build_volume_services,
 )
 from app.services.image_jobs import ImageJobRegistry
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
+from app.services.swarm_assembly import SwarmServices, build_swarm_services
 from tests import stack_support
 from tests.access_support import (
     ENV_A,

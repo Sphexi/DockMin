@@ -43,6 +43,7 @@
       - [Create](Usage-Swarm-Services-Create)
         - [Restrictions](Usage-Swarm-Services-Create-Restrictions)
         - [Fields](Usage-Swarm-Services-Create-Fields)
+    - [Nodes](Usage-Swarm-Nodes)
     - [Configs and secrets](Usage-Swarm-Configs-and-Secrets)
   - [Networks](Usage-Networks)
   - [Volumes](Usage-Volumes)

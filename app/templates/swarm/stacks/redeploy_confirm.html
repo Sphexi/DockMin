@@ -39,6 +39,17 @@
   {{ plan_table("Configs", [("Create", review.configs_create, "ok"), ("Remove", review.configs_remove, "danger"), ("Keep", review.objects_kept|selectattr("kind", "equalto", "config")|list, "neutral")]) }}
   {{ plan_table("Secrets", [("Create", review.secrets_create, "ok"), ("Remove", review.secrets_remove, "danger"), ("Keep", review.objects_kept|selectattr("kind", "equalto", "secret")|list, "neutral")]) }}
   {{ plan_table("Services", [("Create", review.services_create, "ok"), ("Update", review.services_update, "info"), ("Remove", review.services_remove, "danger"), ("Keep", review.services_kept, "neutral")]) }}
+  {% if review.jobs_rerun %}
+  <div class="panel panel--notice" role="note" aria-labelledby="jobs-rerun-heading">
+    <h3 id="jobs-rerun-heading">Jobs that run again</h3>
+    <p>A job whose definition changes is sent and runs once more. A job the file leaves unchanged is not sent.</p>
+    <ul class="ref-list">
+      {% for name in review.jobs_rerun %}
+      <li class="ref-list__item mono cell-wrap">{{ name }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   <p class="field__help">An old config or secret is removed only after every service has moved to the new one. One that a service outside the stack still uses is kept.</p>
 
   {% if review.image_moves %}

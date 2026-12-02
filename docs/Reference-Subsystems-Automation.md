@@ -75,10 +75,11 @@ The subsystems that act on containers, stacks and services: `container-updater`,
 |---|---|
 | Job | One per rule |
 | Work | Restarts a running container with the running containers that share its network, or stops and starts the running services of a Compose stack in dependency order ([Stack restarter](Operations-Automation-Health-Checker#stack-restarter)) |
-| Targets | A container, a Compose stack |
+| Work on Swarm | Force-updates a Swarm service, or the running services of a Swarm stack in name order. Job services and services scaled to zero are left alone ([Swarm](Operations-Automation-Health-Checker#stack-restarter-on-swarm)) |
+| Targets | A container, a Compose stack, a Swarm stack, a Swarm service. Not `Services with labels` |
 | Settings | None of its own |
 | Schedule | Interval of 3600 s or more, or cron |
-| Activity rows | `container_restarted` or `stack_restarted`, with the rule and the run |
+| Activity rows | `container_restarted`, `stack_restarted` (`kind` `swarm` for a Swarm stack) or `service_force_updated`, with the rule and the run |
 | Where to see it | `Automation`; `Jobs`, under the subsystem name |
 
 ## See also

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-import app.docker_engine.resources as engine_resources
+import app.docker_engine.swarm_resources as swarm_resources
 from app.auth.errors import ResourceNotFound
 from app.services.object_inspector import EngineObjectInspector, ObjectTooLarge
 from tests.access_support import ENV_A
@@ -135,7 +135,7 @@ async def test_a_reply_over_the_read_limit_is_object_too_large(
     swarm: SwarmRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service_id = swarm.host.add_service(plain_spec("web"))
-    monkeypatch.setattr(engine_resources, "SERVICE_INSPECT_BYTES", 16)
+    monkeypatch.setattr(swarm_resources, "SERVICE_INSPECT_BYTES", 16)
 
     with pytest.raises(ObjectTooLarge):
         await swarm.inspector.service(ENV_A, service_id)

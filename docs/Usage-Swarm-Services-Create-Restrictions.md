@@ -13,20 +13,41 @@ The restrictions on standard users that apply to stored values, named volumes an
 
 ## Named volumes
 
-A named volume resolves on the node that runs the task. dockmin can inspect volumes only on the manager it is connected to.
+A named volume resolves on the node that runs the task. dockmin inspects it on the connected manager, or on the environment registered for the node the service is pinned to.
 
 | Rule | Value |
 |---|---|
-| Pin | A standard user's service may mount a named volume only when its placement constraints include `node.id==<manager-node-id>`, the id of the connected manager. The form's `Run on this manager node` adds it |
+| Pin | A standard user's service may mount a named volume only when its placement constraints equate `node.id` to one node that dockmin can reach: the connected manager, or a node registered as an environment the user can reach ([Node environment](#node-environment)) |
+| Pin to the manager | `node.id==<manager-node-id>`. The form's `Run on this manager node` adds it |
+| Pin to another node | `node.id==<node-id>`. The form's `Run on node` adds it |
 | Pin spelling | A constraint is accepted with spaces around the operator and any case in the attribute |
-| Without the pin | Each named mount is refused as `swarm_volume_placement`, beside its source field |
-| With the pin | Each named volume gets the container rules of [Volumes and networks](Usage-Containers-Create#volumes-and-networks) |
+| Without a usable pin | Each named mount is refused as `swarm_volume_placement`, beside its source field |
+| With the pin | Each named volume gets the container rules of [Volumes and networks](Usage-Containers-Create#volumes-and-networks), on the environment of the pinned node |
 | With the pin, new name | A name that does not exist is accepted and Docker creates a `local` volume |
-| With the pin, existing volume | Needs write access (read access when the mount is read-only). Refused as `host_backed_volume` when its driver is not `local` or it has options |
+| With the pin, existing volume | Needs write access to the volume on that environment (read access when the mount is read-only). Refused as `host_backed_volume` when its driver is not `local` or it has options |
 | Not needing the pin | Anonymous volumes (blank source) and tmpfs mounts |
 | No access | `This volume is not available.` |
 | Unchanged service | An edit that changes neither the named mounts nor the placement constraints needs no pin. Volumes already mounted are not checked for access again |
+| Moved pin | An edit, roll back or redeploy that changes the placement constraints checks every named volume again on the new placement, including volumes already mounted |
+| Automation | An automation run has no user to reach a node with. A pin to a node other than the connected manager is refused as `swarm_volume_placement` unless the named mounts and the constraints are unchanged |
 | Swarm stack | The same pin and rules apply to each service of a stack's file, for project volumes and external volumes ([Swarm stack restrictions for standard users](Usage-Stacks-Swarm-Compose-File#standard-user-restrictions)) |
+
+### Node environment
+
+A node is matched to an environment by reading each candidate environment live. Nothing is stored.
+
+| Rule | Value |
+|---|---|
+| Candidates | Other environments whose recorded Swarm state is `active` and that the user can see. At most 16; with more, no node resolves |
+| Probe | One Engine info read per candidate, in parallel, 4 seconds each |
+| A candidate verifies when | Its Swarm state is `active`, its node id is the pinned id, the connected manager's node id is among its remote managers, and the connected manager lists that node |
+| Verified once | The volume is inspected and authorised on that environment |
+| Verified twice | Refused: `More than one environment is registered for this node.` Activity reason `node_environment_ambiguous` |
+| Not verified | Refused on `node`: `No environment you can reach is registered for this node.` The row is `restricted` with `refused` `swarm_volume_placement` |
+| Pin to the connected manager | The connected environment; no probe |
+
+- Administrators are not subject to the volume rules; a pin that does not resolve is not refused for them.
+- In a Swarm stack the same refusals attach to the service's `deploy.placement.constraints` path.
 
 ## Networks, configs and secrets
 

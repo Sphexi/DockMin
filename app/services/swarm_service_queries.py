@@ -11,7 +11,7 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
-from app.db.repositories.environment import Environment
+from app.db.repositories.environment import Environment, EnvironmentRepository
 from app.db.repositories.pagination import Page
 from app.docker_engine.client import EngineClient
 from app.docker_engine.models import ServiceStatus, SwarmService, SwarmTask
@@ -55,11 +55,13 @@ from app.services.service_spec import (
     replicas_of,
 )
 from app.services.swarm import (
+    TaskPage,
     TaskTable,
     build_task_table,
     link_candidates,
     linkable_tasks,
     node_hostnames,
+    page_tasks,
     swarm_read,
 )
 from app.services.swarm_common import (
@@ -68,7 +70,12 @@ from app.services.swarm_common import (
 )
 from app.services.swarm_configs import AccessPanelReader
 from app.services.swarm_gate import require_swarm
+from app.services.swarm_node_environments import (
+    NodeEnvironmentChoice,
+    node_environment_choices,
+)
 from app.services.swarm_service_base import (
+    JOB_MODE_FILTERS,
     MAX_LIST_ROWS,
     MAX_NAME,
     Entry,
@@ -82,6 +89,7 @@ from app.services.swarm_service_base import (
     env_view,
     migrate_legacy_networks,
     mode_text,
+    mode_type_text,
     mount_view,
     ports_of,
     resources_view,
@@ -163,12 +171,14 @@ class SwarmServiceQueries(SwarmServiceBase):
         *,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
+        environments: EnvironmentRepository,
         pull: PullCredentialResolver,
         controls_read: AccessPanelReader,
         poke: Callable[[int], None],
     ) -> None:
         self._authoriser = authoriser
         self._inspector = inspector
+        self._environments = environments
         self._hosts = inspector.hosts
         self._pull = pull
         self._panels = controls_read
@@ -193,8 +203,10 @@ class SwarmServiceQueries(SwarmServiceBase):
         SwarmListTooLarge when the manager cannot be read in full.
         """
         wanted = filters or ServiceFilters()
-        if wanted.mode and wanted.mode not in MODE_FILTERS:
-            raise ValidationFailed({"mode": "Choose replicated, global or job."})
+        if wanted.mode and wanted.mode not in (*MODE_FILTERS, *JOB_MODE_FILTERS):
+            raise ValidationFailed(
+                {"mode": "Choose replicated, global, job, replicated-job or global-job."}
+            )
         if len(wanted.q or "") > MAX_QUERY or len(wanted.stack or "") > MAX_QUERY:
             raise ValidationFailed({"q": f"Filters are at most {MAX_QUERY} characters."})
         wanted = ServiceFilters(
@@ -301,9 +313,11 @@ class SwarmServiceQueries(SwarmServiceBase):
             updated_at=parse_engine_time(service.updated_at),
             version=service.version.index,
             mode=mode_text(view),
+            mode_type=mode_type_text(view),
             replicas=replicas,
             running=status.running_tasks,
             desired=status.desired_tasks,
+            completed=status.completed_tasks if mode_text(view) == "job" else None,
             image=image[:512],
             image_display=display_image(image)[:512],
             digest_pinned="@sha256:" in image,
@@ -353,6 +367,21 @@ class SwarmServiceQueries(SwarmServiceBase):
             can_manage_access=administrator,
             replicas_maximum=MAX_REPLICAS if administrator else MAX_REPLICAS_STANDARD,
         )
+
+    async def tasks_page(
+        self,
+        actor: Principal,
+        environment_id: int,
+        service_id: str,
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> TaskPage:
+        """Return one page of the service's tasks, newest version first.
+
+        ValidationFailed for a bad cursor.
+        """
+        return page_tasks(await self.tasks(actor, environment_id, service_id), limit, cursor)
 
     async def tasks(self, actor: Principal, environment_id: int, service_id: str) -> TaskTable:
         """Return the service's tasks grouped by slot or node; read access to the service.
@@ -406,6 +435,17 @@ class SwarmServiceQueries(SwarmServiceBase):
         await self.require_creator(actor, environment_id)
         client = await self._hosts.client(environment_id)
         await self._manager_node_id(client, environment_id)
+
+    async def node_choices(
+        self, actor: Principal, environment_id: int
+    ) -> tuple[NodeEnvironmentChoice, ...]:
+        """Return the cluster nodes registered as environments the caller can reach."""
+        environments = self._environments
+        if environments is None:
+            return ()
+        return await node_environment_choices(
+            actor, self._authoriser, self._hosts, environments, environment_id
+        )
 
     async def edit_offer(
         self, actor: Principal, environment_id: int, service_id: str
@@ -531,6 +571,7 @@ class SwarmServiceQueries(SwarmServiceBase):
             running_tasks=len(tasks),
             nodes=nodes,
             nodes_more=more,
+            is_job=mode_text(spec_view_model(service)) == "job",
         )
 
     async def rollback_impact(

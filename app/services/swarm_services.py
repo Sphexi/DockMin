@@ -21,6 +21,7 @@ from app.auth.principal import Principal
 from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.clocked import Clock
+from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import (
@@ -172,6 +173,7 @@ class SwarmServiceActions(SwarmServiceBase):
         database: Database,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
+        environments: EnvironmentRepository,
         locks: ObjectLockRegistry,
         controls: ResourceControlService,
         pull: PullCredentialResolver,
@@ -189,6 +191,7 @@ class SwarmServiceActions(SwarmServiceBase):
         self._authoriser = authoriser
         self._inspector = inspector
         self._hosts = inspector.hosts
+        self._environments = environments
         self._locks = locks
         self._controls = controls
         self._pull = pull

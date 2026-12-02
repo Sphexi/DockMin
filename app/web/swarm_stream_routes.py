@@ -10,12 +10,12 @@ from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ValidationFailed
-from app.services.assembly import app_swarm_services
 from app.services.container_logs import LogDownload, LogQuery
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import TooManyStreams
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL, MergedDownload
 from app.services.swarm import SwarmListTooLarge
+from app.services.swarm_assembly import app_swarm_services
 from app.web.container_stream_routes import (
     DOWNLOAD_HEADERS,
     _invalid_query,

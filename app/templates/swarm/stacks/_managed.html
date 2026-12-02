@@ -41,6 +41,16 @@
 </section>
 {% endmacro %}
 
+{% macro job_badge(running, completed, desired) %}
+{% if completed >= desired %}
+{{ badge("Completed", "ok") }}
+{% elif running %}
+{{ badge("Running", "info") }}
+{% else %}
+{{ badge("Not complete", "neutral") }}
+{% endif %}
+{% endmacro %}
+
 {% macro service_rows(detail, services) %}
 {% for service in services %}
 <tr>
@@ -56,8 +66,8 @@
     </div>
   </th>
   <td>{{ service.mode|capitalize if service.mode else "—" }}</td>
-  <td>{% if service.deployed %}{{ replicas_text(service.running, service.desired, none) }}{% else %}—{% endif %}</td>
-  <td>{% if service.deployed %}{{ health_badge(service.running, service.desired) }}{% endif %}</td>
+  <td>{% if not service.deployed %}—{% elif service.completed is not none and service.desired %}{{ service.completed }} of {{ service.desired }} completed{% elif service.completed is not none %}{{ service.completed }} completed{% else %}{{ replicas_text(service.running, service.desired, none) }}{% endif %}</td>
+  <td>{% if service.deployed %}{% if service.completed is not none and service.desired is not none %}{{ job_badge(service.running, service.completed, service.desired) }}{% else %}{{ health_badge(service.running, service.desired) }}{% endif %}{% endif %}</td>
   <td class="mono cell-wrap">{{ service.image or "—" }}</td>
 </tr>
 {% endfor %}

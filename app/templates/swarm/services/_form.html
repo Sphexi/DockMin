@@ -36,7 +36,7 @@
   "rollback_parallelism": "Rollback parallelism", "rollback_delay": "Rollback delay",
   "rollback_failure_action": "Rollback failure action", "rollback_monitor": "Rollback monitor",
   "rollback_max_failure_ratio": "Rollback failure ratio", "rollback_order": "Rollback order",
-  "endpoint_mode": "Endpoint mode", "run_on_manager": "Run on this manager node",
+  "endpoint_mode": "Endpoint mode", "run_on_manager": "Run on this manager node", "run_on_node": "Run on node",
   "health_test": "Health check test", "health_command": "Health check command",
   "health_interval": "Health check interval", "health_timeout": "Health check timeout",
   "health_retries": "Health check retries", "health_start_period": "Health check start period",
@@ -349,7 +349,7 @@
   {% endcall %}
 
   {% call details("mounts", "Mounts", filled([], ["mounts"])|trim) %}
-  {{ repeat_group("mounts", help=("A volume source is a volume name; leave it blank for an anonymous volume. A bind source is an absolute host path on the node. A tmpfs mount has no source." if administrator else "A volume source is a volume name; leave it blank for an anonymous volume. A named volume needs the placement option below, because only this manager's volumes can be checked. A tmpfs mount has no source.")) }}
+  {{ repeat_group("mounts", help=("A volume source is a volume name; leave it blank for an anonymous volume. A bind source is an absolute host path on the node. A tmpfs mount has no source." if administrator else "A volume source is a volume name; leave it blank for an anonymous volume. A named volume needs a placement option below, either this manager node or a node registered as an environment you can reach, because only those volumes can be checked. A tmpfs mount has no source.")) }}
   {% endcall %}
 
   {% call details("configs", "Configs", filled([], ["configs"])|trim) %}
@@ -360,11 +360,32 @@
   {{ repeat_group("secrets", help="Secrets shown to the tasks as files, readable by the service. Attaching one needs write access to it.") }}
   {% endcall %}
 
-  {% call details("placement", "Placement", filled(["constraints", "preferences", "max_replicas_per_node", "run_on_manager"])|trim) %}
+  {% call details("placement", "Placement", filled(["constraints", "preferences", "max_replicas_per_node", "run_on_manager", "run_on_node"])|trim) %}
   {{ lines("constraints", "Constraints", "One per line, such as node.role==worker or node.labels.zone!=b.") }}
   {{ lines("preferences", "Preferences", "One per line, such as spread=node.labels.zone.", rows=2) }}
   {{ text("max_replicas_per_node", "Most replicas per node", help="Leave blank for no limit.", type="number") }}
   {{ checkbox_field("run_on_manager", "Run on this manager node", checked=view.checked("run_on_manager"), help="Pins the service to the manager dockmin is connected to.", error=view.errors.get("run_on_manager")) }}
+  {% if node_choices %}
+  {% set node_error = view.errors.get("run_on_node") or view.errors.get("node") %}
+  {% set picked = namespace(done=false) %}
+  <div class="field"{% if node_error %} data-invalid{% endif %}>
+    <div class="field__head">
+      <label class="field__label" for="field-run_on_node">Run on node</label>
+      <p class="field__help" id="field-run_on_node-help">Pins the service to the node of a registered environment you can reach, which lets it use that node's named volumes. Each node is shown by its environment name.</p>
+    </div>
+    <select class="field__input" id="field-run_on_node" name="run_on_node"
+            {%- if node_error %} aria-invalid="true"{% endif %}
+            aria-describedby="field-run_on_node-help{% if node_error %} field-run_on_node-error{% endif %}">
+      <option value="">Any node</option>
+      {% for choice in node_choices %}
+      <option value="{{ choice.node_id | e }}"{% if not picked.done and choice.node_id == view.get("run_on_node") %}{% set picked.done = true %} selected{% endif %}>{{ choice.environment_name | e }}</option>
+      {% endfor %}
+    </select>
+    {% if node_error %}
+    <p class="field__error" id="field-run_on_node-error">{{ node_error }}</p>
+    {% endif %}
+  </div>
+  {% endif %}
   {% endcall %}
 
   {% call details("resources", "Resources", filled(["cpu_limit", "memory_limit", "cpu_reservation", "memory_reservation", "pids_limit"])|trim) %}

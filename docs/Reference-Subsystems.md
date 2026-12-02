@@ -55,7 +55,7 @@ Each subsystem declares how its jobs behave. Administrators see them on the job 
 |---|---|
 | `container-updater` | Detects newer images, pulls with the bound credential set, recreates containers, redeploys stacks, updates Swarm services and renews their stored registry credentials |
 | `container-health-checker` | Watches Docker health status and restarts containers reporting unhealthy |
-| `stack-restarter` | Scheduled periodic restarts of containers and stacks |
+| `stack-restarter` | Scheduled periodic restarts of containers and Compose stacks, and force updates of Swarm services and Swarm stacks |
 | `backup-syncer` | Makes a backup archive on a schedule, uploads it to the rule's S3-compatible bucket and applies the target's remote retention |
 | `activity-log-exporter` | Copies the activity log to the configured bucket as gzip-compressed CSV or NDJSON |
 | `container-log-exporter` | Copies the new log lines of matched containers, or of the tasks of matched Swarm services, to the configured bucket as gzip-compressed NDJSON |

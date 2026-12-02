@@ -799,3 +799,52 @@ async def test_a_job_page_lists_the_collision_warnings_the_deploy_found(
 
     assert 'aria-labelledby="job-warnings"' in landed.text
     assert MANAGER_ONLY in " ".join(visible_text(landed.text).split())
+
+
+JOB_FILE = """\
+services:
+  web:
+    image: busybox:latest
+  migrate:
+    image: busybox:latest
+    deploy:
+      mode: replicated-job
+      replicas: 2
+"""
+CHANGED_JOB_FILE = JOB_FILE.replace(
+    "migrate:\n    image: busybox:latest", "migrate:\n    image: busybox:1.36"
+)
+JOB_STACK = "Jobs"
+
+
+async def test_a_stack_with_a_job_shows_its_completed_count_and_the_redeploy_lists_a_changed_job(
+    admin_client: AsyncClient, swarm_stacks_world: World, swarm_host: SwarmEngine
+) -> None:
+    world, root = swarm_stacks_world, base(swarm_stacks_world)
+    browser = Browser(admin_client)
+    created = await browser.post(
+        f"{root}/-/new",
+        data=browser.form(name=JOB_STACK),
+        files={"compose_upload": ("c.yaml", JOB_FILE.encode())},
+    )
+    await settle_stack_job(world.app, job_id_of(created))
+    detail = await browser.get(f"{root}/{JOB_STACK}")
+    unchanged = await browser.get(f"{root}/{JOB_STACK}/redeploy")
+    editor = await browser.get(f"{root}/{JOB_STACK}/edit")
+    saved = await browser.post(
+        f"{root}/{JOB_STACK}/edit",
+        data=browser.form(
+            compose_file=CHANGED_JOB_FILE,
+            expected_file_digest=hidden(editor, "expected_file_digest"),
+            next="save",
+        ),
+    )
+    changed = await browser.get(f"{root}/{JOB_STACK}/redeploy")
+
+    assert detail.status_code == OK and "0 of 2 completed" in detail.text
+    assert "running" not in detail.text.split(f"{JOB_STACK}_migrate")[1].split("</tr>")[0]
+    assert unchanged.status_code == OK and "Jobs that run again" not in unchanged.text
+    assert saved.status_code == SEE_OTHER
+    assert changed.status_code == OK and "Jobs that run again" in changed.text
+    listed = changed.text.split("Jobs that run again")[1].split("</ul>")[0]
+    assert f"{JOB_STACK}_migrate" in listed and f"{JOB_STACK}_web" not in listed

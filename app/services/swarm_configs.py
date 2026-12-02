@@ -29,7 +29,11 @@ from app.docker_engine.errors import (
     ResponseTooLarge,
 )
 from app.docker_engine.models import SwarmConfig, SwarmSecret, SwarmService
-from app.docker_engine.resources import CONFIG_LIST_BYTES, SECRET_LIST_BYTES
+from app.docker_engine.swarm_resources import (
+    CONFIG_LIST_BYTES,
+    SECRET_LIST_BYTES,
+    SecretDriver,
+)
 from app.logging import get_logger
 from app.services.access import ResourceKey, ResourceRef, SubmittedLabels, is_canonical_id
 from app.services.activity import (
@@ -84,6 +88,20 @@ from app.services.resource_controls import ControlView, ResourceControlService
 from app.services.service_restrictions import references
 from app.services.service_spec import OBJECT_NAME
 from app.services.swarm_gate import SwarmUnavailable, require_swarm, swarm_unavailable_from
+from app.services.swarm_object_forms import (
+    DRIVER_NAME,
+    LabelDelta,
+    carry_redacted,
+    count_changes,
+    diff_labels,
+    keys_text,
+    parse_driver,
+    parse_source,
+    parse_templating,
+    replaced_hidden,
+    reserved_labels,
+    shown_value,
+)
 
 logger = get_logger(__name__)
 
@@ -99,6 +117,9 @@ __all__ = [
     "ObjectDetail",
     "ObjectFormContext",
     "ObjectKind",
+    "ObjectLabelForm",
+    "ObjectLabelsChanged",
+    "ObjectLabelsImpact",
     "ObjectRemoveImpact",
     "ObjectRemoved",
     "ObjectRequest",
@@ -133,13 +154,23 @@ MAX_LABEL_CHARS: Final = 64 * 1024
 MAX_LABEL_KEY: Final = 255
 MAX_NAME: Final = 255
 MAX_QUERY: Final = 128
+MAX_SECRET_DRIVERS: Final = 100
 SETTLE_SECONDS: Final = 120.0
 CONTENT_FIELD: Final = "content"
 VALUE_FIELD: Final = "value"
 
 _ID_SHAPED: Final = re.compile(r"[0-9a-z]{25}")
 _LABEL_ROW: Final = re.compile(r"label-([0-9]{1,4})-(key|value)")
+_DRIVER_OPTION_VALUE: Final = re.compile(r"driver-opt-[0-9]{1,4}-value")
 _CONTROL_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LABELS_ACTIONS: Final = {"config": "config_labels_changed", "secret": "secret_labels_changed"}
+_LABEL_EDIT_LINE: Final = (
+    "Labels change in place. Services using it keep running; no task is replaced."
+)
+_NAMESPACE_LINE: Final = (
+    "The stack's namespace label cannot change. A redeploy that replaces this object gives the "
+    "new one the stack file's labels."
+)
 _TOO_LARGE: Final = {
     "config": f"Content must be at most {MAX_CONFIG_BYTES // 1024} KiB.",
     "secret": f"The value must be at most {MAX_SECRET_BYTES // 1024} KiB.",
@@ -247,13 +278,18 @@ class SwarmObjectListTooLarge(ObjectTooLarge):
 
 @dataclass(frozen=True, slots=True)
 class ObjectRequest:
-    """A validated create form; `size` is set for a config and never for a secret."""
+    """A validated create form; `size` is set for a config and never for a secret.
+
+    A secret that takes its value from a driver carries `driver` and an empty `value`.
+    """
 
     kind: ObjectKind
     name: str
     labels: Mapping[str, str]
     value: SecretValue
     size: int | None
+    templating: Literal["golang"] | None = None
+    driver: SecretDriver | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,12 +330,19 @@ class SwarmObjectPage:
 
 @dataclass(frozen=True, slots=True)
 class ObjectFormContext:
-    """What the create form needs: the environment and the byte limit on the content."""
+    """What the create form needs: the environment, the byte limit and, for a secret, the drivers.
+
+    `drivers` are the enabled secret-provider plugins on the manager and are filled for
+    administrators only; `can_use_driver` is true for them, with `drivers` empty when the manager
+    lists none or could not be asked.
+    """
 
     environment_id: int
     environment_name: str
     kind: ObjectKind
     max_bytes: int
+    drivers: tuple[str, ...] = ()
+    can_use_driver: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +372,7 @@ class ObjectDetail:
     created_at: datetime | None
     updated_at: datetime | None
     stack: str | None
+    version: int
     labels: tuple[LabelView, ...]
     labels_truncated: bool
     services: tuple[ObjectUser, ...]
@@ -400,6 +444,58 @@ class ObjectRemoved:
 
 
 @dataclass(frozen=True, slots=True)
+class ObjectLabelForm:
+    """What the label edit form needs.
+
+    `labels` are the editable rows, with a standard user's redacted values marked; `reserved`
+    are the labels the product owns, shown and carried unchanged. `editable` is false when the
+    stored labels are too large to have been shown whole.
+    """
+
+    environment_id: int
+    environment_name: str
+    kind: ObjectKind
+    id: str
+    short_id: str
+    name: str
+    version: int
+    labels: tuple[LabelView, ...]
+    reserved: tuple[LabelView, ...]
+    editable: bool
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectLabelsImpact:
+    """The confirmation of a label edit: each changed key with its old and new value."""
+
+    environment_id: int
+    environment_name: str
+    kind: ObjectKind
+    id: str
+    short_id: str
+    name: str
+    version: int
+    changes: tuple[LabelDelta, ...]
+    unchanged: bool
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectLabelsChanged:
+    """What a label edit did; the counts are zero when `unchanged`."""
+
+    environment_id: int
+    kind: ObjectKind
+    id: str
+    name: str
+    added: int
+    changed: int
+    removed: int
+    unchanged: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _Entry:
     swarm_object: SwarmConfig | SwarmSecret
     ref: ResourceRef
@@ -433,6 +529,10 @@ def _removed_action(arguments: Arguments) -> str:
 
 def _target_type(arguments: Arguments) -> str:
     return _kind_of(arguments)
+
+
+def _labels_action(arguments: Arguments) -> str:
+    return _LABELS_ACTIONS[_kind_of(arguments)]
 
 
 def _object_argument(arguments: Arguments) -> str:
@@ -562,14 +662,23 @@ def parse_object_form(
     """Validate a create form into a request, or raise SwarmObjectInvalid.
 
     The content (or value) comes from the typed field or the uploaded bytes, not both. Typed
-    text has CRLF line endings turned into LF; uploaded bytes are kept as given. No message
-    quotes the input.
+    text has CRLF line endings turned into LF; uploaded bytes are kept as given. A secret with
+    `source` `driver` takes a driver name and option rows instead of a value. No message quotes
+    the input.
     """
     errors: dict[str, str] = {}
     name = _name(kind, form.get("name", "").strip(), errors)
     labels = _labels(form, errors)
+    templating = parse_templating(form, errors)
     field = CONTENT_FIELD if kind == "config" else VALUE_FIELD
-    data, too_large = _payload(kind, form.get(field, ""), upload, field, errors)
+    driver: SecretDriver | None = None
+    if parse_source(kind, form, errors):
+        driver = parse_driver(form, errors)
+        if form.get(field, "") or upload:
+            errors[field] = "Enter a value or choose a driver, not both."
+        data, too_large = b"", False
+    else:
+        data, too_large = _payload(kind, form.get(field, ""), upload, field, errors)
     if errors:
         raise SwarmObjectInvalid(errors, too_large=too_large)
     return ObjectRequest(
@@ -578,6 +687,8 @@ def parse_object_form(
         labels=labels,
         value=SecretValue(data),
         size=len(data) if kind == "config" else None,
+        templating=templating,
+        driver=driver,
     )
 
 
@@ -661,11 +772,52 @@ def _labels(form: Mapping[str, str], errors: dict[str, str]) -> Mapping[str, str
     return labels
 
 
+def _submitted_labels(form: Mapping[str, str]) -> dict[str, str]:
+    """Read the `label-N-key` and `label-N-value` rows; SwarmObjectInvalid names each fault."""
+    errors: dict[str, str] = {}
+    labels = dict(_labels(form, errors))
+    if errors:
+        raise SwarmObjectInvalid(errors)
+    return labels
+
+
+def _labels_unfit(swarm_object: SwarmConfig | SwarmSecret) -> bool:
+    """Report whether the stored labels exceed what the edit form can show and resubmit."""
+    owned = reserved_labels(swarm_object.labels)
+    editable = {k: v for k, v in swarm_object.labels.items() if k not in owned}
+    return (
+        swarm_object.labels_truncated
+        or len(editable) > MAX_LABELS
+        or sum(len(k) + len(v) for k, v in editable.items()) > MAX_LABEL_CHARS
+        or any(len(k) > MAX_LABEL_KEY for k in editable)
+    )
+
+
+def _label_rows(
+    stored: Mapping[str, str], reserved: Mapping[str, str], admin: bool, *, reserved_rows: bool
+) -> tuple[LabelView, ...]:
+    rows: list[LabelView] = []
+    for key, value in sorted(stored.items()):
+        if (key in reserved) is not reserved_rows:
+            continue
+        shown, altered = shown_value(key, value, admin)
+        rows.append(LabelView(key, shown, altered))
+    return tuple(rows)
+
+
+def _label_lines(reserved: Mapping[str, str]) -> tuple[str, ...]:
+    return (_LABEL_EDIT_LINE, _NAMESPACE_LINE) if reserved else (_LABEL_EDIT_LINE,)
+
+
 def redisplay(kind: ObjectKind, form: Mapping[str, str]) -> dict[str, str]:
     """Return the submitted form without a secret's value, for rendering a refused create."""
     if kind == "config":
         return dict(form)
-    return {name: value for name, value in form.items() if name != VALUE_FIELD}
+    return {
+        name: value
+        for name, value in form.items()
+        if name != VALUE_FIELD and not _DRIVER_OPTION_VALUE.fullmatch(name)
+    }
 
 
 class AccessPanelReader:
@@ -788,7 +940,80 @@ class _SwarmObjectQueries:
         environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authoriser.require_create(actor, environment_id)
         limit = MAX_CONFIG_BYTES if self.kind == "config" else MAX_SECRET_BYTES
-        return ObjectFormContext(environment_id, environment.name, self.kind, limit)
+        use_driver = self.kind == "secret" and actor.is_administrator
+        drivers = await self._driver_names(environment_id) if use_driver else ()
+        return ObjectFormContext(
+            environment_id, environment.name, self.kind, limit, drivers, use_driver
+        )
+
+    async def label_form(
+        self, actor: Principal, environment_id: int, object_id: str
+    ) -> ObjectLabelForm:
+        """Describe the label edit form; write holders only, ResourceNotFound otherwise."""
+        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        await self._authorise(actor, environment_id, object_id, "write")
+        swarm_object = await self._fetch(environment_id, object_id)
+        stored = swarm_object.labels
+        reserved = reserved_labels(stored)
+        admin = actor.is_administrator
+        return ObjectLabelForm(
+            environment_id=environment_id,
+            environment_name=environment.name,
+            kind=self.kind,
+            id=swarm_object.id,
+            short_id=short_id(swarm_object.id),
+            name=swarm_object.name[:MAX_NAME],
+            version=swarm_object.version.index,
+            labels=_label_rows(stored, reserved, admin, reserved_rows=False),
+            reserved=_label_rows(stored, reserved, admin, reserved_rows=True),
+            editable=not _labels_unfit(swarm_object),
+            lines=_label_lines(reserved),
+        )
+
+    async def labels_impact(
+        self, actor: Principal, environment_id: int, object_id: str, form: Mapping[str, str]
+    ) -> ObjectLabelsImpact:
+        """Name each label the form changes; SwarmObjectInvalid for a malformed or reserved label.
+
+        Values are shown as the caller may see them. Write holders only.
+        """
+        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        await self._authorise(actor, environment_id, object_id, "write")
+        submitted = _submitted_labels(form)
+        swarm_object = await self._fetch(environment_id, object_id)
+        stored = dict(swarm_object.labels)
+        admin = actor.is_administrator
+        after = carry_redacted(stored, submitted, admin) | reserved_labels(stored)
+        changes = tuple(
+            LabelDelta(
+                change.key,
+                None if change.before is None else shown_value(change.key, change.before, admin)[0],
+                None if change.after is None else shown_value(change.key, change.after, admin)[0],
+            )
+            for change in diff_labels(stored, after, replaced_hidden(stored, submitted, admin))
+        )
+        return ObjectLabelsImpact(
+            environment_id=environment_id,
+            environment_name=environment.name,
+            kind=self.kind,
+            id=swarm_object.id,
+            short_id=short_id(swarm_object.id),
+            name=swarm_object.name[:MAX_NAME],
+            version=swarm_object.version.index,
+            changes=changes,
+            unchanged=not changes,
+            lines=_label_lines(reserved_labels(stored)),
+        )
+
+    async def _driver_names(self, environment_id: int) -> tuple[str, ...]:
+        try:
+            client = await self._hosts.client(environment_id)
+            plugins = await client.plugins.list("secretprovider")
+        except (EngineError, EnvironmentUnavailable):
+            return ()
+        return tuple(
+            sorted({p.name for p in plugins if p.enabled and DRIVER_NAME.fullmatch(p.name)})
+        )[:MAX_SECRET_DRIVERS]
 
     async def remove_impact(
         self, actor: Principal, environment_id: int, object_id: str
@@ -911,6 +1136,7 @@ class _SwarmObjectQueries:
             "created_at": parse_engine_time(swarm_object.created_at),
             "updated_at": parse_engine_time(swarm_object.updated_at),
             "stack": stack_name(swarm_object.labels),
+            "version": swarm_object.version.index,
             "labels": label_views(swarm_object.labels, actor.is_administrator),
             "labels_truncated": swarm_object.labels_truncated,
             "services": named,
@@ -1002,6 +1228,9 @@ class _SwarmObjectActions:
         Swarm manager the caller may see; PermissionDenied on a local socket for a standard
         user; SwarmObjectInvalid keyed by form field, whose messages never quote the input;
         SwarmObjectNameInUse; SwarmObjectRefused when Docker rejects it; EnvironmentUnavailable.
+        A secret that takes its value from a driver is refused to a standard user as
+        SwarmObjectInvalid on `source`; an administrator's use is recorded as `restricted`
+        `secret_driver`, with the driver name and the option count.
         """
         audit = current_audit()
         await require_swarm(self._authoriser, self._hosts, actor, environment_id)
@@ -1010,6 +1239,10 @@ class _SwarmObjectActions:
         audit.detail.update(name=request.name, labels=len(request.labels))
         if request.size is not None:
             audit.detail["size"] = request.size
+        if request.templating is not None:
+            audit.detail["templating"] = request.templating
+        if request.driver is not None:
+            self._admit_driver(actor, request.driver)
         client = await audited_client(self._hosts, environment_id)
         run = _CreateRun()
         try:
@@ -1088,6 +1321,95 @@ class _SwarmObjectActions:
             environment_id, self.kind, object_id, swarm_object.name[:MAX_NAME], released
         )
 
+    @audited(
+        action=_labels_action,
+        target_type=_target_type,
+        target_id=_object_argument,
+        environment_id=environment_argument,
+    )
+    async def update_labels(
+        self,
+        actor: Principal,
+        environment_id: int,
+        object_id: str,
+        *,
+        form: Mapping[str, str],
+        expected_version: int,
+    ) -> ObjectLabelsChanged:
+        """Replace an object's labels in place with the form's `label-N-key` and `-value` rows.
+
+        `expected_version` is the version the edit page showed. The labels the product owns are
+        carried unchanged and cannot be added, changed or removed. ResourceNotFound or
+        PermissionDenied without write access; SwarmObjectInvalid for a malformed or reserved
+        label, or `labels_truncated` when the stored labels are too large to have been shown
+        whole; SwarmObjectChangedSinceReview when the version differs.
+        """
+        audit = current_audit()
+        if not is_canonical_id(self.kind, object_id):
+            raise ResourceNotFound("not found")
+        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        try:
+            await self._authoriser.require_access(
+                actor, ResourceKey(environment_id, self.kind, object_id), "write"
+            )
+        except (EnvironmentUnavailable, ObjectTooLarge):
+            audit.refuse()
+            raise
+        try:
+            submitted = _submitted_labels(form)
+        except SwarmObjectInvalid as invalid:
+            audit.reason = "invalid"
+            audit.detail["fields"] = ",".join(sorted(invalid.fields))
+            raise
+        holder = LockHolder(UserActor.of(actor), actor.username, "labels")
+        async with hold_all(self._locks, [ObjectKey(environment_id, self.kind, object_id)], holder):
+            self._forget(environment_id, object_id)
+            swarm_object, client = await self._load(environment_id, object_id)
+            audit.detail["name"] = swarm_object.name[:MAX_NAME]
+            stored = dict(swarm_object.labels)
+            if _labels_unfit(swarm_object):
+                audit.reason = "labels_truncated"
+                raise SwarmObjectInvalid({"labels": "The stored labels are too large to edit."})
+            if swarm_object.version.index != expected_version:
+                audit.reason = "changed_since_review"
+                raise SwarmObjectChangedSinceReview(self.kind)
+            after = carry_redacted(stored, submitted, actor.is_administrator)
+            after |= reserved_labels(stored)
+            changes = diff_labels(
+                stored, after, replaced_hidden(stored, submitted, actor.is_administrator)
+            )
+            added, changed, removed = count_changes(changes)
+            audit.detail.update(
+                labels_before=len(stored),
+                labels_after=len(after),
+                labels_added=added,
+                labels_changed=changed,
+                labels_removed=removed,
+                keys=keys_text(changes),
+            )
+            result = ObjectLabelsChanged(
+                environment_id,
+                self.kind,
+                object_id,
+                swarm_object.name[:MAX_NAME],
+                added,
+                changed,
+                removed,
+                not changes,
+            )
+            if not changes:
+                audit.unchanged()
+                return result
+            try:
+                await run_shielded(
+                    partial(self._update_labels_on_host, client, swarm_object, after),
+                    partial(self._interrupted_labels, actor, environment_id, object_id),
+                )
+            except EngineError as error:
+                raise await self._labels_failure(error, environment_id, swarm_object) from None
+            self._forget(environment_id, object_id)
+        return result
+
     def describe_busy(self, busy: ObjectBusy, viewer: Principal) -> BusyView:
         """Describe the lock holder to a viewer: names only for administrators."""
         return busy_view(busy, viewer, self._locks.now())
@@ -1101,20 +1423,110 @@ class _SwarmObjectActions:
             audit.detail["fields"] = ",".join(sorted(invalid.fields))
             raise
 
+    def _admit_driver(self, actor: Principal, driver: SecretDriver) -> None:
+        audit = current_audit()
+        if not actor.is_administrator:
+            audit.reason = "restricted"
+            audit.detail["refused"] = "secret_driver"
+            raise SwarmObjectInvalid({"source": "Secret drivers are available to administrators."})
+        audit.detail.update(
+            restricted="secret_driver", driver=driver.name, driver_options=len(driver.options)
+        )
+
     async def _create_on_host(
         self, client: EngineClient, request: ObjectRequest, run: _CreateRun
     ) -> str:
         data = request.value.reveal()
         if request.kind == "config":
             object_id = await client.swarm_configs.create(
-                name=request.name, data=data, labels=dict(request.labels)
+                name=request.name,
+                data=data,
+                labels=dict(request.labels),
+                templating=request.templating,
             )
         else:
             object_id = await client.swarm_secrets.create(
-                name=request.name, data=data, labels=dict(request.labels)
+                name=request.name,
+                data=None if request.driver is not None else data,
+                labels=dict(request.labels),
+                templating=request.templating,
+                driver=request.driver,
             )
         run.object_id = object_id
         return object_id
+
+    async def _update_labels_on_host(
+        self,
+        client: EngineClient,
+        swarm_object: SwarmConfig | SwarmSecret,
+        labels: Mapping[str, str],
+    ) -> None:
+        api = client.swarm_configs if self.kind == "config" else client.swarm_secrets
+        await api.update_labels(
+            swarm_object.id,
+            name=swarm_object.name,
+            labels=labels,
+            version=swarm_object.version.index,
+        )
+
+    async def _labels_failure(
+        self,
+        error: EngineError,
+        environment_id: int,
+        swarm_object: SwarmConfig | SwarmSecret,
+    ) -> ProductError:
+        audit = current_audit()
+        logger.warning(
+            "swarm_object_labels_refused",
+            extra={"kind": self.kind, "error": type(error).__name__, "status": error.status_code},
+        )
+        if isinstance(error, NotFound):
+            audit.reason = f"{self.kind}_gone"
+            await self._release_gone(environment_id, swarm_object.id)
+            return SwarmObjectGone(self.kind)
+        if isinstance(error, RequestOutcomeUnknown):
+            audit.reason = "outcome_unknown"
+            return EnvironmentUnavailable("outcome_unknown")
+        if isinstance(error, EnvironmentUnreachable):
+            audit.reason = "unreachable"
+            return EnvironmentUnavailable("unreachable")
+        unavailable = swarm_unavailable_from(error, environment_id, self._poke)
+        if isinstance(unavailable, SwarmUnavailable):
+            audit.reason = "not_swarm_manager"
+            return unavailable
+        self._forget(environment_id, swarm_object.id)
+        try:
+            fresh, _ = await self._load(environment_id, swarm_object.id)
+        except ProductError:
+            fresh = swarm_object
+        if fresh.version.index != swarm_object.version.index:
+            audit.reason = "changed_since_review"
+            return SwarmObjectChangedSinceReview(self.kind)
+        audit.reason = "engine_rejected"
+        return SwarmObjectRefused(self.kind, engine_detail(error))
+
+    async def _interrupted_labels(
+        self,
+        actor: Principal,
+        environment_id: int,
+        object_id: str,
+        task: asyncio.Future[None],
+    ) -> None:
+        audit = current_audit()
+        with anyio.CancelScope(shield=True):
+            finished, error = await settled(task, SETTLE_SECONDS)
+            detail: dict[str, DetailValue] = {**audit.detail, "interrupted": True}
+            failure = None
+            if not (finished and error is None):
+                failure = failure_reason(error) if error is not None else "outcome_unknown"
+            await self._write_settled(
+                actor,
+                _LABELS_ACTIONS[self.kind],
+                environment_id,
+                object_id,
+                detail,
+                failure=failure,
+            )
 
     async def _remove_on_host(self, client: EngineClient, object_id: str) -> None:
         if self.kind == "config":

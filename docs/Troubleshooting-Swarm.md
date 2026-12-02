@@ -6,7 +6,7 @@ Docker's own error text is shown to administrators only, under the message, in a
 
 | Message | Cause | Fix |
 |---|---|---|
-| `{Who} started a {action} on it {N} seconds ago and it has not finished. Wait for it to complete, then try again.` (title `This object is busy`) | Another action holds the service, config, secret or node. `{Who}` is `You`, `Another user` or, to administrators, the holder's name. `{action}` is `update`, `scale`, `force_update`, `rollback`, `remove`, `availability`, or for `container-updater` `update_image` or `refresh_credentials` | Wait for the action to complete, then try again. See [Locks and busy](Usage-Swarm#locks-and-busy) |
+| `{Who} started a {action} on it {N} seconds ago and it has not finished. Wait for it to complete, then try again.` (title `This object is busy`) | Another action holds the service, config, secret or node. `{Who}` is `You`, `Another user` or, to administrators, the holder's name. `{action}` is `update`, `scale`, `force_update`, `rollback`, `remove`, `availability`, `role`, `labels`, or for `container-updater` `update_image` or `refresh_credentials` | Wait for the action to complete, then try again. See [Locks and busy](Usage-Swarm#locks-and-busy) |
 | `This service changed since you reviewed it; nothing was changed.` (title `It changed since you reviewed it`) | The service's version differs from the one reviewed. Also shown when a refused update leaves a different version | Choose `Review again`. See [Version binding](Usage-Swarm-Services-Create#version-binding) |
 | `A service with this name already exists.` (title `The name is already used`) | Create used a name a service already has | See [Form fields](Usage-Swarm-Services-Create-Fields#form-fields) |
 | `Only a service in replicated mode can be scaled.` (title `This service cannot be scaled`) | Scale on a global or job service | See [Scale](Usage-Swarm-Services#scale) |
@@ -64,6 +64,15 @@ Docker's own error text is shown to administrators only, under the message, in a
 | `Content must be at most 128 KiB.` | The config content is over the limit | See [Create a config](Usage-Swarm-Configs-and-Secrets#create-a-config) |
 | `The value must be at most 64 KiB.` | The secret value is over the limit | See [Create a secret](Usage-Swarm-Configs-and-Secrets#create-a-secret) |
 | `Enter the value again.` | A refused secret create returns the form without the value | Type the value again |
+| `Choose no templating or Go template.` | The `templating` field has another value | [Templating](Usage-Swarm-Configs-and-Secrets#templating) |
+| `Choose an entered value or a driver.` | The `source` field has another value | [Secret drivers](Usage-Swarm-Configs-and-Secrets#secret-drivers) |
+| `Enter a value or choose a driver, not both.` | A secret has a driver and an entered value or a file | [Secret drivers](Usage-Swarm-Configs-and-Secrets#secret-drivers) |
+| `Choose a driver.` | `Value from` is `Driver` and no driver is chosen | [Secret drivers](Usage-Swarm-Configs-and-Secrets#secret-drivers) |
+| `Secret drivers are available to administrators.` | A standard user chose a driver. Activity reason `restricted`, `refused` `secret_driver` | [Secret drivers](Usage-Swarm-Configs-and-Secrets#secret-drivers) |
+| `Only a secret can take its value from a driver.` | A config create with `Driver` | None |
+| `This config changed since you reviewed it; nothing was changed.` (`secret` for a secret) | The object's version differs from the one the label editor showed | Open `Edit labels` again |
+| `The stored labels are too large to edit.` / `The labels cannot be edited here` | The object's stored labels exceed what the editor shows whole. Activity reason `labels_truncated` | Change them with the Docker command line |
+| `Nothing changed: the config already has these labels.` (`secret` for a secret) | The submitted labels equal the stored ones | None |
 | Page `It is in use` | The config or secret is used by a service. The removal is refused with no call to Docker | See [Remove a config](Usage-Swarm-Configs-and-Secrets#remove-a-config) |
 | `A config this service uses no longer exists.` | A config was removed while a service create referenced it | [Configs and secrets](Usage-Swarm-Configs-and-Secrets) |
 | `A secret this service uses no longer exists.` | A secret was removed while a service create referenced it | [Configs and secrets](Usage-Swarm-Configs-and-Secrets) |
@@ -74,11 +83,22 @@ Docker's own error text is shown to administrators only, under the message, in a
 
 | Message | Cause | Fix |
 |---|---|---|
-| `This node changed since you reviewed it; nothing was changed.` | The node's version or availability differs from the one reviewed | Choose `Review again` |
-| `Docker refused the change to this node.` (title `Docker refused the action`) | Docker refused the availability change | Choose `Review again`. Administrators see Docker's reason |
+| `This node changed since you reviewed it; nothing was changed.` | The node's version, availability, role, labels or hostname differs from the one reviewed | Choose `Review again` |
+| `Docker refused the change to this node.` (title `Docker refused the action`) | Docker refused the availability, role or label change, or the removal | Choose `Review again`. Administrators see Docker's reason |
 | `This node runs the container dockmin runs in. It cannot be drained from dockmin, because the container would be stopped; restart dockmin from Administration > Instance after moving it.` | `Drain` on the node that runs dockmin. `pause` and `active` are allowed | Restart dockmin from [Instance](Administration-Instance#restart-dockmin) after moving it |
-| `No other node is active, so the replacements stay pending until one is.` | The drain confirmation, when no other node is `active` | See [Nodes](Usage-Swarm#nodes) |
+| `No other node is active, so the replacements stay pending until one is.` | The drain confirmation, when no other node is `active` | See [Availability](Usage-Swarm-Nodes#availability) |
 | `The node already had this availability.` | The availability was already the one requested. Nothing changed | None |
+| `The node already had this role.` | The role was already the one requested. Nothing changed | None |
+| `Nothing changed: the node already has these labels.` | The submitted labels equal the stored ones | None |
+| `This is the only manager; the swarm cannot lose it.` | Demotion of the only manager. Activity reason `last_manager` | [Role](Usage-Swarm-Nodes#role) |
+| `This environment connects through this manager. Demoting it would make the environment a worker; connect through another manager first.` | Demotion of the manager the environment connects through. Activity reason `connected_manager` | Register an environment on another manager, then demote |
+| `Fewer managers would be reachable than the new quorum needs, so the swarm would stop accepting changes.` | A demotion that leaves fewer reachable managers than the new quorum. Activity reason `quorum_lost` | Restore the unreachable managers first |
+| `Only a node whose status is ready can be promoted.` | Promotion of a node that is `down` or `unknown`. Activity reason `node_not_ready` | Promote it when its status is `ready` |
+| `This node is a manager. Demote it first.` | Removal of a manager. Activity reason `node_is_manager` | [Removal](Usage-Swarm-Nodes#removal) |
+| `Only a node whose status is down can be removed.` | Removal of a node that is not `down`. Activity reason `node_not_down` | Remove it when its status is `down` |
+| `This node runs the container dockmin runs in. It cannot be removed from dockmin.` | Removal of the node that runs dockmin | Restart dockmin from [Instance](Administration-Instance#restart-dockmin) after moving it |
+| `This node's labels are too large to show in full, so they cannot be edited here.` | The node's stored labels exceed the form's limits. Activity reason `labels_truncated` | Change them with the Docker command line |
+| `The node no longer exists.` | The node was removed between the page and the action. Activity reason `node_gone` | None |
 | `Only the newest N tasks are shown.` | The service has more than 500 tasks | See [Tasks](Usage-Swarm-Services#tasks) |
 | `no suitable node` (task message) | Docker could not schedule the task | See [Placement constraints](Usage-Swarm-Services-Create-Fields#form-fields) |
 | A failed pull (task message) | The node could not pull the image | See [Images and registry credentials](Usage-Swarm-Services-Create#images-and-registry-credentials) |

@@ -30,7 +30,7 @@ An automation belongs to one environment, except `activity-log-exporter` and `ba
 | Type | Acts on | Does |
 |---|---|---|
 | `container-health-checker` | Containers | Restarts a running container that reports unhealthy or has a stale network, within a restart budget ([details](Operations-Automation-Health-Checker)) |
-| `stack-restarter` | Containers or Compose stacks | Restarts them on a schedule ([details](Operations-Automation-Health-Checker#stack-restarter)) |
+| `stack-restarter` | Containers, Compose stacks, Swarm services or Swarm stacks | Restarts containers and Compose stacks on a schedule. Force-updates Swarm services and the services of Swarm stacks ([details](Operations-Automation-Health-Checker#stack-restarter)) |
 | `container-updater` | Containers, Compose stacks, Swarm services or Swarm stacks | Reports newer images at their registries. In update mode, pulls them and recreates the containers, redeploys the stack, or updates the Swarm service ([details](Operations-Automation-Container-Updater)) |
 | `container-log-exporter` | Containers, Compose stacks, Swarm stacks or Swarm services | Copies new log lines to an object storage target as NDJSON. Administrators only ([details](Operations-Automation-Log-Exporter)) |
 | `webhook-receiver` | Named containers, Compose stacks, Swarm stacks or Swarm services | Updates or redeploys them each time its URL is called ([details](Operations-Webhooks)) |

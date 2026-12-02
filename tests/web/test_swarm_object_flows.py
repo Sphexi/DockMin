@@ -3,12 +3,14 @@
 import base64
 import json
 import logging
+import re
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
 from tests.auth_support import csrf_form
+from tests.docker_engine.fake_engine import Reply
 from tests.docker_engine.swarm_engine import WORKER, SwarmEngine, plain_spec
 from tests.object_support import HTMX, rows_of
 from tests.swarm_support import SENTINEL, hidden_fields, without_token
@@ -23,7 +25,17 @@ from tests.web.access_panel_support import (
 from tests.web.environment_support import World
 from tests.web.flash_support import flash_texts, land, landed_texts, location
 
-OK, SEE_OTHER, BAD, CONFLICT, UNPROCESSABLE, UNAVAILABLE = 200, 303, 400, 409, 422, 503
+OK, SEE_OTHER, BAD, NOT_FOUND, CONFLICT, UNPROCESSABLE, UNAVAILABLE = (
+    200,
+    303,
+    400,
+    404,
+    409,
+    422,
+    503,
+)
+MAX_LABELS_SHOWN = 64
+STALE_VERSION = "99999"
 LEAKED = "LEAK-HOSTILE-VALUE"
 MAX_FORM_BYTES = 129 * 1024
 REENTER_NOTICE = "Enter the value again."
@@ -373,3 +385,245 @@ async def test_the_overview_links_configs_and_secrets_and_the_scale_ceiling_foll
 
     assert f"{base}/configs" in overview.text and f"{base}/secrets" in overview.text
     assert 'max="1000"' in detail.text
+
+
+PLUGIN = "vault-provider:latest"
+OPTION_SENTINEL = "OPTION-HOSTILE-VALUE"
+STACK_LABEL = "com.docker.stack.namespace"
+
+
+def secret_providers(host: SwarmEngine) -> None:
+    host.plugins = [{"Name": PLUGIN, "Enabled": True, "Capabilities": ["secretprovider"]}]
+
+
+def update_calls(host: SwarmEngine, collection: str, object_id: str) -> list[tuple[str, bytes]]:
+    path = f"/{collection}/{object_id}/update"
+    return [(call.query.get("version", ""), call.body) for call in host.calls("POST", path)]
+
+
+def script_update(host: SwarmEngine, collection: str, object_id: str) -> None:
+    host.route("POST", f"/{collection}/{object_id}/update", Reply(200, b"", {}))
+
+
+async def test_a_config_is_created_templated_and_its_detail_says_what_that_means(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    base = base_of(world)
+
+    form = await admin_client.get(f"{base}/configs/new")
+    created = await admin_client.post(
+        f"{base}/configs/new",
+        data=csrf_form(
+            admin_client, name="tpl", content="{{ .Node.Hostname }}", templating="golang"
+        ),
+    )
+    plain = await admin_client.post(
+        f"{base}/configs/new", data=csrf_form(admin_client, name="plain", content="x")
+    )
+    detail = await admin_client.get(created.headers["location"])
+    plain_detail = await admin_client.get(plain.headers["location"])
+
+    bodies = {body["Name"]: body for name, body in swarm_host.create_bodies if name == "configs"}
+    assert 'name="templating"' in form.text and 'value="golang"' in form.text
+    assert bodies["tpl"]["Templating"] == {"Name": "golang"} and "Templating" not in bodies["plain"]
+    assert "each task's file is this text expanded on its node" in detail.text
+    assert "each task's file is this text" not in plain_detail.text
+
+
+async def test_an_administrator_creates_a_driver_backed_secret_and_nothing_names_the_driver_after(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    secret_providers(swarm_host)
+    base = base_of(world)
+
+    form = await admin_client.get(f"{base}/secrets/new")
+    created = await admin_client.post(
+        f"{base}/secrets/new",
+        data=csrf_form(
+            admin_client,
+            name="vaulted",
+            source="driver",
+            driver=PLUGIN,
+            **{"driver-opt-0-key": "path", "driver-opt-0-value": OPTION_SENTINEL},
+        ),
+    )
+    detail = await admin_client.get(created.headers["location"])
+    listing = await admin_client.get(f"{base}/secrets")
+
+    [body] = [b for name, b in swarm_host.create_bodies if name == "secrets"]
+    assert 'name="source"' in form.text and f'value="{PLUGIN}"' in form.text
+    assert 'name="driver-opt-0-key"' in form.text
+    assert created.status_code == SEE_OTHER
+    assert body["Driver"] == {"Name": PLUGIN, "Options": {"path": OPTION_SENTINEL}}
+    assert "Data" not in body
+    assert "Value supplied by a driver when a task starts" in detail.text
+    assert PLUGIN not in detail.text + listing.text
+    assert OPTION_SENTINEL not in detail.text + listing.text
+
+
+async def test_a_refused_driver_secret_form_drops_the_option_values_and_adds_rows_on_request(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    secret_providers(swarm_host)
+    url = f"{base_of(world)}/secrets/new"
+    options = {"driver-opt-0-key": "path", "driver-opt-0-value": OPTION_SENTINEL}
+
+    refused = await admin_client.post(
+        url, data=csrf_form(admin_client, name="vaulted", source="driver", driver="", **options)
+    )
+    more = await admin_client.post(
+        url, data=csrf_form(admin_client, name="vaulted", rows="driver-opt", **options)
+    )
+
+    assert refused.status_code == BAD and "Choose a driver." in refused.text
+    assert "Enter the option values again." in refused.text
+    assert 'value="path"' in refused.text
+    assert OPTION_SENTINEL not in refused.text + more.text
+    assert more.status_code == OK and 'name="driver-opt-3-key"' in more.text
+    assert [name for name, _ in swarm_host.create_bodies] == []
+
+
+async def test_a_standard_user_is_not_offered_drivers_and_a_driver_request_is_refused(
+    standard_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    secret_providers(swarm_host)
+    url = f"{base_of(world)}/secrets/new"
+
+    form = await standard_client.get(url)
+    refused = await standard_client.post(
+        url, data=csrf_form(standard_client, name="vaulted", source="driver", driver=PLUGIN)
+    )
+
+    assert form.status_code == OK and 'name="source"' not in form.text and PLUGIN not in form.text
+    assert 'name="templating"' in form.text
+    assert refused.status_code == BAD and "available to administrators" in refused.text
+    assert swarm_host.secrets == {}
+
+
+@pytest.mark.parametrize(("kind", "collection"), [("config", "configs"), ("secret", "secrets")])
+async def test_object_labels_are_edited_reviewed_and_applied_in_place(
+    admin_client: AsyncClient,
+    world: World,
+    swarm_host: SwarmEngine,
+    kind: str,
+    collection: str,
+) -> None:
+    labels = {STACK_LABEL: "shop", "tier": "a", "old": "x"}
+    object_id = (
+        swarm_host.add_config("conf", labels=labels)
+        if kind == "config"
+        else swarm_host.add_secret("conf", labels=labels)
+    )
+    script_update(swarm_host, collection, object_id)
+    base = f"{base_of(world)}/{collection}/{object_id}"
+
+    detail = await admin_client.get(base)
+    editor = await admin_client.get(f"{base}/labels")
+    review = await admin_client.post(
+        f"{base}/labels",
+        data=csrf_form(
+            admin_client,
+            stage="review",
+            **{
+                "label-0-key": "tier",
+                "label-0-value": "b",
+                "label-1-key": "new",
+                "label-1-value": "y",
+            },
+        ),
+    )
+    fields = without_token(hidden_fields(review))
+    applied = await admin_client.post(f"{base}/labels", data=csrf_form(admin_client, **fields))
+    landed = await land(admin_client, applied)
+
+    assert f"{base}/labels" in detail.text and "Edit labels" in detail.text
+    assert editor.status_code == OK and STACK_LABEL in editor.text
+    assert "cannot be added, changed or removed" in editor.text
+    assert 'value="tier"' in editor.text and 'value="old"' in editor.text
+    assert STACK_LABEL not in "".join(
+        re.findall(r'name="label-\d+-key" value="([^"]*)"', editor.text)
+    )
+    assert (
+        "Labels change in place. Services using it keep running; no task is replaced."
+        in review.text
+    )
+    assert "namespace label cannot change" in review.text
+    assert all(text in review.text for text in ("tier", "new", "old", "removed"))
+    assert fields["stage"] == "apply" and fields["expected_version"].isdigit()
+    assert applied.status_code == SEE_OTHER and location(applied) == base
+    assert flash_texts(landed.text) == [
+        "Labels changed. Services using it keep running; no task is replaced."
+    ]
+    [(version, body)] = update_calls(swarm_host, collection, object_id)
+    sent = json.loads(body)
+    assert version == fields["expected_version"] and set(sent) == {"Name", "Labels"}
+    assert sent["Labels"] == {STACK_LABEL: "shop", "tier": "b", "new": "y"}
+
+
+async def test_a_label_edit_with_no_change_says_so_and_a_stale_review_is_a_conflict(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    config = swarm_host.add_config("conf", labels={"tier": "a"})
+    script_update(swarm_host, "configs", config)
+    base = f"{base_of(world)}/configs/{config}/labels"
+    same = {"label-0-key": "tier", "label-0-value": "a"}
+
+    unchanged = await admin_client.post(base, data=csrf_form(admin_client, stage="review", **same))
+    stale = await admin_client.post(
+        base,
+        data=csrf_form(
+            admin_client,
+            stage="apply",
+            expected_version=STALE_VERSION,
+            **{"label-0-key": "tier", "label-0-value": "b"},
+        ),
+    )
+    reserved = await admin_client.post(
+        base,
+        data=csrf_form(
+            admin_client,
+            stage="review",
+            **{"label-0-key": STACK_LABEL, "label-0-value": "other"},
+        ),
+    )
+    more = await admin_client.post(
+        base, data=csrf_form(admin_client, stage="review", rows="label", **same)
+    )
+
+    assert unchanged.status_code == OK and "No label changes." in unchanged.text
+    assert 'name="stage" value="apply"' not in unchanged.text
+    assert stale.status_code == CONFLICT and "changed since you reviewed it" in stale.text.lower()
+    assert reserved.status_code == BAD and 'name="stage" value="review"' in reserved.text
+    assert more.status_code == OK and 'name="label-3-key"' in more.text
+    assert update_calls(swarm_host, "configs", config) == []
+
+
+async def test_a_user_without_write_access_cannot_open_or_post_the_label_editor(
+    standard_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    config = swarm_host.add_config("admins-only")
+    script_update(swarm_host, "configs", config)
+    base = f"{base_of(world)}/configs/{config}"
+
+    page = await standard_client.get(f"{base}/labels")
+    post = await standard_client.post(
+        f"{base}/labels",
+        data=csrf_form(standard_client, stage="apply", expected_version="1"),
+    )
+
+    assert page.status_code == post.status_code == NOT_FOUND
+    assert update_calls(swarm_host, "configs", config) == []
+
+
+async def test_the_labels_editor_refuses_labels_too_large_to_show_whole(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+) -> None:
+    config = swarm_host.add_config(
+        "big", labels={f"k{i}": "v" for i in range(MAX_LABELS_SHOWN + 1)}
+    )
+    script_update(swarm_host, "configs", config)
+
+    page = await admin_client.get(f"{base_of(world)}/configs/{config}/labels")
+
+    assert page.status_code == OK and "cannot be edited here" in page.text
+    assert 'name="stage"' not in page.text

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Final
 
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
+from app.db.repositories.pagination import CursorPosition, decode_cursor, encode_cursor
 from app.db.repositories.stack import (
     StackListRepository,
     StackRepository,
@@ -34,9 +35,11 @@ from app.services.container_actions import BusyView
 from app.services.containers import AccessPanel, short_id
 from app.services.guards import require_administrator
 from app.services.host_objects import (
+    DEFAULT_PAGE_SIZE,
     NetworkListTooLarge,
     VolumeListTooLarge,
     busy_view,
+    check_limit,
     read_services,
     row_id,
     service_mode,
@@ -83,6 +86,7 @@ if TYPE_CHECKING:
 __all__ = [
     "MAX_NAMESPACES",
     "NAMESPACE_ROUTE",
+    "ManagedStackPage",
     "NamespaceDetail",
     "NamespacePage",
     "NamespaceRow",
@@ -265,12 +269,21 @@ class ManagedStack:
 
 
 @dataclass(frozen=True, slots=True)
+class ManagedStackPage:
+    """One page of the managed Swarm stacks the caller may see, by name."""
+
+    items: tuple[ManagedStack, ...]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class ManagedService:
     """A service of a managed stack as the overview shows it.
 
     `deployed` is false for a service the file declares and the host does not have yet;
     `in_file` is false for a service in the namespace that the file no longer declares. The
-    counts are None when the host reports no task counts.
+    counts are None when the host reports no task counts. `completed` is the number of
+    completed tasks of a job service and None for any other mode.
     """
 
     id: str
@@ -282,6 +295,7 @@ class ManagedService:
     image: str
     in_file: bool
     deployed: bool
+    completed: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +385,8 @@ class SwarmRedeployConfirmation:
     The POST carries `expected_file_digest`, `expected_inputs_digest`, `expected_plan` and
     `remove_orphans`. Every tuple is in plan order. `services_kept` are services in the namespace
     that the file no longer declares and the redeploy leaves running. `offers` describe the
-    credential choice each image reference needs.
+    credential choice each image reference needs. `jobs_rerun` names the job services the
+    redeploy sends and so runs again, in plan order.
     """
 
     environment_id: int
@@ -400,6 +415,7 @@ class SwarmRedeployConfirmation:
     offers: tuple[CredentialOffer, ...]
     compose: ComposeStatus
     warnings: tuple[str, ...] = ()
+    jobs_rerun: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,6 +754,48 @@ class SwarmStackQueries:
             volumes_unavailable=volumes_unavailable,
         )
 
+    async def managed_page(
+        self,
+        actor: Principal,
+        environment_id: int,
+        *,
+        limit: int = DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+        q: str | None = None,
+    ) -> ManagedStackPage:
+        """List the managed Swarm stacks the caller may see, by name, from the database alone.
+
+        ValidationFailed keyed `limit`, `cursor` or `q`. ResourceNotFound unless the environment
+        is a Swarm manager the caller may see.
+        """
+        needle = (q or "").strip().casefold()
+        if len(needle) > MAX_QUERY:
+            raise ValidationFailed({"q": f"Search for at most {MAX_QUERY} characters."})
+        limit = check_limit(limit)
+        position = Ordering.resolve(LIST_ORDER, None, None).position(cursor)
+        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        visible = None
+        if not actor.is_administrator:
+            visibility = await self._authoriser.resolve_visibility(actor, environment_id, "stack")
+            visible = visibility.sql_filter("s.name", "s.environment_id")
+        page = await self._listing.page(
+            environment_id,
+            limit=limit,
+            cursor=None
+            if position is None
+            else encode_cursor(CursorPosition(str(position.value), position.row_id)),
+            name_contains=needle or None,
+            visible=visible,
+            kind="swarm",
+        )
+        next_cursor = None
+        if page.next_cursor is not None:
+            last = decode_cursor(page.next_cursor)
+            next_cursor = encode_cursor(CursorPosition(str(last.sort_value), last.row_id))
+        return ManagedStackPage(
+            items=tuple(_managed_of(item) for item in page.items), next_cursor=next_cursor
+        )
+
     async def origin_name(self, actor: Principal, environment_id: int, namespace: str) -> str:
         """Return the name of a Swarm namespace the caller may read; ResourceNotFound otherwise."""
         await require_swarm(self._authoriser, self._hosts, actor, environment_id)
@@ -1057,6 +1115,7 @@ class SwarmStackQueries:
             offers=offers,
             compose=self._planner.compose_status(),
             warnings=plan.warnings,
+            jobs_rerun=plan.jobs_rerun,
         )
 
     async def remove_confirmation(
@@ -1423,6 +1482,10 @@ def _service_detail(service: SwarmService) -> str:
     status = service.service_status
     if status is None or not mode:
         return mode
+    if mode.endswith("-job") and not status.desired_tasks:
+        return f"{mode}, {status.completed_tasks} completed"
+    if mode.endswith("-job"):
+        return f"{mode}, {status.completed_tasks} of {status.desired_tasks} completed"
     return f"{mode}, {status.running_tasks} of {status.desired_tasks} running"
 
 
@@ -1455,14 +1518,16 @@ def _managed_service(service: SwarmService | None, name: str, *, in_file: bool) 
     status = service.service_status
     container = service.spec.task_template.get("ContainerSpec", {})
     image = container.get("Image") if isinstance(container, dict) else None
+    mode = service_mode(service)
     return ManagedService(
         id=service.id,
         short_id=short_id(service.id),
         name=service.spec.name,
-        mode=service_mode(service),
+        mode=mode,
         running=None if status is None else status.running_tasks,
         desired=None if status is None else status.desired_tasks,
         image=image if isinstance(image, str) else "",
         in_file=in_file,
         deployed=True,
+        completed=status.completed_tasks if status is not None and mode.endswith("-job") else None,
     )

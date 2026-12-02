@@ -3,9 +3,8 @@
 import asyncio
 import copy
 import hashlib
-import ipaddress
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -21,7 +20,7 @@ from app.compose_cli.errors import (
 )
 from app.compose_cli.parsers import ResolvedProject
 from app.compose_cli.sources import number_sources
-from app.db.repositories.environment import Environment
+from app.db.repositories.environment import Environment, EnvironmentRepository
 from app.db.repositories.environment_tls import EnvironmentTlsRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.stack import StackRepository, StoredStack
@@ -30,7 +29,6 @@ from app.docker_engine.errors import EngineError, ResponseTooLarge
 from app.docker_engine.errors import NotFound as EngineNotFound
 from app.docker_engine.models import (
     ConfigDocument,
-    Network,
     ServiceDocument,
     SwarmConfig,
     SwarmSecret,
@@ -61,15 +59,12 @@ from app.services.pull_credentials import (
     PullCredentialResolver,
 )
 from app.services.registry_resolution import CredentialSetUnavailable
-from app.services.service_restrictions import find_restricted_service, references
-from app.services.service_spec import mode_of
+from app.services.service_restrictions import find_restricted_service
 from app.services.stack_collisions import CollisionChecker
 from app.services.stack_common import stronger_reason
 from app.services.stack_deploy import (
     CONFIG_SLOT_WAIT_SECONDS,
-    FindingView,
     PreexistingObjects,
-    ServiceSummary,
     StackBusy,
     StackNameInUse,
     StackRejected,
@@ -87,18 +82,14 @@ from app.services.stack_document import (
     ComposeDocumentRejected,
     VariableInput,
     precheck,
-    swarm_stack_name,
 )
 from app.services.stack_queries import StackQueryService, host_projects
 from app.services.stack_restrictions import (
     StackFinding,
-    limits,
     refused_stack_options,
-    reserved_labels,
     resolved_digest,
     scan,
     stack_option_label,
-    swarm_refusals,
 )
 from app.services.stack_views import RestrictedOption, ValidationReport, VariableSet
 from app.services.swarm import SwarmListTooLarge, swarm_read
@@ -115,16 +106,47 @@ from app.services.swarm_common import (
     volume_reach,
 )
 from app.services.swarm_gate import require_swarm
+from app.services.swarm_node_environments import AMBIGUOUS_MESSAGE, NodeEnvironmentAmbiguous
+from app.services.swarm_service_base import volume_node_environment
+from app.services.swarm_stack_plan_checks import (
+    JOB_MODES,
+    NETWORK_DIFFERS,
+    _checked_name,
+    _Checks,
+    _Cluster,
+    _covered,
+    _current_image,
+    _Delivery,
+    _everyone,
+    _file_users,
+    _force_update,
+    _holds_file,
+    _holds_network,
+    _id_of,
+    _is_image_id,
+    _Loaded,
+    _mode_changes,
+    _network_differences,
+    _network_users,
+    _networks_of,
+    _options_by_service,
+    _own_files,
+    _raise_restricted,
+    _referenced_by,
+    _secret_in_output,
+    _summary_of,
+    _translation,
+    _volume_error_path,
+    _whole_secret_files,
+    mode_type,
+)
 from app.services.swarm_stack_translate import (
     FileItem,
     ServiceItem,
     Source,
     Translation,
-    TranslationInput,
-    TranslationRejected,
     bind_references,
     compose_path,
-    translate,
 )
 from app.services.swarm_stacks import (
     NAMESPACE_ROUTE,
@@ -151,6 +173,7 @@ __all__ = [
     "drifted_services",
     "network_ids",
     "plan_digest",
+    "rerunning_jobs",
     "spec_differs",
 ]
 
@@ -158,21 +181,8 @@ logger = get_logger(__name__)
 
 PLACEHOLDER_TOKEN: Final = "0" * 12
 PLACEHOLDER_ID: Final = "0" * 25
-VXLAN_OPTION: Final = "com.docker.network.driver.overlay.vxlanid_list"
 UNWRITABLE_MEMBERS: Final = "You cannot change every object in this stack."
-NETWORK_DIFFERS: Final = (
-    "This network exists with other settings, and Docker cannot change a network in place."
-)
-MODE_CHANGE: Final = "Swarm cannot change a service between replicated and global mode."
 EXTERNAL_NETWORK_UNUSABLE: Final = "This network cannot be used by a service."
-SECRET_IN_CONFIG: Final = (
-    "This config contains the value of a secret variable, which every reader of configs would see."
-)
-SECRET_IN_SERVICE: Final = (
-    "This value contains the value of a secret variable, which every reader of services would see."
-)
-ENVIRONMENT_PATH: Final = "TaskTemplate.ContainerSpec.Env"
-_EQUIVALENT_OPTIONS: Final[Mapping[str, str]] = {"volume_driver": "volume_option"}
 SWARM_AUTOMATION_REFUSALS: Final = frozenset(
     {"pending_changes", "would_remove", "would_create", "drifted", "unresolved"}
 )
@@ -281,6 +291,7 @@ class SwarmDeployPlan:
     image_moves: tuple[ImageMove, ...] = ()
     adopted_first_redeploy: bool = False
     members: int = 0
+    jobs_rerun: tuple[str, ...] = ()
 
     def with_action(self, action: PlanAction, kind: PlanKind) -> tuple[PlanLine, ...]:
         """Return the lines of one action and kind, in plan order."""
@@ -345,12 +356,47 @@ def network_ids(plan: SwarmDeployPlan) -> dict[str, str]:
     }
 
 
+_ENGINE_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
+    "RestartPolicy": {"Condition": "any", "Delay": 5_000_000_000, "MaxAttempts": 0},
+    "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Monitor": 5_000_000_000,
+        "MaxFailureRatio": 0,
+        "Order": "stop-first",
+    },
+    "RollbackConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Monitor": 5_000_000_000,
+        "MaxFailureRatio": 0,
+        "Order": "stop-first",
+    },
+}
+
+
+def _without_engine_defaults(
+    parent: dict[str, Any], section: str, defaults: Mapping[str, Any]
+) -> None:
+    block = parent.get(section)
+    if not isinstance(block, dict):
+        return
+    for key, default in defaults.items():
+        if key in block and block[key] == default and type(block[key]) is type(default):
+            del block[key]
+    if not block:
+        del parent[section]
+
+
 def _comparable(spec: Mapping[str, Any], networks: Mapping[str, str]) -> dict[str, Any]:
     """Copy a service spec with the values the Engine fills in or rewrites made equal."""
     copied = copy.deepcopy(dict(spec))
+    for section in ("UpdateConfig", "RollbackConfig"):
+        _without_engine_defaults(copied, section, _ENGINE_DEFAULTS[section])
     task = copied.get("TaskTemplate")
     if not isinstance(task, dict):
         return copied
+    _without_engine_defaults(task, "RestartPolicy", _ENGINE_DEFAULTS["RestartPolicy"])
     if task.get("Runtime") == "container":
         del task["Runtime"]
     container = task.get("ContainerSpec")
@@ -369,9 +415,10 @@ def spec_differs(
 ) -> bool:
     """Report whether two service specs differ once the Engine's own defaults are set aside.
 
-    The Engine stores `Isolation: default` and `Runtime: container` unasked and stores a network
-    attachment by id where the file names it; `networks` maps names to ids. Every other
-    difference counts.
+    The Engine stores `Isolation: default` and `Runtime: container` unasked, fills the
+    `_ENGINE_DEFAULTS` keys of a restart, update or rollback configuration the file leaves out,
+    and stores a network attachment by id where the file names it; `networks` maps names to ids.
+    Every other difference counts.
     """
     return _comparable(sent, networks) != _comparable(held, networks)
 
@@ -425,6 +472,38 @@ def drifted_services(plan: SwarmDeployPlan) -> tuple[str, ...]:
     return tuple(found)
 
 
+def rerunning_jobs(plan: SwarmDeployPlan) -> tuple[str, ...]:
+    """Name the job services a redeploy would send, in plan order.
+
+    An unchanged job is not sent, so it does not run again; a job whose spec differs, whose
+    spec cannot be built yet, or whose image is bound to another credential set is sent.
+    """
+    ids = network_ids(plan)
+    found: list[str] = []
+    for planned in plan.services:
+        if planned.action != "update" or mode_type(planned.item.spec.get("Mode")) not in JOB_MODES:
+            continue
+        held = planned.current_spec
+        if held is None or _rebinds_set(plan.pinned.get(planned.reference)):
+            found.append(planned.item.name)
+            continue
+        try:
+            sent = bound_spec(plan, planned, force_update=planned.force_update)
+        except LookupError:
+            found.append(planned.item.name)
+            continue
+        if spec_differs(sent, held, ids):
+            found.append(planned.item.name)
+    return tuple(found)
+
+
+def _rebinds_set(pinned: PinnedImage | None) -> bool:
+    if pinned is None or pinned.credentials.source != "choice":
+        return False
+    seen = pinned.credentials.seen
+    return pinned.credentials.credential_set_id != (None if seen is None else seen.set_id)
+
+
 async def _owner_access(authority: AutomationAuthority, key: ResourceKey, level: Level) -> None:
     try:
         lock_key = ObjectKey(key.environment_id, key.resource_type, key.resource_id)
@@ -434,46 +513,6 @@ async def _owner_access(authority: AutomationAuthority, key: ResourceKey, level:
         await authority.authorise(lock_key)
     else:
         await authority.authorise_read(lock_key)
-
-
-@dataclass(slots=True)
-class _Loaded:
-    """The inputs of one planning run after the cheap checks, before any Engine read."""
-
-    environment: Environment
-    client: EngineClient
-    stack: StoredStack | None
-    name: str
-    text: str
-    values: VariableSet = field(repr=False)
-    secret_names: frozenset[str]
-    tokens: dict[str, str] = field(repr=False)
-    files: tuple[CompanionFile, ...] = field(default=(), repr=False)
-    file_tokens: dict[str, str] = field(default_factory=dict, repr=False)
-
-
-@dataclass(frozen=True, slots=True)
-class _Delivery:
-    """What the companion files give a run: sources for the translator and strings to redact."""
-
-    sources: Mapping[str, Source] = field(repr=False)
-    companions: tuple[str, ...]
-    secrets: frozenset[str] = field(repr=False)
-    secret_keys: frozenset[str] = field(repr=False, default=frozenset())
-    whole_files: frozenset[str] = field(repr=False, default=frozenset())
-
-
-@dataclass(slots=True)
-class _Checks:
-    findings: list[StackFinding] = field(default_factory=list)
-    errors: dict[str, str] = field(default_factory=dict)
-    gaps: int = 0
-
-
-@dataclass(slots=True)
-class _Cluster:
-    members: NamespaceMembers
-    documents: dict[str, ServiceDocument]
 
 
 class SwarmStackPlanner:
@@ -489,6 +528,7 @@ class SwarmStackPlanner:
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
         hosts: HostClients,
+        environments: EnvironmentRepository,
         stacks: StackRepository,
         queries: StackQueryService,
         credentials: PullCredentialResolver,
@@ -502,6 +542,7 @@ class SwarmStackPlanner:
         self._authoriser = authoriser
         self._inspector = inspector
         self._hosts = hosts
+        self._environments = environments
         self._stacks = stacks
         self._queries = queries
         self._credentials = credentials
@@ -850,14 +891,17 @@ class SwarmStackPlanner:
         if stack is not None:
             await self._require_writable(actor, environment.id, cluster.members)
         files, networks = await self._externals(actor, environment.id, translation, cluster, checks)
+        manager, nodes = await self._pinned_nodes(
+            actor, environment.id, client, translation, cluster, checks
+        )
         if not is_administrator(actor):
             await self._standard_user(
-                actor, environment.id, client, translation, cluster, files, networks, checks
+                actor, environment.id, translation, cluster, files, networks, checks, manager, nodes
             )
             _raise_restricted(checks)
         elif checks.errors:
             raise StackRejected(dict(checks.errors), "invalid")
-        await self._preexisting(environment.id, client, translation, cluster, key)
+        await self._preexisting(environment.id, client, translation, cluster, key, nodes)
         _network_differences(translation, cluster)
         _mode_changes(translation, cluster)
         warnings = (
@@ -1064,6 +1108,7 @@ class SwarmStackPlanner:
         before: Mapping[str, Any] | None,
         spec: Mapping[str, Any],
         manager: str | None,
+        node_environment: int | None,
         slots: Mapping[str, Sequence[int]],
     ) -> tuple[list[Finding], dict[str, str]]:
         async def access(key: ResourceKey, level: Level) -> None:
@@ -1073,23 +1118,70 @@ class SwarmStackPlanner:
                 await self._authoriser.require_access(actor, key, level)
 
         return await volume_reach(
-            access, self._inspector, environment_id, before, spec, manager, slots
+            access, self._inspector, environment_id, before, spec, manager, node_environment, slots
         )
 
-    async def _standard_user(
+    async def _pinned_nodes(
         self,
         actor: Acting,
         environment_id: int,
         client: EngineClient,
         translation: Translation,
         cluster: _Cluster,
+        checks: _Checks,
+    ) -> tuple[str | None, dict[str, int]]:
+        """Return the manager's node id and, per service key, the environment of its pinned node.
+
+        A standard user's unresolved pin is a field error on the service, an ambiguous one
+        refuses the plan. For an administrator either leaves the service on the manager.
+        """
+        if not translation.volumes:
+            return None, {}
+        manager = await manager_node_id(client, environment_id, self._poke)
+        strict = not is_administrator(actor)
+        mounting = {use.service for use in translation.volumes}
+        known: dict[str, int | None] = {}
+        nodes: dict[str, int] = {}
+        for item in translation.services:
+            if item.key not in mounting:
+                continue
+            document = cluster.documents.get(item.name)
+            try:
+                found, errors = await volume_node_environment(
+                    actor,
+                    self._authoriser,
+                    self._hosts,
+                    self._environments,
+                    environment_id,
+                    document.spec if document is not None else None,
+                    item.spec,
+                    manager,
+                    strict=strict,
+                    known=known,
+                )
+            except NodeEnvironmentAmbiguous as ambiguous:
+                path = compose_path(item, "TaskTemplate.Placement.Constraints")
+                raise StackRejected({path: AMBIGUOUS_MESSAGE}, ambiguous.reason) from None
+            if found is not None:
+                nodes[item.key] = found
+            for message in errors.values():
+                checks.errors.setdefault(
+                    compose_path(item, "TaskTemplate.Placement.Constraints"), message
+                )
+        return manager, nodes
+
+    async def _standard_user(
+        self,
+        actor: Acting,
+        environment_id: int,
+        translation: Translation,
+        cluster: _Cluster,
         files: Mapping[tuple[str, str], tuple[str, str]],
         networks: Mapping[str, str],
         checks: _Checks,
+        manager: str | None,
+        nodes: Mapping[str, int],
     ) -> None:
-        manager: str | None = None
-        if translation.volumes:
-            manager = await manager_node_id(client, environment_id, self._poke)
         placeholders = dict(files)
         for file in translation.files:
             placeholders.setdefault((file.kind, file.name), (PLACEHOLDER_ID, file.name))
@@ -1113,6 +1205,7 @@ class SwarmStackPlanner:
                 before,
                 spec,
                 manager,
+                nodes.get(item.key),
                 {},
             )
             for found in reach:
@@ -1131,6 +1224,7 @@ class SwarmStackPlanner:
         translation: Translation,
         cluster: _Cluster,
         key: str,
+        nodes: Mapping[str, int],
     ) -> None:
         members = cluster.members
         own_services = {s.spec.name for s in members.services}
@@ -1165,7 +1259,10 @@ class SwarmStackPlanner:
         for use in translation.volumes:
             if use.external or not use.source:
                 continue
-            if await self._volume_foreign(client, environment_id, use.source, key):
+            node = nodes.get(use.service)
+            on_node = environment_id if node is None else node
+            holder = client if node is None else await self._hosts.client(on_node)
+            if await self._volume_foreign(holder, on_node, use.source, key):
                 foreign.append(f"Volume {use.source}")
         if foreign:
             raise PreexistingObjects(sorted(dict.fromkeys(foreign)))
@@ -1444,7 +1541,7 @@ class SwarmStackPlanner:
             *(f"image service {entry.item.name} {entry.image}" for entry in planned),
             f"resolved {resolved}",
         ]
-        return SwarmDeployPlan(
+        plan = SwarmDeployPlan(
             stack_name=name,
             translation=translation,
             lines=tuple(lines),
@@ -1465,305 +1562,7 @@ class SwarmStackPlanner:
             members=members.count,
             warnings=warnings,
         )
-
-
-def _is_image_id(reference: str) -> bool:
-    return reference.startswith("sha256:") and ":" not in reference[7:]
-
-
-def _checked_name(name: str) -> str:
-    try:
-        return swarm_stack_name(name)
-    except ComposeDocumentRejected as rejected:
-        raise StackRejected(rejected.fields, rejected.reason) from None
-
-
-def _id_of(item: Network | None) -> str | None:
-    return item.id if item is not None else None
-
-
-def _everyone(project: ResolvedProject, actor: Acting, delivery: _Delivery) -> None:
-    refused = swarm_refusals(
-        project,
-        companions=delivery.companions,
-        generated={(item.section, item.key): name for name, item in delivery.sources.items()},
-    )
-    if refused:
-        raise StackRejected(refused, "refused_construct")
-    problems = limits(project, kind="swarm", administrator=is_administrator(actor))
-    if problems:
-        raise StackRejected(problems, "invalid")
-    labels = reserved_labels(project, kind="swarm")
-    if labels:
-        raise _restricted_error(labels, {})
-
-
-def _translation(
-    actor: Acting,
-    loaded: _Loaded,
-    project: ResolvedProject,
-    directory: Path,
-    delivery: _Delivery,
-    checks: _Checks,
-    client: EngineClient,
-    protected: tuple[str, ...],
-) -> Translation:
-    try:
-        return translate(
-            TranslationInput(
-                namespace=loaded.name,
-                project=project,
-                variables=loaded.values.values,
-                secret_variables=loaded.secret_names,
-                variable_tokens=loaded.tokens,
-                project_directory=directory,
-                api_version=_api_version(client),
-                protected_paths=protected,
-                sources=delivery.sources,
-                companions=delivery.companions,
-            )
-        )
-    except TranslationRejected as rejected:
-        if not is_administrator(actor) and checks.findings:
-            raise _restricted_error(checks.findings, rejected.fields) from None
-        raise StackRejected(rejected.fields, rejected.reason) from None
-
-
-def _api_version(client: EngineClient) -> tuple[int, int]:
-    daemon = client.daemon
-    if daemon is None:
-        return 1, 0
-    major, _, minor = daemon.negotiated_api_version.partition(".")
-    if major.isdecimal() and minor.isdecimal():
-        return int(major), int(minor)
-    return 1, 0
-
-
-def _whole_secret_files(files: Sequence[CompanionFile]) -> frozenset[str]:
-    return frozenset(
-        text
-        for item in files
-        if item.secret
-        for text in (item.content, item.content.strip())
-        if text
-    )
-
-
-def _secret_in_output(translation: Translation, secrets: frozenset[str]) -> None:
-    wanted = [value for value in secrets if value]
-    if not wanted:
-        return
-    found: dict[str, str] = {}
-    encoded = [value.encode("utf-8") for value in wanted]
-    for file in translation.files:
-        if file.kind != "config" or file.external or file.data is None:
-            continue
-        content = file.data.reveal()
-        if any(value in content for value in encoded):
-            found[f"configs.{file.key}"] = SECRET_IN_CONFIG
-    for item in translation.services:
-        for path, text in _readable_strings(item.spec, ""):
-            if any(value in text for value in wanted):
-                found.setdefault(compose_path(item, path), SECRET_IN_SERVICE)
-    if found:
-        raise StackRejected(found, "secret_in_config")
-
-
-def _readable_strings(value: Any, path: str) -> Iterator[tuple[str, str]]:
-    """Yield every string a reader of the service would see, with its ServiceSpec path.
-
-    Environment values are left out: they carry secrets by design and are redacted when shown.
-    """
-    if path == ENVIRONMENT_PATH:
-        return
-    if isinstance(value, str):
-        yield path, value
-    elif isinstance(value, Mapping):
-        for key, entry in value.items():
-            if isinstance(key, str):
-                yield f"{path}.{key}" if path else key, key
-                yield from _readable_strings(entry, f"{path}.{key}" if path else key)
-    elif isinstance(value, list | tuple):
-        for ordinal, entry in enumerate(value):
-            yield from _readable_strings(entry, f"{path}[{ordinal}]")
-
-
-def _network_users(translation: Translation, name: str) -> list[ServiceItem]:
-    return [
-        item
-        for item in translation.services
-        if any(
-            attachment.get("Target") == name
-            for attachment in item.spec["TaskTemplate"].get("Networks", ())
-        )
-    ]
-
-
-def _file_users(translation: Translation, file: FileItem) -> list[ServiceItem]:
-    group, name_key = (
-        ("Configs", "ConfigName") if file.kind == "config" else ("Secrets", "SecretName")
-    )
-    return [
-        item
-        for item in translation.services
-        if any(
-            reference.get(name_key) == file.name
-            for reference in item.spec["TaskTemplate"]["ContainerSpec"].get(group, ())
-        )
-    ]
-
-
-def _holds_network(cluster: _Cluster, service: str, network_id: str) -> bool:
-    document = cluster.documents.get(service)
-    return document is not None and any(
-        target == network_id for target, _ in references(document.spec).networks
-    )
-
-
-def _holds_file(
-    cluster: _Cluster, service: str, kind: str, object_id: str, object_name: str
-) -> bool:
-    document = cluster.documents.get(service)
-    if document is None:
-        return False
-    held = references(document.spec)
-    pairs = held.configs if kind == "config" else held.secrets
-    return any((i, n) == (object_id, object_name) for i, n, _ in pairs)
-
-
-def _options_by_service(findings: Sequence[StackFinding]) -> dict[str, set[str]]:
-    found: dict[str, set[str]] = {}
-    for finding in findings:
-        parts = finding.path.split(".")
-        if len(parts) >= 2 and parts[0] == "services":
-            found.setdefault(parts[1], set()).add(finding.option)
-    return found
-
-
-def _covered(options: Mapping[str, set[str]], service: str, option: str) -> bool:
-    held = options.get(service, set())
-    return option in held or _EQUIVALENT_OPTIONS.get(option) in held
-
-
-def _volume_error_path(item: ServiceItem, field_name: str) -> str:
-    ordinal = field_name.removeprefix("mount-").removesuffix("-source")
-    if ordinal.isdecimal():
-        return compose_path(item, f"TaskTemplate.ContainerSpec.Mounts[{ordinal}].Source")
-    return f"services.{item.key}"
-
-
-def _network_differences(translation: Translation, cluster: _Cluster) -> None:
-    own = {network.name: network for network in cluster.members.networks}
-    differs: dict[str, str] = {}
-    for item in translation.networks:
-        held = own.get(item.name)
-        if not item.external and held is not None and _network_differs(held, item.body):
-            differs[f"networks.{item.key}"] = NETWORK_DIFFERS
-    if differs:
-        raise StackRejected(differs, "network_differs")
-
-
-def _network_differs(held: Network, body: Mapping[str, Any]) -> bool:
-    """Compare what the Engine keeps of a network with what the file states.
-
-    The Engine adds the vxlan id option, a gateway and, when no subnet is given, an allocated
-    subnet, so an unstated subnet, gateway or range matches anything.
-    """
-    if (
-        held.driver != body.get("Driver", "overlay")
-        or held.internal != bool(body.get("Internal", False))
-        or held.attachable != bool(body.get("Attachable", False))
-        or held.enable_ipv6 != bool(body.get("EnableIPv6", False))
-    ):
-        return True
-    options = {k: v for k, v in held.options.items() if k != VXLAN_OPTION}
-    if options != dict(body.get("Options", {})):
-        return True
-    stated_driver = body.get("IPAM", {}).get("Driver")
-    if stated_driver is not None and held.ipam_driver != stated_driver:
-        return True
-    stated = body.get("IPAM", {}).get("Config", ())
-    pools = {_subnet(pool.subnet): pool for pool in held.ipam}
-    for entry in stated:
-        pool = pools.get(_subnet(entry["Subnet"]))
-        if pool is None:
-            return True
-        if "Gateway" in entry and pool.gateway != entry["Gateway"]:
-            return True
-        if "IPRange" in entry and _subnet(pool.ip_range) != _subnet(entry["IPRange"]):
-            return True
-    return False
-
-
-def _subnet(text: str) -> str:
-    try:
-        return str(ipaddress.ip_network(text, strict=False))
-    except ValueError:
-        return text
-
-
-def _mode_changes(translation: Translation, cluster: _Cluster) -> None:
-    own = {service.spec.name: service for service in cluster.members.services}
-    changed: dict[str, str] = {}
-    for item in translation.services:
-        held = own.get(item.name)
-        if held is not None and mode_of({"Mode": held.spec.mode}) != mode_of(item.spec):
-            changed[f"services.{item.key}.deploy.mode"] = MODE_CHANGE
-    if changed:
-        raise StackRejected(changed, "invalid")
-
-
-def _current_image(document: ServiceDocument | None, held: Any) -> str | None:
-    if document is not None:
-        container = document.spec.get("TaskTemplate", {}).get("ContainerSpec", {})
-        image = container.get("Image") if isinstance(container, Mapping) else None
-        return image if isinstance(image, str) else None
-    if held is not None:
-        image = held.spec.task_template.get("ContainerSpec", {}).get("Image")
-        return image if isinstance(image, str) else None
-    return None
-
-
-def _force_update(document: ServiceDocument | None) -> int:
-    if document is None:
-        return 0
-    task = document.spec.get("TaskTemplate", {})
-    counter = task.get("ForceUpdate") if isinstance(task, Mapping) else None
-    return counter if isinstance(counter, int) and not isinstance(counter, bool) else 0
-
-
-def _referenced_by(services: Sequence[Any]) -> set[str]:
-    ids: set[str] = set()
-    for service in services:
-        container = service.spec.task_template.get("ContainerSpec", {})
-        if not isinstance(container, Mapping):
-            continue
-        for group, id_key in (("Configs", "ConfigID"), ("Secrets", "SecretID")):
-            for reference in container.get(group) or ():
-                if isinstance(reference, Mapping) and isinstance(reference.get(id_key), str):
-                    ids.add(reference[id_key])
-    return ids
-
-
-def _networks_of(services: Sequence[Any]) -> set[str]:
-    targets: set[str] = set()
-    for service in services:
-        attachments = service.spec.task_template.get("Networks")
-        if not isinstance(attachments, list):
-            continue
-        targets.update(
-            entry["Target"]
-            for entry in attachments
-            if isinstance(entry, Mapping) and isinstance(entry.get("Target"), str)
-        )
-    return targets
-
-
-def _own_files(members: NamespaceMembers) -> dict[tuple[str, str], tuple[str, str]]:
-    return {
-        **{("config", c.name): (c.id, c.name) for c in members.configs},
-        **{("secret", s.name): (s.id, s.name) for s in members.secrets},
-    }
+        return replace(plan, jobs_rerun=rerunning_jobs(plan))
 
 
 def _member_lines(members: NamespaceMembers) -> tuple[PlanLine, ...]:
@@ -1773,25 +1572,6 @@ def _member_lines(members: NamespaceMembers) -> tuple[PlanLine, ...]:
         *(PlanLine("remove", "config", c.name, c.id) for c in members.configs),
         *(PlanLine("remove", "secret", s.name, s.id) for s in members.secrets),
     )
-
-
-def _restricted_error(findings: Sequence[StackFinding], errors: Mapping[str, str]) -> StackRejected:
-    views = [FindingView(f.path, f.option, f.label, f.message) for f in findings]
-    fields: dict[str, str] = {}
-    for found in findings:
-        message = found.message
-        if found.engine_path:
-            message = f"{message} ({found.engine_path})"
-        fields[found.path] = message
-    fields.update(errors)
-    return StackRejected(
-        fields, "restricted", findings=views, restricted=refused_stack_options(findings)
-    )
-
-
-def _raise_restricted(checks: _Checks) -> None:
-    if checks.findings or checks.errors:
-        raise _restricted_error(checks.findings, checks.errors)
 
 
 def _report_of(plan: SwarmDeployPlan) -> ValidationReport:
@@ -1810,21 +1590,4 @@ def _report_of(plan: SwarmDeployPlan) -> ValidationReport:
             RestrictedOption(option, stack_option_label(option)) for option in plan.restricted
         ),
         warnings=plan.warnings,
-    )
-
-
-def _summary_of(item: ServiceItem) -> ServiceSummary:
-    spec = item.spec
-    ports = tuple(
-        f"{head}{port.get('TargetPort')}/{port.get('Protocol', 'tcp')}"
-        for port in spec.get("EndpointSpec", {}).get("Ports", ())
-        for head in [f"{port['PublishedPort']}:" if port.get("PublishedPort") else ""]
-    )
-    container = spec["TaskTemplate"]["ContainerSpec"]
-    return ServiceSummary(
-        name=item.key,
-        image=item.image,
-        ports=ports[:8],
-        networks=tuple(a["Target"] for a in spec["TaskTemplate"].get("Networks", ())),
-        volumes=len(container.get("Mounts", ())),
     )

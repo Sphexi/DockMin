@@ -138,7 +138,7 @@ A refusal names the form field, or the specification path (`TaskTemplate.Contain
 
 ### Options refused
 
-The option ids are those of [Options restricted to administrators](Usage-Containers-Create#options-restricted-to-administrators), plus `swarm_volume_placement`.
+The option ids are those of [Options restricted to administrators](Usage-Containers-Create#options-restricted-to-administrators), plus `swarm_volume_placement`, and `secret_driver` for a secret that takes its value from a driver (`SecretSpec.Driver`, [Secret drivers](Usage-Swarm-Configs-and-Secrets#secret-drivers)).
 
 | Specification path | Option id | Standard user |
 |---|---|---|
@@ -147,7 +147,7 @@ The option ids are those of [Options restricted to administrators](Usage-Contain
 | `…Mounts[].Source` of a `volume` mount that is not a volume name | `bind_mount` | Refused |
 | `…Mounts[].BindOptions` | `bind_mount` | Refused |
 | `…Mounts[].VolumeOptions.DriverConfig` | `volume_driver` | Refused |
-| `…Mounts[].Source` naming a volume, when the service is not pinned to the connected manager | `swarm_volume_placement` | Refused ([Named volumes](Usage-Swarm-Services-Create-Restrictions#named-volumes)) |
+| `…Mounts[].Source` naming a volume, when the service is not pinned to the connected manager or to a node whose environment the user can reach | `swarm_volume_placement` | Refused ([Named volumes](Usage-Swarm-Services-Create-Restrictions#named-volumes)) |
 | An existing volume whose driver is not `local` or that has driver options | `host_backed_volume` | Refused |
 | `…ContainerSpec.CapabilityAdd` | `cap_add` | Refused when not empty |
 | `…ContainerSpec.Privileges.SELinuxContext`, `Seccomp` other than mode `default`, `AppArmor` other than mode `default` | `security_opt` | Refused |

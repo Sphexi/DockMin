@@ -75,7 +75,11 @@ Running stack operations, finished stack jobs and Compose process limits are sha
 | Name suggestions on the form | 200 of each kind | Service form | The list is cut |
 | Nodes named in a force update confirmation | 50 | Force update | `and N more nodes` |
 | Services named in a node drain or pause confirmation | 50 | Node drain, node pause | `and N more services` |
-| Tasks listed | 500 | A service's Tasks tab, a node page | `Only the newest N tasks are shown.` and `and N older tasks not listed.` |
+| Node labels | 64 rows; keys 255 characters; values 4,096 characters; 64 KiB together | Node label edit | Refused. Stored labels over these limits: `labels_truncated` |
+| Services named in a node label confirmation | 20 | Node label edit | `and N more` |
+| Candidate environments probed for a node | 16; 4 seconds each | Named volume on a service pinned to another node | No node resolves |
+| Services in a Swarm stack restart | 200 | `stack-restarter` | The stack is counted `deferred` |
+| Tasks listed | 500 | A service's Tasks tab, a node page, the JSON task route | `Only the newest N tasks are shown.` and `and N older tasks not listed.` |
 | Task and update message length | 512 characters | Task and update messages | Cut with `…` |
 
 Docker error text shown to administrators is cut at 300 characters ([Engine replies](Reference-Limits-Requests-and-Engine-Replies#engine-replies)). Lists read from the host over their size limit (16 MiB for tasks and services, 4 MiB for nodes, 32 MiB for configs, 16 MiB for secrets) read:
@@ -103,7 +107,10 @@ Docker error text shown to administrators is cut at 300 characters ([Engine repl
 | Config content | 1 byte to 128 KiB | Config create | `Content must be at most 128 KiB.` |
 | Config content shown | The first 64 KiB | Config page | `Only the start is shown.` |
 | Secret value | 1 byte to 64 KiB | Secret create | `The value must be at most 64 KiB.` |
-| Config or secret labels | 64 rows; keys 255 characters; 64 KiB together | Config and secret create | Refused |
+| Config or secret labels | 64 rows; keys 255 characters; 64 KiB together | Config and secret create and label edit | Refused |
+| Secret driver options | 16 rows; keys 64 characters; values 1,024 characters | Secret create, Swarm stack secret | Refused |
+| Secret drivers listed | 100 | Secret create form | The list is cut |
+| Secret driver name | 128 characters | Secret create, Swarm stack secret | Refused |
 | Config or secret list filters | 128 characters | Config and secret lists | Refused |
 | Services listed in a config or secret removal confirmation | 10 | Config and secret removal | A count of the others |
 | Service list filters | 128 characters | Service list | Refused |

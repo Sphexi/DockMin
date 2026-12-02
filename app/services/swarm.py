@@ -1,27 +1,25 @@
-"""Swarm on a manager environment: the overview, nodes, tasks, and node availability changes."""
+"""Swarm on a manager environment: the overview, nodes, and tasks."""
 
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
-from typing import Any, Final, Literal
-
-import anyio
+from typing import Final, Literal
 
 from app.auth.errors import (
-    SELF_PROTECTED_REASON,
     ProductError,
     ResourceNotFound,
-    SelfProtected,
     ValidationFailed,
 )
 from app.auth.principal import Principal
-from app.db.engine import Database
-from app.db.repositories.activity_event import DetailValue
-from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import Environment
+from app.db.repositories.pagination import (
+    InvalidCursorError,
+    NamedCursorPosition,
+    decode_any_cursor,
+    encode_named_cursor,
+)
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import (
     EngineError,
@@ -32,40 +30,26 @@ from app.docker_engine.errors import (
 )
 from app.docker_engine.models import SwarmNode, SwarmService, SwarmTask
 from app.logging import DEFAULT_SCRUBBER, get_logger
-from app.self_identity import SelfIdentitySource, no_identity
 from app.services.access import ResourceKey, ResourceRef, is_canonical_id
 from app.services.activity import (
-    ActivityRecorder,
-    Arguments,
-    UserActor,
-    audited,
     current_audit,
-    environment_argument,
 )
 from app.services.authorisation import Authoriser
-from app.services.container_actions import engine_detail
 from app.services.containers import LabelView, parse_engine_time
 from app.services.guards import require_administrator
 from app.services.host_objects import (
-    audited_client,
-    failure_reason,
-    hold_all,
     label_views,
     permitted_container_ids,
     read_containers,
-    run_shielded,
-    settled,
-    write_settled_row,
 )
+from app.services.list_order import INVALID_CURSOR
 from app.services.log_lines import sanitise
 from app.services.object_inspector import (
     SWARM_OBJECT_ID,
     EngineObjectInspector,
     EnvironmentUnavailable,
     ObjectTooLarge,
-    unavailable_from,
 )
-from app.services.object_locks import LockHolder, ObjectKey, ObjectLockRegistry
 from app.services.swarm_configs import read_configs, read_secrets
 from app.services.swarm_gate import (
     SWARM_UNAVAILABLE_STATUS,
@@ -77,15 +61,22 @@ logger = get_logger(__name__)
 
 __all__ = [
     "AvailabilityImpact",
+    "LabelChange",
+    "LabelsImpact",
+    "NodeChangeRefused",
     "NodeChanged",
     "NodeChangedSinceReview",
     "NodeDetail",
     "NodeGone",
+    "NodeLabelsChanged",
     "NodeList",
     "NodeRefused",
+    "NodeRemoved",
+    "NodeRoleChanged",
     "NodeRow",
-    "NodeService",
     "NodeTask",
+    "RemoveImpact",
+    "RoleImpact",
     "SwarmListTooLarge",
     "SwarmOverview",
     "SwarmQueryService",
@@ -96,6 +87,7 @@ __all__ = [
     "audited_swarm_read",
     "build_task_table",
     "engine_failure",
+    "hostname_text",
     "label_safe_hostname",
     "link_candidates",
     "linkable_tasks",
@@ -110,9 +102,30 @@ MAX_TASK_ROWS: Final = 500
 MAX_NODE_TASKS: Final = 500
 MAX_MESSAGE_CHARS: Final = 512
 MAX_SERVICES_NAMED: Final = 50
+MAX_LABEL_SERVICES_NAMED: Final = 20
 SETTLE_SECONDS: Final = 120.0
 AVAILABILITIES: Final = ("active", "pause", "drain")
 CHANGED_SINCE_REVIEW: Final = "This node changed since you reviewed it; nothing was changed."
+NODE_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
+    "last_manager": ("node", "This is the only manager; the swarm cannot lose it."),
+    "connected_manager": (
+        "node",
+        "This environment connects through this manager. Demoting it would make the environment "
+        "a worker; connect through another manager first.",
+    ),
+    "quorum_lost": (
+        "node",
+        "Fewer managers would be reachable than the new quorum needs, so the swarm would stop "
+        "accepting changes.",
+    ),
+    "node_not_ready": ("node", "Only a node whose status is ready can be promoted."),
+    "node_is_manager": ("node", "This node is a manager. Demote it first."),
+    "node_not_down": ("node", "Only a node whose status is down can be removed."),
+    "labels_truncated": (
+        "labels",
+        "This node's labels are too large to show in full, so they cannot be edited here.",
+    ),
+}
 TERMINAL_STATES: Final = frozenset(
     {"complete", "shutdown", "failed", "rejected", "remove", "orphaned"}
 )
@@ -152,6 +165,15 @@ class NodeChangedSinceReview(ValidationFailed):
 
     def __init__(self) -> None:
         super().__init__({"node": CHANGED_SINCE_REVIEW})
+
+
+class NodeChangeRefused(ValidationFailed):
+    """A node change the product refuses before any Engine call; `reason` is the activity reason."""
+
+    def __init__(self, reason: str) -> None:
+        field, message = NODE_REFUSALS[reason]
+        super().__init__({field: message})
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +293,23 @@ class NodeList:
 
 
 @dataclass(frozen=True, slots=True)
+class NodePage:
+    """One page of nodes; next_cursor is None on the last page."""
+
+    rows: tuple[NodeRow, ...]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskPage:
+    """One page of a service's tasks, newest first; truncated when the read was capped."""
+
+    items: tuple[TaskView, ...]
+    next_cursor: str | None
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
 class NodeTask:
     """A task placed on a node, named by its service."""
 
@@ -332,6 +371,77 @@ class AvailabilityImpact:
 
 
 @dataclass(frozen=True, slots=True)
+class RoleImpact:
+    """What a promotion or demotion does to the managers, for the confirmation page."""
+
+    environment_id: int
+    environment_name: str
+    node_id: str
+    short_id: str
+    hostname: str
+    current: str
+    requested: str
+    version: int
+    managers_before: int
+    managers_after: int
+    reachable_before: int
+    reachable_after: int
+    quorum_after: int
+    fault_tolerance_before: int
+    fault_tolerance_after: int
+    lines: tuple[str, ...]
+    refusal: str | None
+    refusal_text: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class LabelChange:
+    """One node label key that is added, changed or removed."""
+
+    key: str
+    before: str | None
+    after: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class LabelsImpact:
+    """What a label edit changes and which services read the changed keys."""
+
+    environment_id: int
+    environment_name: str
+    node_id: str
+    short_id: str
+    hostname: str
+    version: int
+    digest: str
+    changes: tuple[LabelChange, ...]
+    services: tuple[str, ...]
+    services_more: int
+    lines: tuple[str, ...]
+    refusal: str | None
+    refusal_text: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveImpact:
+    """What removing a node does, for the confirmation page."""
+
+    environment_id: int
+    environment_name: str
+    node_id: str
+    short_id: str
+    hostname: str
+    role: str
+    state: str
+    availability: str
+    version: int
+    tasks: int
+    lines: tuple[str, ...]
+    refusal: str | None
+    refusal_text: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class NodeChanged:
     """The outcome of an availability change."""
 
@@ -344,6 +454,81 @@ class NodeChanged:
     unchanged: bool
 
 
+@dataclass(frozen=True, slots=True)
+class NodeRoleChanged:
+    """The outcome of a role change."""
+
+    environment_id: int
+    node_id: str
+    hostname: str
+    role_before: str
+    role_after: str
+    managers_before: int
+    managers_after: int
+    unchanged: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NodeLabelsChanged:
+    """The outcome of a label edit."""
+
+    environment_id: int
+    node_id: str
+    hostname: str
+    added: int
+    changed: int
+    removed: int
+    unchanged: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NodeRemoved:
+    """The outcome of removing a node."""
+
+    environment_id: int
+    node_id: str
+    hostname: str
+
+
+def cursor_position(
+    cursor: str | None, sort_type: type[int] | type[str]
+) -> NamedCursorPosition | None:
+    """Decode a Swarm list cursor whose sort value has the given type; ValidationFailed if bad."""
+    if cursor is None:
+        return None
+    try:
+        position = decode_any_cursor(cursor)
+    except InvalidCursorError:
+        raise ValidationFailed({"cursor": INVALID_CURSOR}) from None
+    if not isinstance(position, NamedCursorPosition) or not isinstance(
+        position.sort_value, sort_type
+    ):
+        raise ValidationFailed({"cursor": INVALID_CURSOR})
+    return position
+
+
+def page_tasks(table: TaskTable, limit: int, cursor: str | None) -> TaskPage:
+    """Return one page of the table's tasks, newest version first, after the cursor."""
+    after = cursor_position(cursor, int)
+    ordered = sorted(
+        (task for group in table.groups for task in group.tasks),
+        key=lambda task: (-task.version, task.id),
+    )
+    if after is not None:
+        held = (-int(after.sort_value), after.name)
+        ordered = [task for task in ordered if (-task.version, task.id) > held]
+    page = ordered[:limit]
+    last = page[-1] if page else None
+    more = len(ordered) > limit and last is not None
+    return TaskPage(
+        items=tuple(page),
+        next_cursor=encode_named_cursor(NamedCursorPosition(last.version, 0, last.id))
+        if more and last is not None
+        else None,
+        truncated=table.truncated,
+    )
+
+
 def task_message(text: str) -> str:
     """Clean an Engine task message for display: control characters, secrets, and length."""
     cleaned = DEFAULT_SCRUBBER.scrub_text(sanitise(text))
@@ -352,7 +537,7 @@ def task_message(text: str) -> str:
     return f"{cleaned[:MAX_MESSAGE_CHARS]}…"
 
 
-def _hostname_text(hostname: str) -> str:
+def hostname_text(hostname: str) -> str:
     return sanitise(hostname)[:MAX_NAME]
 
 
@@ -409,7 +594,7 @@ def engine_failure(
 
 def node_hostnames(nodes: Sequence[SwarmNode]) -> dict[str, str]:
     """Map node ids to their hostnames, cleaned for display."""
-    return {node.id: _hostname_text(node.description.hostname) or node.id[:12] for node in nodes}
+    return {node.id: hostname_text(node.description.hostname) or node.id[:12] for node in nodes}
 
 
 def _state_of(task: SwarmTask) -> str:
@@ -535,7 +720,7 @@ def _node_row(node: SwarmNode, manager_node_id: str | None) -> NodeRow:
     return NodeRow(
         id=node.id,
         short_id=node.id[:12],
-        hostname=_hostname_text(node.description.hostname) or node.id[:12],
+        hostname=hostname_text(node.description.hostname) or node.id[:12],
         role=node.spec.role,
         availability=node.spec.availability,
         state=node.status.state,
@@ -545,10 +730,6 @@ def _node_row(node: SwarmNode, manager_node_id: str | None) -> NodeRow:
         address=(manager.addr if manager is not None and manager.addr else node.status.addr)[:255],
         is_this_manager=node.id == manager_node_id,
     )
-
-
-def _node_argument(arguments: Arguments) -> str:
-    return str(arguments["node_id"])[:25]
 
 
 class SwarmQueryService:
@@ -646,6 +827,36 @@ class SwarmQueryService:
         )
         return NodeList(environment_id, environment.name, tuple(rows), manager)
 
+    async def nodes_page(
+        self,
+        actor: Principal,
+        environment_id: int,
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> NodePage:
+        """Return one page of nodes by hostname then id; administrators only.
+
+        ValidationFailed for a bad cursor, PermissionDenied for anyone else.
+        """
+        after = cursor_position(cursor, str)
+        listing = await self.nodes(actor, environment_id)
+        remaining = list(listing.rows)
+        if after is not None:
+            held = (str(after.sort_value), after.name)
+            remaining = [row for row in remaining if (row.hostname.casefold(), row.id) > held]
+        page = remaining[:limit]
+        last = page[-1] if page else None
+        more = len(remaining) > limit
+        return NodePage(
+            rows=tuple(page),
+            next_cursor=encode_named_cursor(
+                NamedCursorPosition(last.hostname.casefold(), 0, last.id)
+            )
+            if more and last is not None
+            else None,
+        )
+
     async def node(self, actor: Principal, environment_id: int, node_id: str) -> NodeDetail:
         """Return one node and its tasks; administrators only.
 
@@ -730,7 +941,7 @@ class SwarmQueryService:
             environment_name=environment.name,
             node_id=node.id,
             short_id=node.id[:12],
-            hostname=_hostname_text(node.description.hostname) or node.id[:12],
+            hostname=hostname_text(node.description.hostname) or node.id[:12],
             role=node.spec.role,
             current=node.spec.availability,
             requested=availability,
@@ -743,6 +954,146 @@ class SwarmQueryService:
             tasks_running=sum(counts.values()),
             other_active_nodes=others,
             stays_pending=availability != "active" and others == 0 and bool(counts),
+        )
+
+    async def role_impact(
+        self, actor: Principal, environment_id: int, node_id: str, role: str
+    ) -> RoleImpact:
+        """Describe a promotion or demotion and the refusal it would earn; administrators only."""
+        # swarm_nodes imports this module, so its helpers are imported where they are used.
+        from app.services.swarm_nodes import ROLES, plan_role, role_lines
+
+        environment = await self._gate(actor, environment_id)
+        self._canonical_node(node_id)
+        require_administrator(actor)
+        if role not in ROLES:
+            raise ValidationFailed({"role": "Choose manager or worker."})
+        client = await self._hosts.client(environment_id)
+        node = await swarm_read(
+            self._inspector.node(environment_id, node_id), environment_id, self._poke
+        )
+        nodes = await swarm_read(client.swarm_nodes.list(), environment_id, self._poke)
+        info = await swarm_read(client.system.info(), environment_id, self._poke)
+        plan = plan_role(nodes, node_id, role, info.swarm.node_id or None)
+        if plan is None:
+            raise ResourceNotFound("not found")
+        refusal = plan.refusal
+        lines = role_lines(plan)
+        return RoleImpact(
+            environment_id=environment_id,
+            environment_name=environment.name,
+            node_id=node.id,
+            short_id=node.id[:12],
+            hostname=hostname_text(node.description.hostname) or node.id[:12],
+            current=plan.role_before,
+            requested=role,
+            version=node.version.index,
+            managers_before=plan.managers_before,
+            managers_after=plan.managers_after,
+            reachable_before=plan.reachable_before,
+            reachable_after=plan.reachable_after,
+            quorum_after=plan.quorum_after,
+            fault_tolerance_before=plan.fault_tolerance_before,
+            fault_tolerance_after=plan.fault_tolerance_after,
+            lines=lines,
+            refusal=refusal,
+            refusal_text=None if refusal is None else NODE_REFUSALS[refusal][1],
+        )
+
+    async def labels_impact(
+        self, actor: Principal, environment_id: int, node_id: str, form: Mapping[str, str]
+    ) -> LabelsImpact:
+        """Describe a label edit: each changed key and the services whose placement reads it."""
+        from app.services.swarm_nodes import (
+            diff_labels,
+            labels_digest,
+            labels_unfit,
+            parse_labels,
+            placement_readers,
+        )
+
+        environment = await self._gate(actor, environment_id)
+        self._canonical_node(node_id)
+        require_administrator(actor)
+        labels = parse_labels(form)
+        client = await self._hosts.client(environment_id)
+        node = await swarm_read(
+            self._inspector.node(environment_id, node_id), environment_id, self._poke
+        )
+        stored = node.spec.labels
+        changes = diff_labels(stored, labels)
+        readers: tuple[str, ...] = ()
+        if changes:
+            services = await swarm_read(client.swarm_services.list(), environment_id, self._poke)
+            readers = placement_readers(services, [c.key for c in changes])
+        named = readers[:MAX_LABEL_SERVICES_NAMED]
+        lines = [
+            f"{c.key}: {'unset' if c.before is None else c.before} → "
+            f"{'removed' if c.after is None else c.after}"
+            for c in changes
+        ]
+        if readers:
+            more = len(readers) - len(named)
+            names = ", ".join(named) + (f" and {more} more" if more else "")
+            lines.append(
+                f"Services whose placement reads these labels: {names}. Swarm reschedules their "
+                "tasks if this node starts or stops matching."
+            )
+        refusal = "labels_truncated" if labels_unfit(stored) else None
+        return LabelsImpact(
+            environment_id=environment_id,
+            environment_name=environment.name,
+            node_id=node.id,
+            short_id=node.id[:12],
+            hostname=hostname_text(node.description.hostname) or node.id[:12],
+            version=node.version.index,
+            digest=labels_digest(stored),
+            changes=changes,
+            services=named,
+            services_more=len(readers) - len(named),
+            lines=tuple(lines),
+            refusal=refusal,
+            refusal_text=None if refusal is None else NODE_REFUSALS[refusal][1],
+        )
+
+    async def remove_node_impact(
+        self, actor: Principal, environment_id: int, node_id: str
+    ) -> RemoveImpact:
+        """Describe removing a node and the precondition it fails, if any; administrators only."""
+        environment = await self._gate(actor, environment_id)
+        self._canonical_node(node_id)
+        require_administrator(actor)
+        client = await self._hosts.client(environment_id)
+        node = await swarm_read(
+            self._inspector.node(environment_id, node_id), environment_id, self._poke
+        )
+        tasks = await swarm_read(
+            client.swarm_tasks.list(filters={"node": [node_id]}), environment_id, self._poke
+        )
+        hostname = hostname_text(node.description.hostname) or node.id[:12]
+        refusal = None
+        if node.spec.role == "manager":
+            refusal = "node_is_manager"
+        elif node.status.state != "down":
+            refusal = "node_not_down"
+        return RemoveImpact(
+            environment_id=environment_id,
+            environment_name=environment.name,
+            node_id=node.id,
+            short_id=node.id[:12],
+            hostname=hostname,
+            role=node.spec.role,
+            state=node.status.state,
+            availability=node.spec.availability,
+            version=node.version.index,
+            tasks=len(tasks),
+            lines=(
+                f"Removes {hostname} ({node.id[:12]}) from the swarm. "
+                f"Its status is {node.status.state}. It can rejoin only with a join token from "
+                f"the Docker command line. Tasks Docker still lists on it: {len(tasks)}.",
+            ),
+            refusal=refusal,
+            refusal_text=None if refusal is None else NODE_REFUSALS[refusal][1],
         )
 
     async def task(self, actor: Principal, environment_id: int, task_id: str) -> TaskDetail:
@@ -806,191 +1157,3 @@ class SwarmQueryService:
     def _canonical_node(node_id: str) -> None:
         if SWARM_OBJECT_ID.fullmatch(node_id) is None:
             raise ResourceNotFound("not found")
-
-
-class NodeService:
-    """Changes a node's availability, one audited operation."""
-
-    def __init__(
-        self,
-        *,
-        database: Database,
-        authoriser: Authoriser,
-        inspector: EngineObjectInspector,
-        locks: ObjectLockRegistry,
-        activity: ActivityRecorder,
-        clock: Clock,
-        poke: Callable[[int], None],
-        self_identity: SelfIdentitySource | None = None,
-    ) -> None:
-        self._database = database
-        self._authoriser = authoriser
-        self._inspector = inspector
-        self._hosts = inspector.hosts
-        self._locks = locks
-        self._activity = activity
-        self._clock = clock
-        self._poke = poke
-        self._self_identity = self_identity or no_identity
-
-    @audited(
-        action="node_availability_changed",
-        target_type="node",
-        target_id=_node_argument,
-        environment_id=environment_argument,
-    )
-    async def set_availability(
-        self,
-        actor: Principal,
-        environment_id: int,
-        node_id: str,
-        *,
-        availability: str,
-        expected_version: int,
-        expected_availability: str,
-    ) -> NodeChanged:
-        """Set a node's availability to active, pause or drain; administrators only.
-
-        `expected_version` and `expected_availability` are what the confirmation showed; a node
-        that no longer matches refuses the change. Docker reschedules the tasks of a drained
-        node; nothing is removed here. ValidationFailed keyed `availability` for another value.
-        SelfProtected when asked to drain the node that runs the container dockmin runs in.
-        """
-        audit = current_audit()
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
-        if SWARM_OBJECT_ID.fullmatch(node_id) is None:
-            raise ResourceNotFound("not found")
-        require_administrator(actor)
-        if availability not in AVAILABILITIES:
-            audit.reason = "invalid"
-            raise ValidationFailed({"availability": "Choose active, pause or drain."})
-        if availability == "drain" and self._self_identity().protects_node(environment_id, node_id):
-            audit.reason = SELF_PROTECTED_REASON
-            raise SelfProtected.node()
-        client = await audited_client(self._hosts, environment_id)
-        holder = LockHolder(UserActor.of(actor), actor.username, "availability")
-        async with hold_all(self._locks, [ObjectKey(environment_id, "node", node_id)], holder):
-            self._inspector.forget_node(environment_id, node_id)
-            try:
-                node = await self._inspector.node(environment_id, node_id)
-                document = await client.swarm_nodes.document(node_id)
-            except ResourceNotFound:
-                audit.reason = "node_gone"
-                raise NodeGone() from None
-            except EnvironmentUnavailable as error:
-                audit.reason = error.kind
-                raise
-            except ObjectTooLarge:
-                audit.reason = "too_large"
-                raise
-            except NotFound:
-                audit.reason = "node_gone"
-                raise NodeGone() from None
-            except EngineError as error:
-                raise self._failure(error, environment_id) from None
-            hostname = _hostname_text(node.description.hostname) or node.id[:12]
-            before = str(document.spec.get("Availability") or "active")
-            audit.detail.update(
-                hostname=hostname,
-                role=node.spec.role,
-                availability_before=before,
-                availability_after=availability,
-            )
-            if document.id != node_id or document.version != expected_version:
-                audit.reason = "changed_since_review"
-                raise NodeChangedSinceReview()
-            if before != expected_availability:
-                audit.reason = "changed_since_review"
-                raise NodeChangedSinceReview()
-            running = await self._running_tasks(client, environment_id, node_id)
-            audit.detail["tasks_running"] = running
-            if availability == before:
-                audit.unchanged()
-                return NodeChanged(
-                    environment_id, node_id, hostname, before, availability, running, True
-                )
-            body: dict[str, Any] = dict(document.spec)
-            body["Availability"] = availability
-            try:
-                await run_shielded(
-                    partial(client.swarm_nodes.update, node_id, body, version=document.version),
-                    partial(self._interrupted, actor, environment_id, node_id),
-                )
-            except EngineError as error:
-                raise await self._update_failure(
-                    error, client, environment_id, node_id, document.version
-                ) from None
-            self._inspector.forget_node(environment_id, node_id)
-        return NodeChanged(environment_id, node_id, hostname, before, availability, running, False)
-
-    async def _running_tasks(self, client: EngineClient, environment_id: int, node_id: str) -> int:
-        tasks = await audited_swarm_read(
-            client.swarm_tasks.list(filters={"node": [node_id]}), environment_id, self._poke
-        )
-        return sum(1 for t in tasks if t.status.state == "running" and t.desired_state == "running")
-
-    def _failure(self, error: EngineError, environment_id: int) -> ProductError:
-        audit = current_audit()
-        classified = engine_failure(error, environment_id, self._poke)
-        if classified is not None:
-            audit.reason = classified[0]
-            return classified[1]
-        audit.reason = "engine_rejected"
-        return unavailable_from(error)
-
-    async def _update_failure(
-        self,
-        error: EngineError,
-        client: EngineClient,
-        environment_id: int,
-        node_id: str,
-        version: int,
-    ) -> ProductError:
-        audit = current_audit()
-        logger.warning(
-            "node_update_refused",
-            extra={"error": type(error).__name__, "status": error.status_code},
-        )
-        if isinstance(error, NotFound):
-            audit.reason = "node_gone"
-            return NodeGone()
-        classified = engine_failure(error, environment_id, self._poke)
-        if classified is not None:
-            audit.reason = classified[0]
-            return classified[1]
-        try:
-            fresh = await client.swarm_nodes.document(node_id)
-        except EngineError:
-            audit.reason = "engine_rejected"
-            return NodeRefused(engine_detail(error))
-        if fresh.version != version:
-            audit.reason = "changed_since_review"
-            return NodeChangedSinceReview()
-        audit.reason = "engine_rejected"
-        return NodeRefused(engine_detail(error))
-
-    async def _interrupted(
-        self,
-        actor: Principal,
-        environment_id: int,
-        node_id: str,
-        task: asyncio.Future[None],
-    ) -> None:
-        audit = current_audit()
-        with anyio.CancelScope(shield=True):
-            finished, error = await settled(task, SETTLE_SECONDS)
-            detail: dict[str, DetailValue] = {**audit.detail, "interrupted": True}
-            failure = None
-            if not (finished and error is None):
-                failure = failure_reason(error) if error is not None else "outcome_unknown"
-            await write_settled_row(
-                self._database,
-                self._clock,
-                actor,
-                action="node_availability_changed",
-                target_type="node",
-                target_id=node_id,
-                environment_id=environment_id,
-                detail=detail,
-                failure=failure,
-            )

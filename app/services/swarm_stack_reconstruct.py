@@ -2,7 +2,6 @@
 
 import base64
 import binascii
-import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
@@ -22,6 +21,7 @@ from app.services.stack_read_result import (
     is_secret_entry,
 )
 from app.services.swarm_common import split_service_image
+from app.services.swarm_stack_values import config_suffix
 
 __all__ = ["KNOWN_LOSSES", "reconstruct_stack"]
 
@@ -40,7 +40,6 @@ _ENV_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 _ID: Final = re.compile(r"[0-9a-z]{25}|[0-9a-f]{64}")
 _FILE_UNSAFE: Final = re.compile(r"[^A-Za-z0-9._-]")
 _MAX_FILE_NAME: Final = 128
-_DIGEST_LENGTH: Final = 12
 _TOKEN_SUFFIX: Final = re.compile(r"_[0-9a-z]{12}$")
 _MIN_NS: Final = 1_000_000
 _MAX_NS: Final = 24 * 3600 * 1_000_000_000
@@ -275,7 +274,8 @@ class _Reconstruction:
             if data is None:
                 raise _Stop("config_unreadable", f"configs.{path_part(name)}")
             key = _stripped(name, spelling)
-            suffix = f"_{hashlib.sha256(data).hexdigest()[:_DIGEST_LENGTH]}"
+            golang = _mapping(spec.get("Templating")).get("Name") == "golang"
+            suffix = f"_{config_suffix(data, 'golang' if golang else None)}"
             self._reserve("configs", name, key.removesuffix(suffix) or key)
             self._config_docs[name] = (spec, data)
             if isinstance(item.get("ID"), str):
@@ -335,6 +335,18 @@ class _Reconstruction:
         if mode.has("Global"):
             mode.take("Global")
             deploy["mode"] = "global"
+        elif mode.has("GlobalJob"):
+            _Fields(mode.take("GlobalJob"), f"{mode.path}.GlobalJob").done_strict()
+            deploy["mode"] = "global-job"
+        elif mode.has("ReplicatedJob"):
+            job = _Fields(mode.take("ReplicatedJob"), f"{mode.path}.ReplicatedJob")
+            concurrent = int(job.take("MaxConcurrent") or 1)
+            completions = int(job.take("TotalCompletions") or concurrent)
+            job.done()
+            if concurrent != completions:
+                raise _no_row(f"{mode.path}.ReplicatedJob")
+            deploy["mode"] = "replicated-job"
+            deploy["replicas"] = completions
         elif mode.has("Replicated"):
             replicas = _Fields(mode.take("Replicated"), f"{mode.path}.Replicated")
             count = replicas.take("Replicas")
@@ -854,15 +866,17 @@ class _Reconstruction:
         spec, data = found
         key = self._keys["configs"][str(spec.get("Name"))]
         if key not in self.top["configs"]:
-            if not _empty(spec.get("Templating")):
-                raise _no_row(f"configs.{key}.Templating")
+            templating = _templating(spec, f"configs.{key}")
             try:
                 decode_file(data)
             except ComposeDocumentRejected as rejected:
                 raise _Stop(rejected.reason, f"configs.{key}") from None
             file_name = self._file_name(key)
             self.files.append(ReadFile(file_name, data, False))
-            self.top["configs"][key] = {"file": f"./{file_name}"}
+            entry: dict[str, Any] = {"file": f"./{file_name}"}
+            if templating is not None:
+                entry["template_driver"] = templating
+            self.top["configs"][key] = entry
         return key
 
     def _file_name(self, key: str) -> str:
@@ -878,6 +892,15 @@ class _Reconstruction:
         key = self._keys["secrets"].get(name) or self._free_key("secrets", name)
         self.top["secrets"].setdefault(key, {"external": True, "name": name})
         return key
+
+
+def _templating(spec: Mapping[str, Any], path: str) -> str | None:
+    value = spec.get("Templating")
+    if _empty(value):
+        return None
+    if _mapping(value).get("Name") != "golang" or len(_mapping(value)) != 1:
+        raise _no_row(f"{path}.Templating")
+    return "golang"
 
 
 def _config_data(value: object) -> bytes | None:

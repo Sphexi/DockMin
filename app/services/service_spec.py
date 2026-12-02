@@ -174,6 +174,7 @@ SCALAR_FIELDS: Final[tuple[str, ...]] = (
     "preferences",
     "max_replicas_per_node",
     "run_on_manager",
+    "run_on_node",
     "cpu_limit",
     "memory_limit",
     "cpu_reservation",
@@ -382,6 +383,7 @@ class ServiceInput:
     preferences: tuple[str, ...] = ()
     max_replicas_per_node: int | None = None
     run_on_manager: bool = False
+    run_on_node: str = ""
     resources: ResourceInput = field(default_factory=ResourceInput)
     restart: RestartInput = field(default_factory=RestartInput)
     update: RolloutInput = field(default_factory=RolloutInput)
@@ -635,6 +637,7 @@ class _Parser:
                 MAX_INT32,
             ),
             run_on_manager=_is_checked(self.raw("run_on_manager")),
+            run_on_node=self._run_on_node(),
             resources=self._resources(),
             restart=self._restart(),
             update=self._rollout("update", _UPDATE_ACTIONS),
@@ -698,6 +701,13 @@ class _Parser:
             self.fail("command", f"Command must be at most {MAX_COMMAND_CHARS} characters.")
             return ()
         return self.convert("command", parse_argv, "Command") or ()
+
+    def _run_on_node(self) -> str:
+        value = self.raw("run_on_node").strip()
+        if value and not _ID_SHAPED.fullmatch(value):
+            self.fail("run_on_node", "Choose a node from the list.")
+            return ""
+        return value
 
     def _constraints(self) -> tuple[str, ...]:
         lines = [line.strip() for line in self.raw("constraints").splitlines()]
@@ -1300,6 +1310,10 @@ def _write_placement(task: dict[str, Any], service: ServiceInput, refs: Resolved
         probe = {"TaskTemplate": {"Placement": {"Constraints": constraints}}}
         if not pinned_to(probe, refs.manager_node_id):
             constraints.append(f"node.id=={refs.manager_node_id}")
+    if service.run_on_node:
+        probe = {"TaskTemplate": {"Placement": {"Constraints": constraints}}}
+        if not pinned_to(probe, service.run_on_node):
+            constraints.append(f"node.id=={service.run_on_node}")
     _put(node, "Constraints", constraints or None)
     _put(
         node,

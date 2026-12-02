@@ -34,7 +34,7 @@ COMPUTED_ACTIONS = frozenset(
     }
 )
 # Strings the scan reads from an `action` argument or an `*_ACTION` constant that are not actions.
-NOT_RECORDED_ACTIONS = frozenset({"create", "update", "onboarding"})
+NOT_RECORDED_ACTIONS = frozenset({"create", "update", "onboarding", "restart"})
 # Defined in the code but never recorded: nothing calls the method.
 UNCATALOGUED_ACTIONS = frozenset({"uncontrolled_default_changed"})
 

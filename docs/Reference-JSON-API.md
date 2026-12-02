@@ -127,16 +127,73 @@ An error under `/api` is JSON, whatever its cause.
 - `checks` holds `data_dir`, and `database` once the database has opened at start. A check that raises is reported `down` and logged as `readiness_check_failed` with `check` ([Log format](Reference-Log-Format#application-log-lines)).
 - `/api/settings/public` carries those two fields and no others. `instance_name` is `DOCKMIN_INSTANCE_NAME` ([Configuration](Reference-Configuration#accounts-and-sessions)). The route is rate-limited per address when the limit is enforced.
 
+## Swarm
+
+Routes under `/api/v1/environments/{environment_id}/swarm`. The environment must be a Swarm manager the token's user can see. A missing environment, a hidden one, a non-Swarm one, a malformed id and an object the user may not see all answer the same `404`. Ids are 25 lower-case letters and digits.
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /api/v1/environments/{environment_id}/swarm/services` | Any user | A page of the services the user may see, by name. Parameters `limit`, `cursor`, `q` (name substring), `stack`, `mode` |
+| `GET /api/v1/environments/{environment_id}/swarm/services/{service_id}` | Read access to the service | The service with its configuration |
+| `GET /api/v1/environments/{environment_id}/swarm/services/{service_id}/tasks` | Read access to the service | A page of tasks, newest first. At most 500 tasks are read; `truncated` is `true` past that |
+| `POST /api/v1/environments/{environment_id}/swarm/services/{service_id}/scale` | Write access to the service | `name`, `replicas_before`, `replicas_after`, `unchanged` |
+| `POST /api/v1/environments/{environment_id}/swarm/services/{service_id}/force-update` | Write access to the service | `name`, `tasks_running` |
+| `GET /api/v1/environments/{environment_id}/swarm/nodes`, `GET /api/v1/environments/{environment_id}/swarm/nodes/{node_id}` | Administrator. Another role: `403` | A page of nodes by hostname, and one node |
+| `GET /api/v1/environments/{environment_id}/swarm/configs`, `GET /api/v1/environments/{environment_id}/swarm/configs/{id}`, `GET /api/v1/environments/{environment_id}/swarm/secrets`, `GET /api/v1/environments/{environment_id}/swarm/secrets/{id}` | Read access to the object | A page of the objects the user may see, by name. Parameters `limit`, `cursor`, `q`, `stack` |
+| `GET /api/v1/environments/{environment_id}/swarm/stacks`, `GET /api/v1/environments/{environment_id}/swarm/stacks/{name}` | Read access to the stack | The Swarm stacks dockmin manages, by name (`limit`, `cursor`, `q`), and one with its file, variables, files and members |
+| `POST /api/v1/environments/{environment_id}/swarm/stacks/{name}/plan` | Write access to the stack | What a redeploy would do, and the three values that bind a redeploy to it. Changes nothing |
+| `POST /api/v1/environments/{environment_id}/swarm/stacks/{name}/redeploy` | Write access to the stack | The outcome, when the sequence has ended |
+
+| Field | Values |
+|---|---|
+| Service `mode` | `replicated`, `global`, `replicated-job`, `global-job` or `unknown` |
+| `mode` filter | `replicated`, `global`, `replicated-job`, `global-job`, or `job` for both job modes. Another value: `400` |
+| Job service | `completed` is the number of completed tasks, `null` for other services |
+| Node | `id`, `hostname`, `role`, `availability`, `state`, `manager_reachability`, `is_this_manager`, `engine_version`; the detail adds `version`, `labels`, `architecture`, `os`, `cpus`, `memory_bytes` |
+| Config, secret | `id`, `name`, `stack`, `created_at`, `updated_at`; the detail adds `version`, `labels`, `labels_truncated`, `services`, `services_more`, `services_hidden`; a config adds `templated` and `size`, a secret `has_driver` |
+
+| Rule | Value |
+|---|---|
+| Authentication | A token. A session cookie answers `401` |
+| Write bodies | JSON, at most 256 KiB, unknown fields refused (`422`) |
+| Scale body | `replicas`, `expected_version`, `expected_replicas`. Each bound to the values read from the service. `400` for a count outside 0 to 1000 (administrators) or 0 to 100 |
+| Force update body | `expected_version` |
+| Plan body | `remove_orphans` (only `false`) and `credential_choices` |
+| Redeploy body | `expected_file_digest`, `expected_inputs_digest`, `expected_plan`, `remove_orphans` (only `false`) and `credential_choices` |
+| `remove_orphans: true` | `400`, `reason` `invalid`, on `body.remove_orphans`. No JSON route removes a service. A redeploy removes only a config or secret the plan replaces |
+| Changed since read | `409`, `reason` `changed_since_review`, when the service version, replica count, file digest, inputs digest or plan differ from the bound values |
+| Busy, protected | `409`, `reason` `object_busy` with `holder`, or `self_protected` |
+| Replicas of a service that is not replicated | `409`, `reason` `not_replicated` |
+| Read holder, or a standard user on a local-socket environment, on a write | `403` |
+| Docker refuses a change | `502`, `reason` `engine_rejected` |
+| Host unreachable, not a manager, outcome unknown | `503` |
+| Credential choice outstanding on plan | `409`, `reason` `credential_choice_required` with `references` |
+| Redeploy | Runs in the request and holds one of the user's stack operation slots. `429`, `too_many_operations`, when none is free. Needs the Compose binary: `503` without it |
+| Plan and redeploy refusals | `network_differs`, `preexisting_objects`, `port_in_use`, `secret_in_config` and `restricted` (`403`) |
+
+| Never in a response | Reason |
+|---|---|
+| Config content | Only `size` and `templated` are returned |
+| A secret's value, size or hash | Not returned |
+| Environment variable values | Services list `env_names` only |
+| Docker's status text | An update's message and a task's message and error |
+| Credentials | Registry credentials, join tokens, node TLS material |
+
+- A service's `labels` and a config's or secret's `labels` redact values the caller may not see, as the pages do.
+- The stack detail returns the stored Compose file, the non-secret companion files and the values of non-secret variables. A secret variable's value and a secret file's content are `null`.
+- The schema of every route is in [`schemas/openapi.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/openapi.json).
+
 ## Not exposed
 
 | Not exposed | Detail |
 |---|---|
 | The Docker Engine API | No route proxies it. The browser and API clients never reach a Docker host directly |
-| Mutations other than those listed | Containers: `start`, `stop`, `restart`, `recreate`. Stacks: create, `redeploy`, `start`, `stop`, `restart`, and put and delete of one companion file. Rules: `pause`, `resume`, `disable`, `run`. Everything else is read-only |
+| Mutations other than those listed | Containers: `start`, `stop`, `restart`, `recreate`. Stacks: create, `redeploy`, `start`, `stop`, `restart`, and put and delete of one companion file. Rules: `pause`, `resume`, `disable`, `run`. Swarm: service `scale` and `force-update`, Swarm stack `redeploy`. Everything else is read-only |
 | Container `kill`, `pause`, `unpause`, `remove`, create, duplicate, logs, terminals, attach | Web pages only |
 | Stack check, save, remove, forget, adopt, read from host, build contexts | Web pages only |
-| Swarm stacks | No JSON routes. A Swarm stack answers `404` on the stack routes. Every Swarm stack operation is in the web interface only |
-| Images, networks, volumes, Swarm services, tasks, nodes, configs and secrets | No JSON route. Changing the credential set of an image binding without a pull is a web page |
+| Swarm stacks | Read, plan and redeploy only ([Swarm](#swarm)). A Swarm stack answers `404` on the Compose stack routes. Create, save, remove, forget, adopt and file edits are in the web interface only |
+| Swarm services, tasks, nodes, configs and secrets | Reads, and scale and force update of a service ([Swarm](#swarm)). Service create, edit, roll back and remove, service logs, node changes, and config and secret writes are web pages only |
+| Images, networks, volumes | No JSON route. Changing the credential set of an image binding without a pull is a web page |
 | Registries, object storage targets, backups, restore | No JSON route. The `Authorization` header is read only under `/api`, so a request to these pages with a token carries no credential and is redirected to the sign-in page |
 | Users, teams, groups, tags, grants, access controls, API tokens | No JSON route |
 | Automation rule create, update, delete and enable; release of a held container; rotation and revocation of a webhook URL | Web pages only |
