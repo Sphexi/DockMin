@@ -52,6 +52,14 @@ REFUSAL_REASONS = (
 )
 PLAIN_FAILURE_REASONS = ("bad_password", "unknown_user", "server_busy", "commit_failed")
 
+CATALOGUE_SIZE = 28
+RECORDER = "container-state-recorder"
+RECORDER_ROWS = (
+    ("container_exited", "Container exited unexpectedly"),
+    ("container_unhealthy", "Container turned unhealthy"),
+    ("container_health_recovered", "Container recovered"),
+)
+
 PINNED_ROWS = (
     (
         "automation_run_failed",
@@ -327,7 +335,11 @@ def test_the_new_rows_follow_the_starting_rows_in_order() -> None:
         "user_changed",
         "registry_credential_changed",
         "automation_run_succeeded",
+        "container_exited",
+        "container_unhealthy",
+        "container_health_recovered",
     ]
+    assert len(catalogue.CATALOGUE) == CATALOGUE_SIZE
 
 
 @pytest.mark.parametrize("action", REMOVAL_ACTIONS)
@@ -444,3 +456,23 @@ def test_every_new_type_is_capped_and_no_starting_type_is() -> None:
 def test_a_row_listing_an_empty_reason_set_is_refused() -> None:
     with pytest.raises(ValueError, match="reason"):
         EventType("empty", "Empty", frozenset({"anything"}), reasons=frozenset())
+
+
+@pytest.mark.parametrize(("key", "label"), RECORDER_ROWS)
+def test_a_recorder_row_raises_its_own_event_type(key: str, label: str) -> None:
+    raised = match(key, "success", RECORDER)
+
+    assert [(row.key, row.label) for row in raised] == [(key, label)]
+    assert event_type(key) == raised[0]
+    assert raised[0].capped
+
+
+@pytest.mark.parametrize(("key", "label"), RECORDER_ROWS)
+@pytest.mark.parametrize(
+    ("result", "subsystem"),
+    [("failure", RECORDER), ("success", "stack-restarter"), ("success", None)],
+)
+def test_a_recorder_row_from_another_result_or_subsystem_raises_nothing(
+    key: str, label: str, result: Outcome, subsystem: str | None
+) -> None:
+    assert match(key, result, subsystem) == ()

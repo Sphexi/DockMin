@@ -173,14 +173,14 @@ Each automation runs on its own interval. A watcher can start a run sooner when 
 
 | Item | Behaviour |
 |---|---|
-| Watcher | One per environment that has an enabled health-checker automation with a next run. It reads the host's container health events; on connecting it replays the last 60 s |
+| Watcher | The environment's Engine events stream, shared with the snapshot refresh and the host-change rows ([Engine events](Reference-Limits-Environments#engine-events)). The health checker reads the container health events from it; on connecting it replays the last 60 s |
 | Trigger | A `health_status: unhealthy` event for a container the automation's target names |
 | Effect | The automation's next run moves to the time of the event. The run is an ordinary scheduled run |
 | Not moved | A disabled, paused or switched-off automation; one whose job has failed runs in a row; one that is running; one that started a run in the last 60 s; one moved in the last 15 s |
-| Environments watched | At most 64. The rest are polled only |
-| Missed events | A lost stream, a daemon restart and an unwatched environment are caught by the next polled run |
+| Environments watched | At most 128, those with such an automation first. Mode `health` of `DOCKMIN_ENGINE_EVENTS` watches only those ([Configuration](Reference-Configuration)); mode `all` adds the rest by id. Environments over the cap are polled only |
+| Missed events | A lost stream, a daemon restart, an unwatched environment and more than 64 events queued at once for one environment are caught by the next polled run |
 
-The watcher writes nothing.
+The health checker's part of the stream writes nothing. The activity rows written from the same stream are listed under [Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes).
 
 ## stack-restarter
 

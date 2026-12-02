@@ -11,7 +11,7 @@ from app.logging import get_logger
 MIGRATIONS_DIR = Path(__file__).resolve().parent
 LEDGER_TABLE = "schema_migration"
 
-FOREIGN_KEYS_OFF_VERSIONS = frozenset({19, 24})
+FOREIGN_KEYS_OFF_VERSIONS = frozenset({19, 24, 36})
 
 _FILENAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 

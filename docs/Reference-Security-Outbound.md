@@ -43,6 +43,7 @@ Swarm services:
 | Forms | No form field is given a value for the TLS items, and they are never sent back to the browser |
 | Upload | Text outside PEM blocks is discarded |
 | Daemon trust | Any client holding a certificate signed by the daemon's `tlscacert` has root-equivalent control of the host |
+| Events connection | One long-lived Engine events connection per watched environment, at most 128, over the environment's own client. `DOCKMIN_ENGINE_EVENTS=health` limits it to environments with a health automation: [Engine events](Reference-Limits-Environments#engine-events) |
 | Local socket environment | Access is access to the Docker host dockmin runs on. A standard user granted it can see its objects but cannot change anything on it. Only administrators can |
 
 Compose invocations against a remote environment:

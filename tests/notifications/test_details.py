@@ -89,7 +89,7 @@ def test_an_invalid_value_is_dropped(key: str, value: str) -> None:
     assert details_of(ACTION, {key: value}) == EventDetails()
 
 
-@pytest.mark.parametrize("key", sorted(ALLOWED_DETAIL_KEYS))
+@pytest.mark.parametrize("key", sorted(set(ALLOWED_DETAIL_KEYS) - {"exit_code"}))
 @pytest.mark.parametrize("value", [1, 1.5, True, None, ["a"], {"a": "b"}, b"bytes"])
 def test_a_value_that_is_not_a_string_is_dropped(key: str, value: object) -> None:
     assert details_of(ACTION, {key: value}) == EventDetails()
@@ -141,6 +141,50 @@ def test_every_allow_listed_key_is_the_only_one_read() -> None:
     details_of("login", detail)
 
     assert set(detail.read) == set(ALLOWED_DETAIL_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, "0"),
+        (137, "137"),
+        (255, "255"),
+        ("0", "0"),
+        ("143", "143"),
+        (256, None),
+        (-1, None),
+        ("256", None),
+        ("-1", None),
+        ("1.5", None),
+        ("", None),
+        ("\u0663", None),
+        ("0x10", None),
+        (True, None),
+        (1.0, None),
+        (None, None),
+        ([1], None),
+    ],
+)
+def test_an_exit_code_is_carried_only_as_an_integer_of_a_byte(
+    value: object, expected: str | None
+) -> None:
+    assert details_of("container_exited", {"exit_code": value}).exit_code == expected
+
+
+@pytest.mark.parametrize(
+    ("oom_killed", "expected"),
+    [(True, "137, out of memory"), (False, "137"), ("true", "137"), (1, "137"), (None, "137")],
+)
+def test_an_exit_code_notes_an_out_of_memory_kill_only_for_a_true_flag(
+    oom_killed: object, expected: str
+) -> None:
+    detail = {"exit_code": 137, "oom_killed": oom_killed}
+
+    assert details_of("container_exited", detail).exit_code == expected
+
+
+def test_an_out_of_memory_flag_without_a_valid_exit_code_carries_nothing() -> None:
+    assert details_of("container_exited", {"exit_code": 999, "oom_killed": True}) == EventDetails()
 
 
 READERS = [(detail_name, "name"), (detail_rule_name, "rule_name")]

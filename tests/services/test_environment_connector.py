@@ -1,7 +1,7 @@
 """Turning probe results into stored status, and stored environments into connection settings."""
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from app.services import environment_connector
 from app.services.assembly import EnvironmentServices
 from app.services.environment_connector import (
     MATERIAL_UNAVAILABLE,
+    MAX_ARCHITECTURE,
     MAX_STATUS_MESSAGE,
     EnvironmentConnector,
     ProbeCoordinator,
@@ -52,6 +53,16 @@ def test_a_reachable_result_is_stored_as_contact_with_the_versions_the_engine_re
         "inactive",
         False,
     )
+
+
+def test_the_engine_architecture_is_stored_cut_and_absent_without_an_engine() -> None:
+    long_name = "a" * (MAX_ARCHITECTURE + 1)
+    reached = reachable_result()
+    overlong = replace(reached, engine=replace(FACTS, architecture=long_name))
+
+    assert status_record_of(reached, STAMP).engine_architecture == FACTS.architecture
+    assert status_record_of(overlong, STAMP).engine_architecture == "a" * MAX_ARCHITECTURE
+    assert status_record_of(failed_result(Stage.SOCKET), STAMP).engine_architecture is None
 
 
 @pytest.mark.parametrize("stage", list(Stage))

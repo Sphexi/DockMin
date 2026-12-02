@@ -47,7 +47,7 @@ POLL_SECONDS = 0.05
 
 CAPPED_TYPES = [row.key for row in CATALOGUE if row.capped]
 CAPPED_LABELS = [row.label for row in CATALOGUE if row.capped]
-CAPPED_TYPE_COUNT = 10
+CAPPED_TYPE_COUNT = 13
 
 GETS = [
     "/notifications",

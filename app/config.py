@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     argon2_hash_bytes: int = Field(default=32, ge=16, le=64)
     db_busy_timeout_ms: int = Field(default=5000, ge=0, le=600_000)
     snapshot_interval_seconds: int = Field(default=60, ge=15, le=3600)
+    engine_events: Literal["all", "health"] = "all"
     compose_binary: Path | None = None
     buildx_binary: Path | None = None
     compose_timeout_seconds: int = Field(default=600, ge=60, le=3600)

@@ -41,6 +41,7 @@ logger = get_logger(__name__)
 
 FINGERPRINT_TAG = b"dockmin-env-connection-v1"
 MAX_STATUS_MESSAGE = 256
+MAX_ARCHITECTURE = 64
 
 MATERIAL_UNAVAILABLE = (
     "The stored TLS material is missing or cannot be read. "
@@ -161,6 +162,9 @@ def status_record_of(result: ProbeResult, checked_at: str) -> StatusRecord:
         type=None if engine is None else engine.environment_type,
         swarm_state=None if engine is None else engine.swarm_state,
         swarm_control_available=None if engine is None else engine.swarm_control_available,
+        engine_architecture=(
+            None if engine is None else clean_text(engine.architecture, MAX_ARCHITECTURE) or None
+        ),
     )
 
 

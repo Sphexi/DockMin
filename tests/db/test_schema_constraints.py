@@ -26,6 +26,7 @@ PERMITTED_SUBSYSTEMS = [
     "activity-log-pruner",
     "environment-snapshot-refresher",
     "webhook-receiver",
+    "container-state-recorder",
 ]
 
 VALID_ACTORS = [

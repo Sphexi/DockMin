@@ -66,10 +66,11 @@ def channels(raw_connection: sqlite3.Connection) -> sqlite3.Connection:
 
 def test_the_migration_keeps_every_outbox_row_and_adds_an_empty_count_table_and_the_index(
     previous: sqlite3.Connection,
+    tmp_path: Path,
 ) -> None:
     before = [tuple(row) for row in previous.execute(SELECT_OUTBOX)]
 
-    migrate(previous)
+    migrate(previous, migrations_up_to(MIGRATION_VERSION, tmp_path / "this"))
 
     version = previous.execute("SELECT max(version) FROM schema_migration").fetchone()[0]
     indexed = previous.execute(

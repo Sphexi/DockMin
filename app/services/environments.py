@@ -280,6 +280,7 @@ class EnvironmentSummary:
     connection: ConnectionDetails | None
     snapshot: SnapshotView | None
     compose_cli_version: str | None = None
+    engine_architecture: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1106,6 +1107,7 @@ class EnvironmentService:
             connection=connection,
             snapshot=snapshot,
             compose_cli_version=row.compose_cli_version,
+            engine_architecture=row.engine_architecture,
         )
 
     def _snapshot_of(self, row: DashboardRow, now: datetime) -> SnapshotView:

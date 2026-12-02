@@ -27,7 +27,7 @@ _COLUMNS = (
     "id, name, type, connection_kind, socket_path, url, environment_group_id, status, "
     "failed_stage, status_message, last_checked_at, last_contacted_at, engine_version, "
     "api_version, swarm_state, swarm_control_available, compose_cli_version, engine_host_name, "
-    "created_at, updated_at"
+    "engine_architecture, created_at, updated_at"
 )
 _SELECT = f"SELECT {_COLUMNS} FROM environment"
 
@@ -54,6 +54,7 @@ class Environment:
     swarm_control_available: bool | None
     compose_cli_version: str | None
     engine_host_name: str | None
+    engine_architecture: str | None
     created_at: str
     updated_at: str
 
@@ -85,6 +86,7 @@ class StatusRecord:
     swarm_control_available: bool | None = None
     compose_cli_version: str | None = None
     engine_host_name: str | None = None
+    engine_architecture: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +152,9 @@ class EnvironmentRepository(ClockedRepository[Environment]):
             result = await self._execute(
                 "INSERT INTO environment (name, type, connection_kind, socket_path, url, status, "
                 "failed_stage, status_message, last_checked_at, last_contacted_at, engine_version, "
-                "api_version, swarm_state, swarm_control_available, engine_host_name, created_at, "
-                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "api_version, swarm_state, swarm_control_available, engine_host_name, "
+                "engine_architecture, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     name,
                     record.type,
@@ -168,6 +171,7 @@ class EnvironmentRepository(ClockedRepository[Environment]):
                     record.swarm_state,
                     _int_or_none(record.swarm_control_available),
                     record.engine_host_name,
+                    record.engine_architecture,
                     now,
                     now,
                 ),
@@ -236,7 +240,8 @@ class EnvironmentRepository(ClockedRepository[Environment]):
                 "UPDATE environment SET type = ?, connection_kind = ?, socket_path = ?, url = ?, "
                 "status = ?, failed_stage = ?, status_message = ?, last_checked_at = ?, "
                 "last_contacted_at = ?, engine_version = ?, api_version = ?, swarm_state = ?, "
-                "swarm_control_available = ?, engine_host_name = ?, updated_at = ? WHERE id = ?",
+                "swarm_control_available = ?, engine_host_name = ?, engine_architecture = ?, "
+                "updated_at = ? WHERE id = ?",
                 (
                     record.type,
                     connection_kind,
@@ -252,6 +257,7 @@ class EnvironmentRepository(ClockedRepository[Environment]):
                     record.swarm_state,
                     _int_or_none(record.swarm_control_available),
                     record.engine_host_name,
+                    record.engine_architecture,
                     self._now(),
                     environment_id,
                 ),
@@ -275,7 +281,8 @@ class EnvironmentRepository(ClockedRepository[Environment]):
             "swarm_state = COALESCE(?, swarm_state), "
             "swarm_control_available = COALESCE(?, swarm_control_available), "
             "compose_cli_version = COALESCE(?, compose_cli_version), "
-            "engine_host_name = COALESCE(?, engine_host_name) "
+            "engine_host_name = COALESCE(?, engine_host_name), "
+            "engine_architecture = COALESCE(?, engine_architecture) "
             "WHERE id = ?",
             (
                 record.status,
@@ -290,6 +297,7 @@ class EnvironmentRepository(ClockedRepository[Environment]):
                 _int_or_none(record.swarm_control_available),
                 record.compose_cli_version,
                 record.engine_host_name,
+                record.engine_architecture,
                 environment_id,
             ),
         )
@@ -476,6 +484,7 @@ class DashboardRow:
     swarm_state: SwarmState | None
     swarm_control_available: bool | None
     compose_cli_version: str | None
+    engine_architecture: str | None
     created_at: str
     snapshot_captured_at: str | None
     container_count: int | None
@@ -499,7 +508,8 @@ _DASHBOARD_SELECT = (
     "e.last_checked_at AS last_checked_at, e.last_contacted_at AS last_contacted_at, "
     "e.engine_version AS engine_version, e.api_version AS api_version, "
     "e.swarm_state AS swarm_state, e.swarm_control_available AS swarm_control_available, "
-    "e.compose_cli_version AS compose_cli_version, e.created_at AS created_at, "
+    "e.compose_cli_version AS compose_cli_version, "
+    "e.engine_architecture AS engine_architecture, e.created_at AS created_at, "
     "s.captured_at AS snapshot_captured_at, s.container_count AS container_count, "
     "s.container_running_count AS container_running_count, "
     "s.container_stopped_count AS container_stopped_count, "

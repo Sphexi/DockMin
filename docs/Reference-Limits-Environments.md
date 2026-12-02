@@ -24,6 +24,26 @@ Limits on environment connection tests, snapshot refresh, TLS material, environm
 | Concurrency | 8 hosts at once, at most 4 of them remote | Snapshot refresh | — |
 | Interval (`DOCKMIN_SNAPSHOT_INTERVAL_SECONDS`) | 15 to 3600 s, default 60 | Snapshot refresh | — |
 
+## Engine events
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+| Watched environments | 128. Environments with an open health automation first, then the rest by id (mode `all` only) | Engine events streams | The rest are not watched and `engine_events_capacity` is logged once. They are refreshed by the interval only, record no host-change rows and run health automations on schedule |
+| Streams per watched environment | 1, shared by the snapshot, host-change and health consumers | Engine events streams | — |
+| Watched set re-read | Every 60 s | Engine events streams | — |
+| Replay on connect | The last 60 s | Engine events streams | — |
+| Reconnect delay | 1 s doubling to 60 s, with jitter. Resets only after a connection lasted 30 s | A lost stream | — |
+| Restart delay | 60 s doubling to 15 minutes. Resets after the watcher ran 10 minutes | A watcher that failed | `engine_events_failed` is logged |
+| Event line | 256 KiB | Engine events streams | The stream fails and restarts |
+| Refresh after events | 2 s after the last relevant event, at most 15 s after the first, at least 15 s after the previous event refresh | Snapshot refresh | Events in between are covered by the next refresh |
+| Unrequested-exit memory | A stop, restart, kill or removal is remembered for 15 minutes | `container_exited` | A later `die` inside that time is read as requested |
+| Recording window | One row for each container, or Swarm service, and action in 10 minutes | Host-change rows | Later events are counted in `suppressed` on the next row |
+| Recording rate | 30 rows per environment per minute | Host-change rows | The row is not written; `host_change_recording_capped` is logged at most once a minute |
+| Recording queue | 64 rows per environment | Host-change rows | The row is not written and is counted as above |
+| Health queue | 64 events per environment | Early health runs | The event is dropped; `engine_events_health_queue_full` is logged at most once a minute. The next scheduled run covers it |
+| Replay de-duplication | Rows recorded in the last 180 s, at most 512 per environment | Host-change rows | — |
+| Recovery memory | 4,096 containers per environment, oldest dropped first | `container_health_recovered` | A recovery for a dropped container is not recorded |
+
 ## TLS material
 
 |Limit|Value|Applies to|What happens at the limit|

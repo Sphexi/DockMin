@@ -4,7 +4,9 @@ import pytest
 from pydantic import SecretStr
 
 from app.docker_engine import EngineClient, EngineError, EnvironmentUnreachable
+from app.docker_engine.engine_http import EngineHttp
 from app.docker_engine.frames import LogFrame
+from app.docker_engine.streams import STABLE_CONNECTION_SECONDS, BackoffPolicy, watch_events
 from tests.docker_engine.fake_engine import Ending, FakeEngine, Stream
 from tests.docker_engine.helpers import (
     CONTAINER_ID,
@@ -13,9 +15,11 @@ from tests.docker_engine.helpers import (
     STDOUT,
     drain,
     drain_until_error,
+    event_payload,
     json_line,
     log_frame,
     stats_payload,
+    take,
 )
 
 LOGS_PATH = f"/containers/{CONTAINER_ID}/logs"
@@ -24,6 +28,8 @@ ENDINGS = [
     pytest.param(Ending.COMPLETE, id="clean-end-of-stream"),
     pytest.param(Ending.CUT, id="connection-cut"),
 ]
+EXACT_BACKOFF = BackoffPolicy(initial=1.0, factor=2.0, maximum=30.0, jitter=0.0)
+SHORT_CONNECTION_STEP = 1.0
 FIRST = log_frame(STDOUT, b"first")
 SECOND = log_frame(STDERR, b"second")
 
@@ -149,3 +155,48 @@ async def test_pull_yields_progress_and_sends_the_registry_credential_as_a_heade
     assert [p.status for p in progress] == ["Pulling", "Done"]
     assert sent.query == {"fromImage": "alpine", "tag": "3.20"}
     assert sent.headers["x-registry-auth"] == "c2VjcmV0"
+
+
+class Ticking:
+    """A monotonic clock that moves a fixed step on every reading."""
+
+    def __init__(self, step: float) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+class RecordingSleep:
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.delays.append(seconds)
+
+
+@pytest.mark.parametrize(
+    ("step", "delays"),
+    [
+        pytest.param(SHORT_CONNECTION_STEP, [1.0, 2.0, 4.0], id="short-connections-back-off"),
+        pytest.param(STABLE_CONNECTION_SECONDS, [1.0, 1.0, 1.0], id="stable-connections-reset"),
+    ],
+)
+async def test_events_reset_the_reconnect_delay_only_after_a_connection_lasted_long_enough(
+    engine: FakeEngine, engine_http: EngineHttp, step: float, delays: list[float]
+) -> None:
+    engine.route(
+        "GET",
+        "/events",
+        *[Stream([json_line(event_payload(n))], Ending.CUT) for n in (1, 2, 3)],
+        Stream([json_line(event_payload(4))], Ending.HOLD),
+    )
+    sleep = RecordingSleep()
+    events = watch_events(engine_http, backoff=EXACT_BACKOFF, sleep=sleep, monotonic=Ticking(step))
+
+    await take(events, 4)
+    await events.aclose()
+
+    assert sleep.delays == delays

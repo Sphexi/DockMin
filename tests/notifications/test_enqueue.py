@@ -504,3 +504,25 @@ async def test_a_burst_of_a_capped_type_is_held_at_twenty_per_channel_and_a_fail
         second: [(capped, BURST - UNSENT_CAP)],
         failures_only: [],
     }
+
+
+async def test_a_burst_of_host_changes_is_held_at_twenty_unsent_per_channel(rig: Rig) -> None:
+    exited = "container_exited"
+    channel = await add_channel(rig.database, rig.clock, "host", [exited])
+    actor = SubsystemActor("container-state-recorder", None)
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        async with asyncio.timeout(BURST_TIMEOUT_SECONDS):
+            for index in range(BURST):
+                await recorder.record_event(
+                    actor,
+                    action=exited,
+                    target_type="container",
+                    target_id=f"c{index}",
+                    result="success",
+                )
+
+    async with rig.database.session() as db:
+        held = await NotificationOutboxRepository(db, rig.clock).unsent_counts(channel)
+    assert len(queued(rig)) == UNSENT_CAP
+    assert held == [(exited, BURST - UNSENT_CAP)]

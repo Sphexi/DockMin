@@ -108,9 +108,12 @@ from app.subsystems.activity_log_exporter import ActivityLogExporter
 from app.subsystems.backup_syncer import BackupSyncer
 from app.subsystems.base import SubsystemDeps, SubsystemFactory
 from app.subsystems.container_health_checker import ContainerHealthChecker
-from app.subsystems.container_health_watch import HealthEventWatchers
+from app.subsystems.container_health_watch import HealthEventConsumer
 from app.subsystems.container_log_exporter import ContainerLogExporter
+from app.subsystems.container_state_recorder import ContainerStateRecorder
 from app.subsystems.container_updater import ContainerUpdater
+from app.subsystems.engine_event_snapshots import SnapshotEventConsumer
+from app.subsystems.engine_events import EngineEventWatchers, EventConsumer, database_client_for
 from app.subsystems.environment_snapshot_refresher import EnvironmentSnapshotRefresher
 from app.subsystems.notification_sender import INTERVAL_SECONDS, NotificationSender
 from app.subsystems.stack_restarter import StackRestarter
@@ -206,7 +209,8 @@ _RUNTIME_ATTRIBUTES = (
     "engine",
     "registries",
     "scheduler",
-    "health_watchers",
+    "engine_events",
+    "engine_event_consumers",
     "self_identity",
     "self_identity_resolver",
     "environment_change_hook",
@@ -383,7 +387,8 @@ def _take_instance_lock(app: FastAPI) -> InstanceLock:
 async def _start_scheduler(app: FastAPI) -> None:
     """Register the subsystems, ensure the snapshot job, seed suppressions, start the loop.
 
-    The health event watchers start last: they only ask the running scheduler to move a fire.
+    The Engine event watchers start last: their consumers only ask the running scheduler to move
+    a fire, poke a refresh or write activity rows.
     """
     settings: Settings = app.state.settings
     if settings.development_checks:
@@ -447,14 +452,24 @@ async def _start_scheduler(app: FastAPI) -> None:
             await coordinator.hold_automation(runtime.scheduler)
     await runtime.scheduler.start()
     install_notification_hook(poker.poke)
-    app.state.health_watchers = HealthEventWatchers(
+    clock = app.state.auth.clock
+    consumers: list[EventConsumer] = [
+        HealthEventConsumer(database=app.state.database, scheduler=runtime.scheduler, clock=clock)
+    ]
+    if settings.engine_events == "all":
+        client_for = database_client_for(app.state.database, app.state.auth, app.state.engine)
+        consumers.append(SnapshotEventConsumer(app.state.engine.refresher))
+        consumers.append(ContainerStateRecorder(app.state.database, clock, client_for=client_for))
+    app.state.engine_event_consumers = tuple(consumers)
+    app.state.engine_events = EngineEventWatchers.for_database(
         database=app.state.database,
         auth=app.state.auth,
         engine=app.state.engine,
-        scheduler=runtime.scheduler,
-        clock=app.state.auth.clock,
+        clock=clock,
+        consumers=consumers,
+        mode=settings.engine_events,
     )
-    await app.state.health_watchers.start()
+    await app.state.engine_events.start()
 
 
 async def _automation_paused(app: FastAPI) -> bool:
@@ -521,9 +536,13 @@ async def stop_runtime(app: FastAPI) -> None:
     if updates is not None:
         updates.mark_stopping()
         await _attempt("update_dispatcher", updates.aclose())
-    watchers = getattr(app.state, "health_watchers", None)
+    watchers = getattr(app.state, "engine_events", None)
     if watchers is not None:
-        await _attempt("health_watchers", watchers.aclose())
+        await _attempt("engine_events", watchers.aclose())
+    for consumer in getattr(app.state, "engine_event_consumers", ()):
+        closing = getattr(consumer, "aclose", None)
+        if closing is not None:
+            await _attempt(f"engine_event_consumer_{type(consumer).__name__}", closing())
     resolver = getattr(app.state, "self_identity_resolver", None)
     if resolver is not None:
         await _attempt("self_identity", resolver.aclose())

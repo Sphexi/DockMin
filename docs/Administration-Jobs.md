@@ -20,6 +20,7 @@ The Jobs page lists every scheduled job: every user's automations and the system
 - `activity-log-exporter` and `backup-syncer` take automations for administrators only, without an environment ([Automations without an environment](Operations-Automation-Targets#automations-without-an-environment)). `container-log-exporter` takes automations for administrators only, with an environment and a target ([Log exporter](Operations-Automation-Log-Exporter)).
 - `webhook-receiver` takes automations whose job has no schedule: a call to the automation's URL starts a run ([Webhooks](Operations-Webhooks)).
 - `activity-log-pruner` owns no job. It is not listed on the Jobs page or among the subsystem switches ([Housekeeping](Administration-Jobs-Runs#housekeeping)).
+- `container-state-recorder` owns no job and is not listed on the Jobs page or among the subsystem switches. It writes from the Engine events stream ([Subsystems](Reference-Subsystems#registered-subsystems)).
 
 | Column | Content |
 |---|---|
@@ -242,7 +243,7 @@ An overrun is a fire that arrives while the job's previous run is still in progr
 4. Select `Switch off <name>` or `Switch on <name>`. The list answers `The subsystem is disabled.` or `The subsystem is enabled.`
 
 - Switching to the state a subsystem is already in records nothing. The confirmation page says `The subsystem is already on. Confirming changes nothing.` or `The subsystem is already off. Confirming changes nothing.`
-- `activity-log-pruner` has no switch.
+- `activity-log-pruner` and `container-state-recorder` have no switch.
 
 ## Run now
 

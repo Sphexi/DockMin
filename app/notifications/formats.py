@@ -37,6 +37,7 @@ FIELD_ORDER: Final = (
     "Automation",
     "Actor",
     "Reason",
+    "Exit code",
     "Reference",
     "Image",
     "Digest",
@@ -47,7 +48,7 @@ FIELD_ORDER: Final = (
 )
 # mrkdwn has no escape for these; full-width forms cannot open or close a span.
 _SLACK_FORMATTING: Final = str.maketrans("*_~`", "\uff0a\uff3f\uff5e\uff40")
-DROP_ORDER: Final = ("Address", "Role", "Digest", "Image", "Reference", "Run")
+DROP_ORDER: Final = ("Address", "Role", "Digest", "Image", "Reference", "Exit code", "Run")
 
 DISCORD_MAX_EMBEDS: Final = 10
 DISCORD_EMBED_BUDGET: Final = 6000
@@ -85,6 +86,7 @@ class EnvironmentBody(TypedDict):
 
 
 class DetailsBody(TypedDict, total=False):
+    exit_code: str
     reference: str
     image_before: str
     image_after: str
@@ -484,6 +486,7 @@ def _view(event: NotificationEvent) -> _View:
         "Automation": rule or "",
         "Actor": shown_actor,
         "Reason": _text(details.reason),
+        "Exit code": _text(details.exit_code),
         "Reference": _text(details.reference),
         "Image": _pair(details.image_before, details.image_after),
         "Digest": _pair(details.digest_before, details.digest_after),

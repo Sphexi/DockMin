@@ -64,6 +64,7 @@ A blank value is treated as follows.
 | `DOCKMIN_DATA_DIR` | path | `/data` | — | Directory holding the database, the instance lock, stack files and backup work directories ([Data directory](Reference-Deployment#data-directory)) |
 | `DOCKMIN_DB_BUSY_TIMEOUT_MS` | integer | `5000` | 0–600000 | Milliseconds a statement waits for the database write lock before failing |
 | `DOCKMIN_SNAPSHOT_INTERVAL_SECONDS` | integer | `60` | 15–3600 | Seconds between refreshes of each environment's status and object counts ([Environments](Usage-Environments-Status)) |
+| `DOCKMIN_ENGINE_EVENTS` | one of `all`, `health` | `all` | — | `all`: one Engine events stream for each watched environment, feeding snapshot refreshes, host-change activity rows and early health runs. `health`: a stream only for environments with an open health automation, feeding early health runs only ([Engine events](Reference-Limits-Environments#engine-events)) |
 | `DOCKMIN_ACTIVITY_RETENTION_DAYS` | integer | unset | 7–3650 | Age in days after which activity events are removed. Unset keeps every event ([Activity](Administration-Activity-Retention-and-Export)) |
 
 - `DOCKMIN_SNAPSHOT_INTERVAL_SECONDS`:
@@ -72,6 +73,7 @@ A blank value is treated as follows.
   - A changed value applies at the next start.
   - It is the schedule of the refresher's job on the Jobs page.
 - A changed `DOCKMIN_ACTIVITY_RETENTION_DAYS` takes effect at the next start.
+- `DOCKMIN_ENGINE_EVENTS`: a changed value applies at the next start. `compose.yaml` does not pass it through; add it under `environment` to set `health`.
 - `compose.yaml` passes `DOCKMIN_SNAPSHOT_INTERVAL_SECONDS` and `DOCKMIN_ACTIVITY_RETENTION_DAYS` through from `.env`; `.env.example` sets the snapshot default.
 
 ## Encryption key

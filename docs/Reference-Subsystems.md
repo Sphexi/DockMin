@@ -1,4 +1,4 @@
-A subsystem name is the actor recorded against an automated action. Subsystems run as scheduled jobs ([Jobs](Administration-Jobs)), except `activity-log-pruner`, which runs inside the scheduler's housekeeping pass. Rules for every subsystem that takes rules are managed on the Automation pages ([Automation](Operations-Automation)).
+A subsystem name is the actor recorded against an automated action. Subsystems run as scheduled jobs ([Jobs](Administration-Jobs)), except `activity-log-pruner`, which runs inside the scheduler's housekeeping pass, and `container-state-recorder`, which runs from each environment's Engine events stream ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)). Rules for every subsystem that takes rules are managed on the Automation pages ([Automation](Operations-Automation)).
 
 ## Name format
 
@@ -38,7 +38,7 @@ Each subsystem declares how its jobs behave. Administrators see them on the job 
 | Target kinds | None | None | Container, Compose stack, labels, environment | Container, Compose stack | Container, Compose stack, Swarm stack, Swarm service, labels | None | None | Container, Compose stack, Swarm stack, Swarm service, labels, Swarm service labels, environment | None | Container, Compose stack, Swarm stack, Swarm service |
 
 - A subsystem with no implementation in this build is listed `Not available`. Its jobs are kept and do not run.
-- A subsystem is switched on or off for all its jobs from the Jobs page ([Jobs](Administration-Jobs)). `activity-log-pruner` has no switch.
+- A subsystem is switched on or off for all its jobs from the Jobs page ([Jobs](Administration-Jobs)). `activity-log-pruner` and `container-state-recorder` have no switch.
 - Event policies: [Jobs](Administration-Jobs).
 
 ## Rules
@@ -62,6 +62,7 @@ Each subsystem declares how its jobs behave. Administrators see them on the job 
 | `notification-sender` | Delivers queued notifications to the configured channels. One job of its own; takes no rules |
 | `webhook-receiver` | Runs a webhook automation when its URL is called: updates or redeploys the named containers, stacks or services ([Webhooks](Operations-Webhooks)) |
 | `activity-log-pruner` | Removes activity events past the retention age. Not scheduled: no job, rule or switch |
+| `container-state-recorder` | Records containers that exit unexpectedly, turn unhealthy or recover, from each environment's Engine events. Not scheduled: no job, rule or switch |
 | `environment-snapshot-refresher` | Refreshes the cached per-environment counts and status that the multi-host list view reads |
 
 Job, targets, settings, schedule, per-run caps, activity rows and where to see each subsystem:

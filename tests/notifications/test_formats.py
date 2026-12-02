@@ -292,10 +292,14 @@ def size_of(kind: str, fitted: Fitted[Any]) -> int:
             return len(compact.encode("utf-16-le"))
 
 
+ABSENT_FROM_MAXIMAL: Final = frozenset({"Exit code"})
+MAXIMAL_DROP_ORDER: Final = tuple(name for name in DROP_ORDER if name not in ABSENT_FROM_MAXIMAL)
+
+
 def assert_fit_discipline(names: list[list[str]]) -> None:
-    dropped = [len(set(DROP_ORDER) - set(shown)) for shown in names]
-    prefixes = [set(DROP_ORDER[:count]) for count in dropped]
-    assert [set(DROP_ORDER) - set(shown) for shown in names] == prefixes
+    dropped = [len(set(MAXIMAL_DROP_ORDER) - set(shown)) for shown in names]
+    prefixes = [set(MAXIMAL_DROP_ORDER[:count]) for count in dropped]
+    assert [set(MAXIMAL_DROP_ORDER) - set(shown) for shown in names] == prefixes
     assert dropped == sorted(dropped)
     assert max(dropped) - min(dropped) <= 1
     assert all(set(shown) >= NEVER_DROPPED for shown in names)
@@ -353,6 +357,26 @@ def test_a_role_change_and_an_address_are_fields_of_their_own() -> None:
 
     shown = dict(block)
     assert (shown["Role"], shown["Address"]) == ("standard → administrator", "192.0.2.7")
+
+
+def test_an_exit_code_is_a_field_after_the_reason_and_a_webhook_detail() -> None:
+    exited = sample_event(
+        type="container_exited",
+        details=EventDetails(reason="oom", exit_code="137, out of memory", reference="web-1"),
+    )
+
+    [block] = field_blocks("ntfy", render("ntfy", [exited]))
+
+    names = [name for name, _ in block]
+    assert names.index("Exit code") == names.index("Reason") + 1
+    assert dict(block)["Exit code"] == "137, out of memory"
+    [rendered] = webhook_events([exited])["events"]
+    assert rendered["details"]["exit_code"] == "137, out of memory"
+
+
+def test_the_exit_code_field_is_dropped_after_the_reference_and_before_the_run() -> None:
+    assert DROP_ORDER.index("Exit code") == DROP_ORDER.index("Reference") + 1
+    assert DROP_ORDER.index("Exit code") + 1 == DROP_ORDER.index("Run")
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -462,7 +486,9 @@ def test_a_slack_message_of_maximal_events_stays_inside_every_limit(char: str) -
 def test_a_slack_section_of_twelve_fields_loses_address_and_role_to_stay_at_ten() -> None:
     [names] = names_per_event("slack", slack_payload([maximal_event()]))
 
-    assert names == [name for name in FIELD_ORDER if name not in {"Address", "Role"}]
+    assert names == [
+        name for name in FIELD_ORDER if name not in {"Address", "Role", *ABSENT_FROM_MAXIMAL}
+    ]
     assert len(names) == SLACK_MAX_FIELDS
 
 

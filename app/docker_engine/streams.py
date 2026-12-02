@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import Final
 
 from app.docker_engine.engine_http import AddressRefusedUnreachable, EngineHttp, Params
 from app.docker_engine.errors import EngineError, EnvironmentUnreachable
@@ -24,6 +25,7 @@ _NANOS_PER_SECOND = 1_000_000_000
 EVENT_LINE_BYTES = 256 * 1024
 # Past the backoff's exponent cap, so the delay is the policy's maximum.
 _SATURATED_ATTEMPT = 1_000_000
+STABLE_CONNECTION_SECONDS: Final = 30.0
 
 
 async def decoded_stream[T](
@@ -102,12 +104,14 @@ async def watch_events(
     filters: Mapping[str, list[str]] | None = None,
     backoff: BackoffPolicy | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> AsyncGenerator[EngineEvent, None]:
     """Yield events until the client closes, reconnecting after each unreachable-host failure.
 
     Reconnects resume from the last event's time and drop the replayed duplicates. Errors other
     than EnvironmentUnreachable propagate. A refused endpoint address is retried at the maximum
-    delay, since it cannot succeed until the endpoint or the policy changes. An event line over
+    delay, since it cannot succeed until the endpoint or the policy changes. The delay returns to
+    its start only after a connection lasted `STABLE_CONNECTION_SECONDS`. An event line over
     `EVENT_LINE_BYTES` raises EngineError. Wrap in `contextlib.aclosing` to release the stream.
     """
     policy = backoff or BackoffPolicy()
@@ -117,6 +121,7 @@ async def watch_events(
     reconnecting = False
     while not http.closed:
         refused = False
+        connected_at = monotonic()
         try:
             if reconnecting:
                 await http.negotiate()
@@ -137,7 +142,6 @@ async def watch_events(
                     plausible_nano, plausible_seconds = _plausible_times(event)
                     if plausible_nano and plausible_nano <= last_nano:
                         continue
-                    attempt = 0
                     last_nano = max(last_nano, plausible_nano)
                     last_seconds = plausible_seconds or last_seconds
                     yield event
@@ -149,6 +153,8 @@ async def watch_events(
             )
         if http.closed:
             return
+        if monotonic() - connected_at >= STABLE_CONNECTION_SECONDS:
+            attempt = 0
         await sleep(policy.delay(_SATURATED_ATTEMPT if refused else attempt))
         attempt += 1
         reconnecting = True

@@ -2,11 +2,12 @@
 
 import asyncio
 import itertools
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from app.crypto.vault import Vault
 from app.db.engine import Database, Session
@@ -48,6 +49,7 @@ from app.services.activity import (
 )
 from app.services.environment_connector import (
     MATERIAL_UNAVAILABLE,
+    MAX_ARCHITECTURE,
     EnvironmentConnector,
     MaterialUnavailable,
     ProbeCoordinator,
@@ -132,7 +134,9 @@ class EnvironmentSnapshotService:
         remote_concurrency: int = REMOTE_REFRESH_CONCURRENCY,
         host_budget: float = HOST_BUDGET_SECONDS,
         compose_version: Callable[[], str | None] = _no_compose_version,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._monotonic = monotonic
         self._database = database
         self._vault = vault
         self._registry = registry
@@ -144,6 +148,7 @@ class EnvironmentSnapshotService:
         self._remote_slots = asyncio.Semaphore(remote_concurrency)
         self._flights: dict[int, asyncio.Task[RefreshResult]] = {}
         self._reading_since: dict[int, int] = {}
+        self._read_began: dict[int, float] = {}
         self._sequence = itertools.count()
         self._written: set[int] = set()
 
@@ -192,6 +197,11 @@ class EnvironmentSnapshotService:
         await asyncio.gather(*flights, return_exceptions=True)
         self._flights.clear()
         self._reading_since.clear()
+        self._read_began.clear()
+
+    def last_read_began(self, environment_id: int) -> float | None:
+        """Return the monotonic time the latest refresh began reading the host, if any has."""
+        return self._read_began.get(environment_id)
 
     async def _next_ids(self, after_id: int) -> list[int]:
         async with self._database.session() as db:
@@ -224,9 +234,11 @@ class EnvironmentSnapshotService:
                 async with self._database.session() as db:
                     target = await self._load(db, environment_id)
                     if target is None:
+                        self._read_began.pop(environment_id, None)
                         return RefreshResult(environment_id, None, False)
                     async with self._remote_slot(target):
                         self._reading_since[environment_id] = next(self._sequence)
+                        self._read_began[environment_id] = self._monotonic()
                         moment = now or self._clock()
                         try:
                             async with asyncio.timeout(self._host_budget):
@@ -307,6 +319,7 @@ class EnvironmentSnapshotService:
             swarm_control_available=control,
             compose_cli_version=self._compose_version(),
             engine_host_name=clean_text(info.name, MAX_ENGINE_HOST_NAME) or None,
+            engine_architecture=clean_text(info.architecture, MAX_ARCHITECTURE) or None,
         )
         manager = state == "active" and bool(control)
         unhealthy_count = asyncio.create_task(_unhealthy_count(client))
@@ -482,6 +495,8 @@ def _nothing_to_store(
         == _kept(record.compose_cli_version, environment.compose_cli_version)
         and environment.engine_host_name
         == _kept(record.engine_host_name, environment.engine_host_name)
+        and environment.engine_architecture
+        == _kept(record.engine_architecture, environment.engine_architecture)
     )
 
 
@@ -541,6 +556,13 @@ class SnapshotRefresher(Protocol):
     async def aclose(self) -> None: ...
 
 
+@runtime_checkable
+class ReadTimes(Protocol):
+    """A service that records when each refresh began reading its host."""
+
+    def last_read_began(self, environment_id: int) -> float | None: ...
+
+
 @dataclass(slots=True)
 class _Drain:
     task: asyncio.Task[None]
@@ -572,6 +594,17 @@ class SnapshotPokes:
         drain = _Drain(task, settled)
         self._drains[environment_id] = drain
         task.add_done_callback(lambda _: self._release(environment_id, drain))
+
+    def poke_after(self, environment_id: int, observed: float) -> None:
+        """Poke unless a refresh began reading the host at or after `observed` (monotonic time)."""
+        began = (
+            self._service.last_read_began(environment_id)
+            if isinstance(self._service, ReadTimes)
+            else None
+        )
+        if began is not None and began >= observed:
+            return
+        self.poke(environment_id)
 
     def is_pending(self, environment_id: int) -> bool:
         """Report whether a refresh is running or queued for the environment."""

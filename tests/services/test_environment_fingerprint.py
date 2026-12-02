@@ -49,6 +49,7 @@ def an_environment() -> Environment:
         swarm_control_available=False,
         compose_cli_version=None,
         engine_host_name=None,
+        engine_architecture=None,
         created_at=STAMP,
         updated_at=STAMP,
     )

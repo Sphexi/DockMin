@@ -19,6 +19,7 @@ class TemplateTarget:
     name: str
     is_local: bool
     type: str | None
+    architecture: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +49,13 @@ class TemplateTargetService:
                 if len(found) == MAX_TARGETS:
                     return TargetList(tuple(found), truncated=True)
                 found.append(
-                    TemplateTarget(summary.id, summary.name, summary.is_local, summary.type)
+                    TemplateTarget(
+                        summary.id,
+                        summary.name,
+                        summary.is_local,
+                        summary.type,
+                        summary.engine_architecture,
+                    )
                 )
             cursor = page.next_cursor
             if cursor is None:

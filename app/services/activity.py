@@ -51,11 +51,14 @@ SUBSYSTEMS: Mapping[str, bool] = MappingProxyType(
         "environment-snapshot-refresher": False,
         "activity-log-pruner": False,
         "webhook-receiver": True,
+        "container-state-recorder": False,
     }
 )
 
 # Names that act in the log but own no job, so no handler, switch or schedule exists for them.
-UNSCHEDULED_SUBSYSTEMS: Final[frozenset[str]] = frozenset({"activity-log-pruner"})
+UNSCHEDULED_SUBSYSTEMS: Final[frozenset[str]] = frozenset(
+    {"activity-log-pruner", "container-state-recorder"}
+)
 
 # Exceptions whose text the product wrote, so it may be stored; any other text may carry data.
 _PRODUCT_ERRORS = (ProductError, RepositoryError)

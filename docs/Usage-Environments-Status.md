@@ -16,7 +16,7 @@ Each environment carries a status, the latest values observed on its host, and a
 | Status, failed stage, message | Replaced by every test or refresh. The message is cut to 256 characters and is cleared when the host is reachable |
 | Last check | Time of the latest test or refresh, whatever the result |
 | Last contact | Time of the latest success. Kept when later checks fail |
-| Engine version, API version, type, Swarm state | Latest observed values. Kept when a later check fails. Replaced when the connection is changed |
+| Engine version, API version, architecture, type, Swarm state | Latest observed values. The architecture is the name the Engine reports, cut to 64 characters, and is used by the [template page](Operations-Templates#template-page). Kept when a later check fails. Replaced when the connection is changed |
 | Type | `swarm` for a Swarm manager that can control the cluster. `standalone` otherwise, including Swarm workers and nodes with Swarm inactive |
 | Swarm state | `inactive`, `pending`, `active`, `error`, `locked` |
 | Swarm control available | Whether the node is a manager that can control the cluster |
@@ -77,6 +77,18 @@ Schedule, first run, catch-up and overrun: [Reference-Subsystems](Reference-Subs
 ### Refresh on demand
 
 An administrator refreshes counts with `Refresh counts`. A refresh also runs after create, after a connection change, and after every audited change to one of the environment's objects, except a secret variable reveal, a dismissal and a restore of a dismissal. A request made while a refresh runs queues exactly one more, which starts when the running one ends. `Refresh counts` answers `Refresh requested. The counts update shortly.`
+
+### Refresh on host changes
+
+A watched environment is refreshed when its Engine reports a change to its objects, including a change made outside dockmin. The interval refresh still runs for every environment and covers a lost event.
+
+| Item | Behaviour |
+|---|---|
+| Watched | Environments with an Engine events stream: up to 128, in mode `all` of `DOCKMIN_ENGINE_EVENTS` ([Configuration](Reference-Configuration)). In mode `health` no refresh follows events |
+| Events that count | Container `create`, `destroy`, `start`, `die`, `pause`, `unpause` and health status changes. Image `pull`, `delete`, `tag`, `untag`, `load` and `import`. Network and volume `create` and `destroy`. Swarm service and node `create` and `remove` |
+| Timing | 2 s after the last event of a burst, at most 15 s after its first event, and at least 15 s after the previous event refresh |
+| Skipped | A refresh that began reading after the burst's last event |
+| Cost | An unchanged host writes nothing. Limits: [Engine events](Reference-Limits-Environments#engine-events) |
 
 ### Results
 

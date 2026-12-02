@@ -56,6 +56,7 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 | Skipped runs, and successful runs of subsystems with event policy `failures_only` or `none` | The run record is the record ([Jobs](Administration-Jobs)) |
 | Dry runs | A dry run writes no event ([Jobs](Administration-Jobs)) |
 | Environment refreshes | The snapshot refresher writes a row only when an environment's status moves between `reachable` and `unreachable` ([Subsystems](Reference-Subsystems)) |
+| Host-side container changes | Only unrequested non-zero exits, unhealthy turns and recoveries ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)). A stop, restart or kill through the Engine, a start and a destroy write nothing |
 | A successful export | `activity-log-exporter` writes a row only on failure |
 | Changes that change nothing | A save, edit, pause, enable or assignment that alters nothing writes no row |
 
@@ -113,7 +114,7 @@ A failure of an unexpected kind during an import or export records the name of i
 | [Stack events](Reference-Activity-Events-Stacks) | Compose stacks, Swarm stacks, reveal and dismissal |
 | [Swarm events](Reference-Activity-Events-Swarm) | Swarm services, nodes, configs and secrets |
 | [Export and import events](Reference-Activity-Events-Export-and-Import) | Export and import of containers, volumes and stacks |
-| [Operations events](Reference-Activity-Events-Operations) | Automation, container updater, health checker, webhooks, templates, jobs |
+| [Operations events](Reference-Activity-Events-Operations) | Automation, container updater, health checker, host-side container changes, webhooks, templates, jobs |
 | [Administration events](Reference-Activity-Events-Administration) | Registries, catalogues, object storage, backups, encryption, instance, notifications |
 
 ## See also

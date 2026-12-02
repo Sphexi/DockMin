@@ -1,4 +1,4 @@
-"""The health event watchers: which jobs an unhealthy event brings forward, and their lifecycle."""
+"""The health events consumer on the shared hub: which jobs an unhealthy event brings forward."""
 
 import asyncio
 import json
@@ -13,8 +13,18 @@ import pytest
 from app.db.repositories.clocked import format_timestamp
 from app.db.repositories.job_run import JobRunRepository
 from app.db.repositories.scheduled_job import ScheduledJobRepository
+from app.docker_engine.models import EngineEvent
 from app.scheduler.loop import Scheduler
-from app.subsystems.container_health_watch import HealthEventWatchers
+from app.subsystems.container_health_watch import (
+    DROP_LOG_INTERVAL,
+    QUEUE_SIZE,
+    HealthEventConsumer,
+)
+from app.subsystems.engine_events import (
+    EngineEventWatchers,
+    database_client_for,
+    database_wanted_ids,
+)
 from tests.access_support import ENV_A, ENV_B
 from tests.automation_support import Subject, cid
 from tests.docker_engine.fake_engine import Ending, Reply, Stream
@@ -22,10 +32,12 @@ from tests.docker_engine.fake_engine import Ending, Reply, Stream
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "automation"
 DEBOUNCE_SECONDS = 15
 MIN_GAP_SECONDS = 60
+RESTART_DELAY_SECONDS = 60.0
 EVENT_BASE = 1_900_000_000
 UNHEALTHY = "health_status: unhealthy"
 HEALTHY = "health_status: healthy"
 STEP = timedelta(seconds=DEBOUNCE_SECONDS + 1)
+SURPLUS_EVENTS = 4
 Logged = Callable[[str], list[dict[str, Any]]]
 
 
@@ -89,19 +101,31 @@ class Watching:
         self.health = health
         self.scheduler = health.scheduling.scheduler(health.subsystem)
         self.spy = Spy(self.scheduler)
-        self.watchers: list[HealthEventWatchers] = []
+        self.watchers: list[EngineEventWatchers] = []
 
     def stream(self, *lines: bytes, ending: Ending = Ending.HOLD) -> None:
         self.health.host.route("GET", "/events", Stream(lines, ending))
 
-    def build(self, **options: Any) -> HealthEventWatchers:
+    def build(self, **options: Any) -> EngineEventWatchers:
+        clock = options.pop("clock", self.health.clock)
+        debounce = options.pop("debounce", float(DEBOUNCE_SECONDS))
         options.setdefault("reconcile_every", 3600)
-        options.setdefault("clock", self.health.clock)
-        built = HealthEventWatchers(
+        consumer = HealthEventConsumer(
             database=self.health.database,
-            auth=self.health.rig.runtime,
-            engine=self.health.rig.engine,
             scheduler=self.scheduler,
+            clock=clock,
+            debounce=debounce,
+        )
+        database, auth, engine = (
+            self.health.database,
+            self.health.rig.runtime,
+            self.health.rig.engine,
+        )
+        built = EngineEventWatchers(
+            clock=clock,
+            consumers=[consumer],
+            client_for=database_client_for(database, auth, engine),
+            wanted_ids=database_wanted_ids(database, clock, "health"),
             **options,
         )
         self.watchers.append(built)
@@ -324,9 +348,9 @@ async def test_a_watcher_exists_only_for_an_environment_with_an_open_health_job(
     watchers = watching.build()
 
     await watchers.reconcile()
-    await until(lambda: logged("health_watch_started"))
+    await until(lambda: logged("engine_events_started"))
 
-    assert [r["environment_id"] for r in logged("health_watch_started")] == [ENV_A]
+    assert [r["environment_id"] for r in logged("engine_events_started")] == [ENV_A]
 
 
 async def test_a_watcher_stops_when_its_last_open_job_closes_and_returns_with_a_new_one(
@@ -337,18 +361,18 @@ async def test_a_watcher_stops_when_its_last_open_job_closes_and_returns_with_a_
     _, job = await health.rule({"kind": "environment"})
     watchers = watching.build()
     await watchers.reconcile()
-    await until(lambda: len(logged("health_watch_started")) == 1)
+    await until(lambda: len(logged("engine_events_started")) == 1)
     async with health.database.session() as db:
         await ScheduledJobRepository(db, health.clock).set_next_run(job, None)
 
     await watchers.reconcile()
-    await until(lambda: len(logged("health_watch_stopped")) == 1)
+    await until(lambda: len(logged("engine_events_stopped")) == 1)
     async with health.database.session() as db:
         await ScheduledJobRepository(db, health.clock).set_next_run(
             job, format_timestamp(health.clock() + timedelta(hours=1))
         )
     await watchers.reconcile()
-    await until(lambda: len(logged("health_watch_started")) == 2)
+    await until(lambda: len(logged("engine_events_started")) == 2)
 
 
 async def test_environments_beyond_the_cap_are_polled_only_and_the_cap_is_logged_once(
@@ -362,25 +386,34 @@ async def test_environments_beyond_the_cap_are_polled_only_and_the_cap_is_logged
 
     await watchers.reconcile()
     await watchers.reconcile()
-    await until(lambda: logged("health_watch_started"))
+    await until(lambda: logged("engine_events_started"))
 
-    assert [r["environment_id"] for r in logged("health_watch_started")] == [ENV_A]
-    assert len(logged("health_watch_capacity")) == 1
+    assert [r["environment_id"] for r in logged("engine_events_started")] == [ENV_A]
+    assert len(logged("engine_events_capacity")) == 1
 
 
-async def test_a_watcher_whose_stream_fails_is_started_again_by_the_next_reconcile(
+async def test_a_watcher_whose_stream_fails_is_started_again_after_its_restart_delay(
     watching: Watching, logged: Logged
 ) -> None:
     health = watching.health
     health.host.route("GET", "/events", Reply(500, b"{}"))
     await health.rule({"kind": "environment"})
-    watchers = watching.build()
+    delays: list[float] = []
+    release: asyncio.Queue[None] = asyncio.Queue()
+
+    async def restart_delay(seconds: float) -> None:
+        delays.append(seconds)
+        await release.get()
+
+    watchers = watching.build(sleep=restart_delay)
 
     await watchers.reconcile()
-    await until(lambda: logged("health_watch_failed"))
-    await until(lambda: logged("health_watch_stopped"))
-    await watchers.reconcile()
-    await until(lambda: len(logged("health_watch_started")) == 2)
+    await until(lambda: logged("engine_events_failed"))
+    await until(lambda: delays)
+    release.put_nowait(None)
+    await until(lambda: len(logged("engine_events_started")) == 2)
+
+    assert delays[0] == RESTART_DELAY_SECONDS
 
 
 async def test_start_reconciles_at_once_and_again_on_each_tick_and_never_twice(
@@ -397,12 +430,12 @@ async def test_start_reconciles_at_once_and_again_on_each_tick_and_never_twice(
     await health.rule({"kind": "environment"}, name="a")
     await watchers.start()
     await watchers.start()
-    await until(lambda: len(logged("health_watch_started")) == 1)
+    await until(lambda: len(logged("engine_events_started")) == 1)
     await health.rule({"kind": "environment"}, name="b", environment_id=ENV_B)
     ticks.put_nowait(None)
-    await until(lambda: len(logged("health_watch_started")) == 2)
+    await until(lambda: len(logged("engine_events_started")) == 2)
 
-    assert sorted(r["environment_id"] for r in logged("health_watch_started")) == [ENV_A, ENV_B]
+    assert sorted(r["environment_id"] for r in logged("engine_events_started")) == [ENV_A, ENV_B]
 
 
 async def test_a_failing_reconcile_is_logged_and_does_not_stop_start(
@@ -416,7 +449,7 @@ async def test_a_failing_reconcile_is_logged_and_does_not_stop_start(
 
     await watchers.start()
 
-    [record] = logged("health_watch_reconcile_failed")
+    [record] = logged("engine_events_reconcile_failed")
     assert record["error"] == "RuntimeError"
     assert "database is gone" not in str(record)
 
@@ -430,13 +463,90 @@ async def test_closing_ends_every_watcher_and_the_reconcile_loop_and_blocks_a_re
     await health.rule({"kind": "environment"}, name="b", environment_id=ENV_B)
     watchers = watching.build()
     await watchers.start()
-    await until(lambda: len(logged("health_watch_started")) == 2)
+    await until(lambda: len(logged("engine_events_started")) == 2)
 
     await watchers.aclose()
     await watchers.start()
     await watchers.reconcile()
 
-    leftover = [t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("health-watch")]
+    leftover = [t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("engine-events")]
     assert leftover == []
-    assert len(logged("health_watch_stopped")) == 2
-    assert len(logged("health_watch_started")) == 2
+    assert len(logged("engine_events_stopped")) == 2
+    assert len(logged("engine_events_started")) == 2
+
+
+class Blocked:
+    """An expedite that never finishes, standing in for a slow database."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+        self._gate = asyncio.Event()
+
+    async def __call__(self, environment_id: int, event: EngineEvent) -> None:
+        self.seen.append(environment_id)
+        await self._gate.wait()
+
+
+class Moving:
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+async def feed(consumer: HealthEventConsumer, count: int) -> None:
+    sample = EngineEvent.model_validate(
+        {"Type": "container", "Action": UNHEALTHY, "Actor": {"ID": "x", "Attributes": {}}}
+    )
+    async with asyncio.timeout(5):
+        for _ in range(count):
+            await consumer.handle(ENV_A, sample)
+
+
+async def test_a_slow_expedite_never_holds_up_handle_and_a_full_queue_drops_with_one_log_a_minute(
+    watching: Watching, logged: Logged
+) -> None:
+    clock = Moving(watching.health.clock())
+    consumer = HealthEventConsumer(
+        database=watching.health.database, scheduler=watching.scheduler, clock=clock
+    )
+    blocked = Blocked()
+    consumer._expedite = blocked  # type: ignore[method-assign]
+    await consumer.watcher_started(ENV_A)
+
+    await feed(consumer, QUEUE_SIZE + SURPLUS_EVENTS)
+    await until(lambda: blocked.seen)
+    first = len(logged("engine_events_health_queue_full"))
+    await feed(consumer, QUEUE_SIZE)
+    within = len(logged("engine_events_health_queue_full"))
+    clock.now += DROP_LOG_INTERVAL
+    await feed(consumer, QUEUE_SIZE)
+    after = len(logged("engine_events_health_queue_full"))
+
+    assert (first, within, after) == (1, 1, 2)
+    assert blocked.seen == [ENV_A]
+    await consumer.aclose()
+
+
+async def test_stopping_a_watcher_cancels_its_worker_and_later_events_are_not_queued(
+    watching: Watching,
+) -> None:
+    consumer = HealthEventConsumer(
+        database=watching.health.database,
+        scheduler=watching.scheduler,
+        clock=watching.health.clock,
+    )
+    blocked = Blocked()
+    consumer._expedite = blocked  # type: ignore[method-assign]
+    await consumer.watcher_started(ENV_A)
+    await feed(consumer, 1)
+    await until(lambda: blocked.seen)
+
+    consumer.watcher_stopped(ENV_A)
+    await feed(consumer, 1)
+    await consumer.aclose()
+
+    leftover = [t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("health-events")]
+    assert leftover == []
+    assert blocked.seen == [ENV_A]

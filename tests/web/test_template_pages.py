@@ -542,3 +542,52 @@ async def test_the_stack_form_withholds_administrator_settings_and_the_pre_check
     assert "only an administrator can set" in standard.text
     assert refused.status_code == FORBIDDEN
     assert "options your role cannot deploy" in refused.text
+
+
+ARM_HOST = "aarch64"
+NOT_PUBLISHED_FOR_ARM = "not published for arm64"
+SWARM_STATEMENT = "A Swarm stack may run on nodes of other architectures."
+
+
+async def set_environment(
+    app: FastAPI, environment_id: int, *, architecture: str | None, kind: str = "standalone"
+) -> None:
+    async with app.state.database.session() as db:
+        await db.execute(
+            "UPDATE environment SET engine_architecture = ?, type = ? WHERE id = ?",
+            (architecture, kind, environment_id),
+        )
+
+
+async def test_a_template_page_notes_an_arm_environment_for_an_amd64_only_template(
+    admin_client: AsyncClient, world: World, catalogue: int
+) -> None:
+    await set_environment(world.app, world.remote_id, architecture=ARM_HOST)
+
+    page = await admin_client.get(f"/templates/{catalogue}/heimdall")
+
+    text = unescape(re.sub(r"<[^>]+>", " ", page.text))
+    assert page.status_code == OK
+    assert NOT_PUBLISHED_FOR_ARM in text and "Architecture" in text
+    assert SWARM_STATEMENT not in text
+
+
+async def test_a_template_page_shows_no_architecture_column_when_no_host_architecture_is_known(
+    admin_client: AsyncClient, world: World, catalogue: int
+) -> None:
+    page = await admin_client.get(f"/templates/{catalogue}/heimdall")
+
+    assert "not published for" not in page.text
+    assert ">Architecture<" not in page.text
+    assert SWARM_STATEMENT not in page.text
+
+
+async def test_a_template_page_states_that_a_swarm_stack_may_run_on_other_architectures(
+    admin_client: AsyncClient, world: World, catalogue: int
+) -> None:
+    await set_environment(world.app, world.remote_id, architecture=ARM_HOST, kind="swarm")
+
+    page = await admin_client.get(f"/templates/{catalogue}/heimdall")
+
+    assert NOT_PUBLISHED_FOR_ARM in page.text
+    assert SWARM_STATEMENT in page.text

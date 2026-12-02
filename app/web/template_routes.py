@@ -155,9 +155,8 @@ async def template_detail(
     if entry is None:
         raise ResourceNotFound("not found")
     creatable = await targets.creatable(actor)
-    # The environment snapshot does not record a host's architecture; pass it once it does.
     rows = [
-        (target, architecture_note(entry.template.architectures, None))
+        (target, architecture_note(entry.template.architectures, target.architecture))
         for target in creatable.items
     ]
     return no_store(
@@ -169,6 +168,7 @@ async def template_detail(
                 "template": entry.template,
                 "targets": rows,
                 "truncated": creatable.truncated,
+                "swarm_noted": any(note and target.type == "swarm" for target, note in rows),
                 "is_administrator": actor.is_administrator,
             },
         )

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
 from app.db.engine import DatabaseError
@@ -595,6 +595,30 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
             (environment_id, target_type, target_id, subsystem, *rule_args, *names),
         )
         return None if row is None else self._map_row(row)
+
+    async def recent_engine_event_keys(
+        self,
+        environment_id: int,
+        *,
+        subsystem: str,
+        within: timedelta,
+        limit: int,
+    ) -> list[tuple[str, str, int]]:
+        """Return (target id, action, engine time) of a subsystem's newest rows that carry one."""
+        rows = await self._session.fetch_limited(
+            "SELECT target_id, action, detail FROM activity_event "
+            "WHERE actor_subsystem = ? AND occurred_at >= ? AND environment_id = ? "
+            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+            (subsystem, self._before_now(within), environment_id, limit),
+            limit=limit,
+        )
+        keys: list[tuple[str, str, int]] = []
+        for row in rows:
+            detail = None if row["detail"] is None else json.loads(row["detail"])
+            stamp = None if not isinstance(detail, dict) else detail.get("engine_time_nano")
+            if row["target_id"] is not None and isinstance(stamp, int):
+                keys.append((str(row["target_id"]), str(row["action"]), stamp))
+        return keys
 
     async def held_targets(
         self,

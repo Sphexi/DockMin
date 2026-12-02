@@ -59,7 +59,7 @@ async def test_events_reconnect_with_backoff_resume_from_the_last_event_and_drop
     await events.aclose()
 
     assert [e.actor.id for e in received] == ["e1", "e2", "e3", "e4"]
-    assert sleep.delays == [1.0, 1.0, 2.0]
+    assert sleep.delays == [1.0, 2.0, 4.0]
     assert [r.query.get("since") for r in engine.calls("GET", "/events")] == [
         None,
         str(EVENT_BASE_SECONDS + 2),

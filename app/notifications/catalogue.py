@@ -12,6 +12,7 @@ AUTOMATION_RUN_SUCCEEDED_ACTION: Final = "automation_run_succeeded"
 ENVIRONMENT_UNREACHABLE_ACTION: Final = "environment_unreachable"
 ENVIRONMENT_REACHABLE_ACTION: Final = "environment_reachable"
 DELIVERY_FAILED_ACTION: Final = "notification_delivery_failed"
+CONTAINER_STATE_RECORDER: Final = "container-state-recorder"
 
 _KEY: Final = re.compile(r"[a-z_]{1,64}")
 
@@ -245,6 +246,30 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         "Automation run succeeded",
         frozenset({AUTOMATION_RUN_SUCCEEDED_ACTION}),
         result="success",
+        capped=True,
+    ),
+    EventType(
+        "container_exited",
+        "Container exited unexpectedly",
+        frozenset({"container_exited"}),
+        result="success",
+        subsystem=CONTAINER_STATE_RECORDER,
+        capped=True,
+    ),
+    EventType(
+        "container_unhealthy",
+        "Container turned unhealthy",
+        frozenset({"container_unhealthy"}),
+        result="success",
+        subsystem=CONTAINER_STATE_RECORDER,
+        capped=True,
+    ),
+    EventType(
+        "container_health_recovered",
+        "Container recovered",
+        frozenset({"container_health_recovered"}),
+        result="success",
+        subsystem=CONTAINER_STATE_RECORDER,
         capped=True,
     ),
 )

@@ -347,6 +347,17 @@ NOT_AUDITED: Mapping[str, str] = {
     "app/subsystems/container_updater.py:_Pass.charge_references": (
         "adds image references to the run's in-memory budget; no stored row changes"
     ),
+    "app/subsystems/container_health_watch.py:HealthEventConsumer.watcher_stopped": (
+        "cancels the environment's in-memory queue worker and forgets its cached state; no stored "
+        "row changes"
+    ),
+    "app/subsystems/container_state_recorder.py:ContainerStateRecorder.environment_removed": (
+        "cancels the environment's in-memory writer and reader tasks and forgets its state; no "
+        "stored row changes"
+    ),
+    "app/subsystems/engine_events.py:EngineEventWatchers.reconcile": (
+        "adds the environment id to the hub's in-memory set of watched ids; no stored row changes"
+    ),
     "app/subsystems/webhook_receiver.py:WebhookReceiver.run": (
         "takes the call count a run serves and resets it; the count is bookkeeping, and the "
         "deployments the run makes are recorded by the acting work"

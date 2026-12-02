@@ -36,9 +36,10 @@ from app.main import (
 )
 from app.selfcheck import StartupCheckFailed
 from app.services.activity import SUBSYSTEMS
+from app.subsystems.engine_events import EngineEventWatchers
 from app.version import product_version
 from app.web.security_headers import STARTUP_FAILURE_ATTRIBUTE
-from tests.conftest import serving_app
+from tests.conftest import AttachApp, serving_app
 from tests.job_support import build_job_app
 
 INTERNAL_DETAIL = "db-connection-refused-at-10.0.0.7"
@@ -405,17 +406,20 @@ async def test_a_start_with_secure_cookies_off_warns_once_and_a_start_with_them_
     assert len(logged("cookie_secure_disabled")) == warned
 
 
-async def test_shutdown_closes_the_health_watchers_before_the_scheduler() -> None:
+async def test_shutdown_closes_the_event_watchers_then_their_consumers_before_the_scheduler() -> (
+    None
+):
     order: list[str] = []
     state = SimpleNamespace(
-        health_watchers=Closer("watchers", order),
+        engine_events=Closer("watchers", order),
+        engine_event_consumers=(Closer("consumer", order),),
         scheduler=SimpleNamespace(scheduler=Closer("scheduler", order)),
         database=Closer("database", order),
     )
 
     await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
 
-    assert order == ["watchers", "scheduler", "database"]
+    assert order == ["watchers", "consumer", "scheduler", "database"]
 
 
 async def test_the_built_in_subsystems_are_registered_and_the_watchers_run_only_while_serving(
@@ -437,7 +441,40 @@ async def test_the_built_in_subsystems_are_registered_and_the_watchers_run_only_
         "webhook-receiver": "WebhookReceiver",
     }
     assert set(registered) <= set(SUBSYSTEMS)
-    assert [t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("health-watch")] == []
+    assert [
+        t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("engine-events")
+    ] == []
+
+
+async def test_mode_health_registers_only_the_health_consumer_and_watches_no_idle_environment(
+    app: FastAPI, settings: Settings, provisioned_template: Path
+) -> None:
+    async with serving_app(app, settings, provisioned_template):
+        consumers = [type(c).__name__ for c in app.state.engine_event_consumers]
+        watching = [
+            t
+            for t in asyncio.all_tasks()
+            if (t.get_name() or "").removeprefix("engine-events-").isdigit()
+        ]
+
+    assert settings.engine_events == "health"
+    assert consumers == ["HealthEventConsumer"]
+    assert watching == []
+
+
+async def test_the_default_mode_registers_the_health_snapshot_and_recorder_consumers(
+    attach_app: AttachApp, settings: Settings, provisioned_template: Path
+) -> None:
+    configured = settings.model_copy(update={"engine_events": "all"})
+    application = attach_app(configured)
+
+    async with serving_app(application, configured, provisioned_template):
+        consumers = [type(c).__name__ for c in application.state.engine_event_consumers]
+        hub = application.state.engine_events
+
+    assert Settings.model_fields["engine_events"].default == "all"
+    assert consumers == ["HealthEventConsumer", "SnapshotEventConsumer", "ContainerStateRecorder"]
+    assert isinstance(hub, EngineEventWatchers)
 
 
 async def test_an_extra_subsystem_replaces_the_built_in_of_the_same_name_and_no_other(
@@ -456,7 +493,7 @@ async def test_an_extra_subsystem_replaces_the_built_in_of_the_same_name_and_no_
     assert (replaced, kept) == (("ScriptedRestarter", "ScriptedUpdater"), "ContainerHealthChecker")
 
 
-RUNTIME_PARTS = ("database", "vault", "engine", "registries", "scheduler", "health_watchers")
+RUNTIME_PARTS = ("database", "vault", "engine", "registries", "scheduler", "engine_events")
 STARTUP_ORDER = (
     "encryption_key_loaded",
     "compose_detected",
@@ -710,6 +747,7 @@ async def test_an_unusable_sqlite_temporary_directory_stops_the_start(
 
 RUNTIME_ATTRIBUTES = (
     *RUNTIME_PARTS,
+    "engine_event_consumers",
     "instance_lock",
     "compose_version",
     "served_certificate",

@@ -1,4 +1,34 @@
-The body of a message for each channel kind and the limits each kind imposes. The fields an event carries: [Content](Administration-Notifications#content).
+The fields an event carries and the body of a message for each channel kind, with the limits each kind imposes.
+
+## Content
+
+Every kind reports the same fields of an event. Their order is the order below. A field with no value is left out. Message bodies by kind: [Webhook body](#webhook-body), [Other kinds](#other-kinds).
+
+| Order | Field | Content |
+|---|---|---|
+| Heading | Event type | The key and label of the [event type](Administration-Notifications#event-types) |
+| Heading | Result | `success` or `failure` |
+| 1 | Target | The target type and the target's name ([Target names](#target-names)) |
+| 2 | Environment | The name, when the event has an environment |
+| 3 | Automation | The automation's name, when the event has one |
+| 4 | Actor | The username for a user, `user <id>` for a user that no longer exists, `anonymous` when no user or subsystem acted, or the subsystem name |
+| 5 | Reason | The `reason` detail |
+| 6 | Exit code | The `exit_code` detail, with `, out of memory` added for an out-of-memory kill: `137, out of memory` |
+| 7 | Reference | The `reference` detail |
+| 8 | Image | The `image_before` and `image_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 9 | Digest | The `digest_before` and `digest_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 10 | Role | The `old_role` and `new_role` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
+| 11 | Address | The `address` detail. Sent for sign-in and user events only |
+| 12 | Run | The id of the automation run that wrote the event |
+| 13 | Event | The activity event id. Left out in a test message |
+| After | Time | When the event was recorded, ISO 8601 UTC |
+| After | Link | `<link base URL>/activity/<event id>`, when a link base URL is set |
+
+- Each text field has control characters removed, runs of white space collapsed to one space, and is cut to 160 characters ending in `…`.
+- A name typed by a user is data in every format. It is escaped for the receiver's markup and never interpreted as markup.
+- `://` in Slack, Teams, ntfy, Gotify and email values is broken with an invisible word joiner; the dockmin link is the only live link.
+- A link over 600 characters, or not `http` or `https`, is left out.
+- A message over its kind's budget drops fields, then events from its end ([Fitting a message](#fitting-a-message)).
 
 ## Target names
 
@@ -18,6 +48,7 @@ An activity row's detail is not sent as a whole. Only the keys below are read, a
 |---|---|---|
 | `reason` | Reason | Lower-case letters, digits and underscores, at most 64 characters |
 | `reference` | Reference | Text of at most 512 characters |
+| `exit_code`, `oom_killed` | Exit code | `exit_code`: an integer from 0 to 255, as text of at most three digits. `, out of memory` is added when `oom_killed` is `true` |
 | `image_before`, `image_after` | Image | Text of at most 512 characters each |
 | `digest_before`, `digest_after` | Digest | `sha256:` and 64 lower-case hexadecimal digits |
 | `old_role`, `new_role` | Role | `administrator` or `standard` |
@@ -58,6 +89,7 @@ A webhook channel sends `POST` with `Content-Type: application/json`, compact UT
 
 | `details` key | Content |
 |---|---|
+| `exit_code` | The exit code as text, such as `3`, or `137, out of memory` |
 | `reference` | An image reference |
 | `image_before`, `image_after` | Image ids before and after a change |
 | `digest_before`, `digest_after` | Image digests before and after a change |
@@ -116,6 +148,7 @@ Used by ntfy, Gotify and email. Each event is a block, and blocks are separated 
   Automation: <automation name>
   Actor: <actor>
   Reason: <reason>
+  Exit code: <exit code>
   Reference: <reference>
   Image: <before> → <after>
   Digest: <before> → <after>
@@ -162,7 +195,7 @@ A message over a kind's budget loses optional fields first, then events from its
 | Step | Behaviour |
 |---|---|
 | 1 | A section with more than 10 fields loses fields in drop order until it has 10 (Slack) |
-| 2 | While over budget, one field is dropped at a time in the order `Address`, `Role`, `Digest`, `Image`, `Reference`, `Run`. A field goes from the last event first, then earlier events, before the next field is taken |
+| 2 | While over budget, one field is dropped at a time in the order `Address`, `Role`, `Digest`, `Image`, `Reference`, `Exit code`, `Run`. A field goes from the last event first, then earlier events, before the next field is taken |
 | 3 | When no droppable field is left, events are removed from the end until the message fits. One event always stays |
 | 4 | When one event still does not fit, the not-sent lines are dropped from the end |
 

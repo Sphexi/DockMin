@@ -137,6 +137,38 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `scheduler_housekeeping` | info | The hourly pass removed runs or activity events | `runs_pruned`, `events_removed` |
 | `run_pruning_failed` | error | A step of the hourly pass failed | none |
 
+## Engine events
+
+| Event | Level | Written when | Fields |
+|---|---|---|---|
+| `engine_events_started` | info | A watcher opened an environment's Engine events stream | `environment_id` |
+| `engine_events_stopped` | info | A watcher's stream ended | `environment_id` |
+| `engine_events_failed` | warning | A watcher failed. It restarts after 60 s, doubling to 15 minutes | `environment_id`, `error` (class name) |
+| `engine_events_capacity` | warning | More environments are wanted than the 128 watched. Once until the count falls within the cap | `max_watched` |
+| `engine_events_reconcile_failed` | error | Reading the set of environments to watch failed. The pass repeats after 60 s | `error` |
+| `engine_event_consumer_failed` | warning | A consumer of the events raised. The stream continues. At most one line a minute for each consumer and environment | `consumer`, `error`, `suppressed`: the failures since the last line |
+| `engine_events_health_queue_full` | warning | The health checker's queue of 64 events for an environment was full and an event was dropped. At most one line a minute | `environment_id` |
+| `engine_events_health_expedite_failed` | warning | Moving a health automation's next run forward failed | `environment_id`, `error` |
+| `snapshot_poke_failed` | warning | Requesting a snapshot refresh after events failed. Written with a traceback | `environment_id` |
+| `host_change_recording_capped` | warning | Host-change rows were dropped over the rate or queue limit. At most one line a minute | `environment_id`, `dropped` |
+| `host_change_record_failed` | warning | A host-change row could not be written | `environment_id`, `action`, `error` |
+| `host_change_replay_read_failed` | warning | The rows recorded in the last 180 s could not be read on connecting, so a replay may record a row twice | `environment_id`, `error` |
+| `host_change_services_read_failed` | warning | The environment's Swarm services could not be listed, so task containers are limited by container instead of service | `environment_id`, `error` |
+
+- Event stream losses of a host are logged as `events stream lost` and `events stream refused` with `environment_id` and `reason`. The stream reconnects from 1 s doubling to 60 s.
+- Renamed health checker events, which now cover the environment's stream whether or not a health automation uses it:
+
+| Old name | New name |
+|---|---|
+| `health_watch_started` | `engine_events_started` |
+| `health_watch_stopped` | `engine_events_stopped` |
+| `health_watch_capacity` | `engine_events_capacity` |
+| `health_watch_failed` | `engine_events_failed` |
+| `health_watch_reconcile_failed` | `engine_events_reconcile_failed` |
+| `health_watch_expedite_failed` | `engine_events_health_expedite_failed` |
+| `health_watch_unavailable` | `engine_events_failed` with `error` `EnvironmentUnavailable` |
+- Limits and behaviour: [Engine events](Reference-Limits-Environments#engine-events), [Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes).
+
 ## Activity and object storage
 
 | Event | Level | Written when | Fields |

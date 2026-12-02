@@ -727,6 +727,119 @@ async def test_the_engine_runtime_starts_no_refresh_task_and_closing_it_leaves_n
     await database.aclose()
 
 
+ARCHITECTURE = "aarch64"
+CHANGED_ARCHITECTURE = "x86_64"
+MAX_ARCHITECTURE = 64
+FIRST_OBSERVED, LATER_OBSERVED = 100.0, 200.0
+
+
+async def test_the_architecture_is_stored_once_changes_at_once_and_survives_an_unreachable_host(
+    rig: Rig,
+) -> None:
+    engine = stocked_engine(Architecture=ARCHITECTURE)
+    await rig.add("alpha", engine)
+    first, second = await refreshed_twice(rig, "alpha", after=ONE_MINUTE)
+    steady = await stored_environment(rig, "alpha")
+    engine.route("GET", "/info", json_reply(info_document(Architecture=CHANGED_ARCHITECTURE)))
+    rig.clock.advance(ONE_MINUTE)
+    await rig.service.refresh_one(rig.ids["alpha"])
+    changed = await stored_environment(rig, "alpha")
+    engine.route("GET", "/info", Reply(500))
+    rig.clock.advance(ONE_MINUTE)
+    await rig.service.refresh_one(rig.ids["alpha"])
+    unreachable = await stored_environment(rig, "alpha")
+
+    assert (steady.engine_architecture, steady.last_checked_at) == (ARCHITECTURE, first)
+    assert second != first
+    assert changed.engine_architecture == CHANGED_ARCHITECTURE
+    assert (unreachable.status, unreachable.engine_architecture) == (
+        "unreachable",
+        CHANGED_ARCHITECTURE,
+    )
+
+
+async def test_an_empty_architecture_is_null_and_a_long_one_is_cut(rig: Rig) -> None:
+    await rig.add("alpha", stocked_engine(Architecture=""))
+    await rig.add("beta", stocked_engine(Architecture="a" * (MAX_ARCHITECTURE + 1)))
+
+    await rig.service.refresh_all()
+
+    assert (await stored_environment(rig, "alpha")).engine_architecture is None
+    assert (await stored_environment(rig, "beta")).engine_architecture == "a" * MAX_ARCHITECTURE
+
+
+async def test_the_dashboard_row_carries_the_stored_architecture(rig: Rig) -> None:
+    await rig.add("alpha", stocked_engine(Architecture=ARCHITECTURE))
+    await rig.service.refresh_one(rig.ids["alpha"])
+
+    async with rig.database.session() as db:
+        row = await EnvironmentDashboardRepository(db).get(rig.ids["alpha"])
+
+    assert row is not None
+    assert row.engine_architecture == ARCHITECTURE
+
+
+async def test_a_refresh_records_the_time_it_began_reading_and_forgets_a_deleted_environment(
+    make_rig: Callable[..., Rig],
+) -> None:
+    ticks = iter([FIRST_OBSERVED, LATER_OBSERVED])
+    rig = make_rig(monotonic=lambda: next(ticks))
+    await rig.add("alpha", stocked_engine())
+    never_read = rig.service.last_read_began(rig.ids["alpha"])
+
+    await rig.service.refresh_one(rig.ids["alpha"])
+    first = rig.service.last_read_began(rig.ids["alpha"])
+    await rig.service.refresh_one(rig.ids["alpha"])
+    second = rig.service.last_read_began(rig.ids["alpha"])
+    async with rig.database.session() as db:
+        await db.execute("DELETE FROM environment WHERE id = ?", (rig.ids["alpha"],))
+    await rig.service.refresh_one(rig.ids["alpha"])
+
+    assert (never_read, first, second) == (None, FIRST_OBSERVED, LATER_OBSERVED)
+    assert rig.service.last_read_began(rig.ids["alpha"]) is None
+
+
+@dataclass(slots=True)
+class ReadingService(StubService):
+    began: dict[int, float] = field(default_factory=dict)
+
+    def last_read_began(self, environment_id: int) -> float | None:
+        return self.began.get(environment_id)
+
+
+@pytest.mark.parametrize(
+    ("began", "observed", "poked"),
+    [
+        (None, FIRST_OBSERVED, True),
+        (FIRST_OBSERVED, LATER_OBSERVED, True),
+        (FIRST_OBSERVED, FIRST_OBSERVED, False),
+        (LATER_OBSERVED, FIRST_OBSERVED, False),
+    ],
+)
+async def test_poke_after_skips_a_refresh_that_began_reading_at_or_after_the_observation(
+    began: float | None, observed: float, poked: bool
+) -> None:
+    service = ReadingService(began={} if began is None else {7: began})
+    pokes = SnapshotPokes(service)
+
+    pokes.poke_after(7, observed)
+    await asyncio.sleep(0)
+    await pokes.aclose()
+
+    assert service.polled == ([7] if poked else [])
+
+
+async def test_poke_after_pokes_a_service_that_reports_no_read_times() -> None:
+    service = StubService()
+    pokes = SnapshotPokes(service)
+
+    pokes.poke_after(7, FIRST_OBSERVED)
+    await asyncio.sleep(0)
+    await pokes.aclose()
+
+    assert service.polled == [7]
+
+
 PROJECT_LABEL = "com.docker.compose.project"
 PROJECT_CAP = 2048
 SHORT_BOUND = 0.05

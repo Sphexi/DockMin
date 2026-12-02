@@ -3,6 +3,7 @@
 import os
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 import pytest
 
@@ -39,6 +40,7 @@ from tests.access_support import ADMIN, ENV_A, ENV_B, ENV_B_NAME, STAMP, STANDAR
 from tests.auth_support import ADMIN_ID, STANDARD_ID, FakeClock
 from tests.docker_engine.tls_material import Material, valid_material
 from tests.environment_support import (
+    FACTS,
     LOCAL_ENDPOINT,
     LOCAL_PATH,
     NEW_NAME,
@@ -56,6 +58,7 @@ from tests.stack_support import Rig, seed_stack_row
 
 OTHER_PATH = "/run/other-docker.sock"
 OTHER_ENDPOINT = f"unix://{OTHER_PATH}"
+OTHER_ARCHITECTURE = "aarch64"
 OTHER_HOST = "other.example.test"
 MOVED_PATH = "/run/moved-docker.sock"
 FIRST_SEEDED_ID = 1
@@ -349,6 +352,23 @@ async def test_changing_the_endpoint_retests_clears_the_snapshot_and_drops_the_c
         LOCAL_ENDPOINT,
         OTHER_ENDPOINT,
     )
+
+
+async def test_the_architecture_is_stored_at_creation_and_replaced_by_a_new_endpoint(
+    environments: EnvironmentServices, probes: ScriptedProbes
+) -> None:
+    created = await environments.environments.create(ADMIN, local_spec())
+    probes.result = replace(probes.result, engine=replace(FACTS, architecture=OTHER_ARCHITECTURE))
+    spec = local_spec(
+        name=NEW_NAME,
+        connection=ConnectionInput("unix_socket", OTHER_PATH),
+        reviewed_endpoint=OTHER_ENDPOINT,
+    )
+
+    moved = await environments.environments.update(ADMIN, created.summary.id, spec)
+
+    assert created.summary.engine_architecture == FACTS.architecture
+    assert moved.summary.engine_architecture == OTHER_ARCHITECTURE
 
 
 async def test_changing_the_endpoint_drops_the_check_times_held_in_memory(

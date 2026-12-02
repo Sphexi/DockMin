@@ -10,6 +10,8 @@ from app.db.repositories.user import Role
 
 MAX_DETAIL_CHARS: Final = 512
 MAX_NAME_CHARS: Final = 256
+MAX_EXIT_CODE: Final = 255
+OOM_SUFFIX: Final = ", out of memory"
 
 _REASON: Final = re.compile(r"[a-z0-9_]{1,64}", re.ASCII)
 _DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
@@ -49,6 +51,18 @@ def _address(value: Any) -> str | None:
         return None
 
 
+def _exit_code(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 3:
+        number = int(value)
+    else:
+        return None
+    return str(number) if 0 <= number <= MAX_EXIT_CODE else None
+
+
 _text: Final = _bounded(MAX_DETAIL_CHARS)
 _name: Final = _bounded(MAX_NAME_CHARS)
 _digest: Final = _matching(_DIGEST)
@@ -63,6 +77,7 @@ ALLOWED_DETAIL_KEYS: Final[Mapping[str, tuple[str, _Validator]]] = {
     "old_role": ("role_before", _role),
     "new_role": ("role_after", _role),
     "address": ("address", _address),
+    "exit_code": ("exit_code", _exit_code),
 }
 
 
@@ -95,6 +110,7 @@ class EventDetails:
     role_before: str | None = None
     role_after: str | None = None
     address: str | None = None
+    exit_code: str | None = None
 
 
 def details_of(action: str, detail: Mapping[str, Any] | None) -> EventDetails:
@@ -108,6 +124,8 @@ def details_of(action: str, detail: Mapping[str, Any] | None) -> EventDetails:
         value = validate(detail.get(key))
         if value is not None:
             fields[field] = value
+    if "exit_code" in fields and detail.get("oom_killed") is True:
+        fields["exit_code"] += OOM_SUFFIX
     return EventDetails(**fields)
 
 

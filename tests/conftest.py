@@ -62,6 +62,7 @@ REVERSE_ORDER_OPTION = "--reverse-order"
 DATA_DIR_VAR = f"{ENV_PREFIX}DATA_DIR"
 COMPOSE_BINARY_VAR = f"{ENV_PREFIX}COMPOSE_BINARY"
 DEVELOPMENT_CHECKS_VAR = f"{ENV_PREFIX}DEVELOPMENT_CHECKS"
+ENGINE_EVENTS_VAR = f"{ENV_PREFIX}ENGINE_EVENTS"
 COMPOSE_STUB = Path(__file__).with_name("compose_stub.sh")
 LOOPBACK_NETWORKS = ("127.0.0.0/8", "::1/128")
 TEST_DOMAIN = ".example.test"
@@ -192,6 +193,7 @@ def minimal_env(data_dir: Path, compose_binary: Path) -> dict[str, str]:
         COMPOSE_BINARY_VAR: str(compose_binary),
         DEVELOPMENT_CHECKS_VAR: "true",
         TLS_SELF_SIGNED_VAR: "false",
+        ENGINE_EVENTS_VAR: "health",
     } | CHEAP_ARGON2_ENV
 
 

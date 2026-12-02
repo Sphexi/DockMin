@@ -149,7 +149,7 @@ A channel changed since the confirmation page opened is not deleted: `Changed si
 
 ## Event types
 
-An event type names the activity actions it matches, and optionally a result, an actor type, reasons and an actor subsystem the event must have. A channel subscribes to event types, at most 64 per channel. There are 25 types: the 15 below and the 10 under [Further event types](#further-event-types).
+An event type names the activity actions it matches, and optionally a result, an actor type, reasons and an actor subsystem the event must have. A channel subscribes to event types, at most 64 per channel. There are 28 types: the 15 below and the 13 under [Further event types](#further-event-types).
 
 | Key | Label | Actions matched | Result | Actor subsystem | Raised when |
 |---|---|---|---|---|---|
@@ -176,7 +176,7 @@ An event type names the activity actions it matches, and optionally a result, an
 
 ## Further event types
 
-Types raised by user actions and sign-ins, and by successful automation runs. Each is [capped](#noise-limit).
+Types raised by user actions and sign-ins, by successful automation runs, and by container changes on a host. Each is [capped](#noise-limit).
 
 | Key | Label | Actions matched | Result | Actor type | Reasons | Raised when |
 |---|---|---|---|---|---|---|
@@ -190,8 +190,13 @@ Types raised by user actions and sign-ins, and by successful automation runs. Ea
 | `user_changed` | User or role changed | `user_created`, `user_updated`, `user_enabled`, `user_disabled`, `user_deleted`, `password_reset`, `lockout_cleared`, `sessions_revoked` | `success` | Any | Any | An account is created, changed, enabled, disabled or deleted, its password is reset, its lockout is cleared or its sessions are revoked |
 | `registry_credential_changed` | Registry credential set added, changed or deleted | `registry_credential_created`, `registry_credential_updated`, `registry_credential_deleted` | `success` | Any | Any | A registry credential set is added, changed or deleted |
 | `automation_run_succeeded` | Automation run succeeded | `automation_run_succeeded` | `success` | Any | Any | A run of an automation ends `success` after attempting at least one action. Not for a dry run ([Automation](Operations-Automation#notifications-for-automation-events)) |
+| `container_exited` | Container exited unexpectedly | `container_exited` | `success` | `subsystem` | Any | A container exited with a non-zero code, or was killed for memory, without a requested stop ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)) |
+| `container_unhealthy` | Container turned unhealthy | `container_unhealthy` | `success` | `subsystem` | Any | A container's health check turned `unhealthy` |
+| `container_health_recovered` | Container recovered | `container_health_recovered` | `success` | `subsystem` | Any | A container recorded unhealthy since dockmin started reports `healthy` |
 
 - A removal type is raised for a user's action only. A removal by `container-updater` or another subsystem raises none.
+- A `container_exited` message adds `Exit code` ([Content](Administration-Notifications-Messages#content)).
+- The three container types match only rows written by `container-state-recorder`. The [recording limit](Reference-Activity-Events-Operations#recording-limit) sits in front of the channel limit under [Noise limit](#noise-limit).
 - `sign_in_refused` carries the reason as `Reason`. A refused attempt records no username in a message ([Details sent](Administration-Notifications-Messages#details-sent)).
 - `sign_in_refused`, `user_changed` and `registry_credential_changed` events have no environment and reach every subscribed channel whatever its scope.
 - A `sign_in_refused` or `user_changed` message sends client IP addresses and account names to the configured third-party service.
@@ -248,40 +253,11 @@ When an activity event that matches an enabled channel's subscription is committ
 - The channel page and the activity row show a fixed error text for each failure; no text from the receiver is kept. The codes and texts: [Notification delivery](Troubleshooting-Automation-Notifications#notification-delivery).
 - Every connection to a receiver goes through the outbound address policy. A refused receiver fails the test and the delivery with `address_refused` ([Address policy](Reference-Security#address-policy)).
 
-## Content
-
-Every kind reports the same fields of an event. Their order is the order below. A field with no value is left out. Message bodies by kind: [Webhook body](Administration-Notifications-Messages#webhook-body), [Other kinds](Administration-Notifications-Messages#other-kinds).
-
-| Order | Field | Content |
-|---|---|---|
-| Heading | Event type | The key and label of the [event type](#event-types) |
-| Heading | Result | `success` or `failure` |
-| 1 | Target | The target type and the target's name ([Target names](Administration-Notifications-Messages#target-names)) |
-| 2 | Environment | The name, when the event has an environment |
-| 3 | Automation | The automation's name, when the event has one |
-| 4 | Actor | The username for a user, `user <id>` for a user that no longer exists, `anonymous` when no user or subsystem acted, or the subsystem name |
-| 5 | Reason | The `reason` detail |
-| 6 | Reference | The `reference` detail |
-| 7 | Image | The `image_before` and `image_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
-| 8 | Digest | The `digest_before` and `digest_after` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
-| 9 | Role | The `old_role` and `new_role` details, as `<before> → <after>`, or `before: <value>` or `after: <value>` |
-| 10 | Address | The `address` detail. Sent for sign-in and user events only |
-| 11 | Run | The id of the automation run that wrote the event |
-| 12 | Event | The activity event id. Left out in a test message |
-| After | Time | When the event was recorded, ISO 8601 UTC |
-| After | Link | `<link base URL>/activity/<event id>`, when a link base URL is set |
-
-- Each text field has control characters removed, runs of white space collapsed to one space, and is cut to 160 characters ending in `…`.
-- A name typed by a user is data in every format. It is escaped for the receiver's markup and never interpreted as markup.
-- `://` in Slack, Teams, ntfy, Gotify and email values is broken with an invisible word joiner; the dockmin link is the only live link.
-- A link over 600 characters, or not `http` or `https`, is left out.
-- A message over its kind's budget drops fields, then events from its end ([Fitting a message](Administration-Notifications-Messages#fitting-a-message)).
-
 ## Noise limit
 
 | Item | Behaviour |
 |---|---|
-| Applies to | The 10 types under [Further event types](#further-event-types). The first 15 types are not limited |
+| Applies to | The 13 types under [Further event types](#further-event-types). The first 15 types are not limited |
 | Limit | At most 20 queued, unsent entries for each channel and each limited type |
 | Over the limit | The event is not queued for that channel and is added to the channel's count for its type. The activity row is written as usual. Other types are not affected |
 | Reported | The next message to the channel carries one line `<n> more <label> events not sent` for each counted type. In a webhook body the lines are `not_sent` |

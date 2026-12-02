@@ -42,6 +42,10 @@
     },
     "DetailsBody": {
       "properties": {
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "string"
+        },
         "reference": {
           "title": "Reference",
           "type": "string"

@@ -47,7 +47,7 @@ The page shows what a template sets. An unknown template, a disabled catalogue a
 | Ports, Volumes, Environment variables | One row each, ending with `Filled in` or `Optional`. Rows are described below the table |
 | Labels | Name and value |
 | Settings only an administrator can set | Added capabilities, devices, kernel parameters, security options, host networking, privileged mode, host bind mounts. The notice is described below the table |
-| Create | One row for each environment where the viewer may create, with `Create container` and `Create stack`. The first 50 environments are listed |
+| Create | One row for each environment where the viewer may create, with `Create container` and `Create stack`, and the architecture note. The first 50 environments are listed |
 
 - Port rows show the container port and protocol, the suggested host port (`Docker assigns one` when none) and the description.
 - Volume rows show the path in the container (`(read-only)` when so), the host path (`A named volume` unless the template binds one) and the description.
@@ -57,7 +57,10 @@ The page shows what a template sets. An unknown template, a disabled catalogue a
 - A viewer who may create nowhere reads `You cannot create containers or stacks in any environment, so there is nowhere to create this template. Ask an administrator for access.`
 - The text of the template, except the description and the note, is shown as text.
 - No logo or other resource of the catalogue is loaded.
-- The environment's architecture is not compared with `Published for`; the template is never hidden for it.
+- The Create table gains an `Architecture` column when at least one listed environment has a note. A row reads `not published for <architecture>` when the architecture the environment's Engine reports is not among `Published for`, and `Published` otherwise. The column is absent when no row has a note.
+- No note is shown for an environment whose architecture is not yet stored, or for a template that lists no architecture. The architecture is stored by the first connection test and each snapshot refresh ([Snapshot cache](Usage-Environments-Status#snapshot-cache)); an unreachable refresh keeps the last value. The reported name is read as Docker's platform name: `x86_64` as `amd64`, `aarch64` as `arm64`, `armv7l` and `armhf` as `arm`.
+- Under the table, `A Swarm stack may run on nodes of other architectures.` appears when a Swarm environment has a note.
+- The note is informational. The template is never hidden or blocked for an architecture.
 - The setup guide is a link to the address the catalogue gave. It opens without passing the referrer.
 
 ## Description and note markup
