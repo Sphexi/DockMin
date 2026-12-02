@@ -39,6 +39,7 @@ from app.db.repositories.stack import (
 )
 from app.db.repositories.stack_build_context import ContextWrite
 from app.db.repositories.stack_dismissal import StackDismissalRepository, StoredDismissal
+from app.db.repositories.stack_git_source import StackGitSourceRepository
 from app.db.repositories.team import TeamRepository
 from app.db.repositories.user import UserRepository
 from app.docker_engine.client import EngineClient
@@ -144,6 +145,7 @@ from app.services.stack_views import (
     FilesPanel,
     FileView,
     ForgetConfirmation,
+    GitSourceView,
     ManagedStackName,
     RedeployConfirmation,
     RemoveConfirmation,
@@ -405,7 +407,9 @@ class StackQueryService:
         dismissals: StackDismissalRepository,
         poke: Callable[[int], None] | None = None,
         self_identity: SelfIdentitySource | None = None,
+        git_sources: StackGitSourceRepository | None = None,
     ) -> None:
+        self._git_sources = git_sources
         self._dismissals = dismissals
         self._self_identity = self_identity or no_identity
         self._authoriser = authoriser
@@ -962,6 +966,7 @@ class StackQueryService:
         declared = await asyncio.to_thread(_declared_services, stack.compose_file)
         services, hidden, available, members = await self._services(actor, stack, declared)
         holder = self._locks.holder_of(stack_key(environment_id, name))
+        can_write = await self._may_write(actor, environment_id, name)
         return StackDetail(
             row=_row_of(stack, members if available else None),
             stack_id=stack.id,
@@ -975,7 +980,7 @@ class StackQueryService:
             services=services,
             hidden_containers=hidden,
             containers_available=available,
-            can_write=await self._may_write(actor, environment_id, name),
+            can_write=can_write,
             can_manage=actor.is_administrator,
             environment_name=environment.name,
             busy=None if holder is None else self.describe_busy(ObjectBusy(holder), actor),
@@ -984,6 +989,36 @@ class StackQueryService:
             contexts=(
                 await context_views(self._stacks.contexts, stack) if actor.is_administrator else ()
             ),
+            git=await self._git_view(stack, can_write),
+        )
+
+    async def git_source(
+        self, actor: Principal, environment_id: int, name: str
+    ) -> GitSourceView | None:
+        """Return a stack's Git source for a reader, from stored rows only; no host is contacted."""
+        stack = await self.require_stack(actor, environment_id, name, "read")
+        return await self._git_view(stack, await self._may_write(actor, environment_id, name))
+
+    async def _git_view(self, stack: StoredStack, can_write: bool) -> GitSourceView | None:
+        if self._git_sources is None:
+            return None
+        source = await self._git_sources.get(stack.id)
+        if source is None:
+            return None
+        return GitSourceView(
+            repository=source.repository_url,
+            ref_kind=source.ref_kind,
+            ref=source.ref,
+            compose_path=source.compose_path,
+            stored_commit=source.stored_commit,
+            deployed_commit=source.deployed_commit,
+            last_checked_at=source.last_checked_at,
+            last_check_code=source.last_check_code,
+            updated_at=source.updated_at,
+            pinned=source.ref_kind == "commit",
+            remote_commit=source.remote_commit,
+            has_token=source.has_token,
+            username=source.username if can_write else None,
         )
 
     async def files_panel(self, actor: Principal, environment_id: int, name: str) -> FilesPanel:

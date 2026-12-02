@@ -88,6 +88,17 @@
         {{ target_rows(state.target_names, state.target_kind, info.name, environment.id if environment else "", none, max_target_names) }}
       </div>
       {% endif %}
+      {% set pattern_kinds = kinds|select("in", ["container_pattern", "stack_pattern", "service_pattern"])|list %}
+      {% if pattern_kinds %}
+      {% set pattern_help = "Up to " ~ max_patterns ~ " patterns, separated by spaces or commas, each up to " ~ max_pattern_length ~ " characters. * stands for any run of characters, including none, and ? for exactly one. A pattern matches a whole name: web-* matches web-1 but not my-web-1. Each pattern needs a character besides * and ?. Names are matched on every run, so objects created later are included."
+        ~ (" A container pattern uses letters, digits, underscores, periods and hyphens." if "container_pattern" in kinds else "")
+        ~ (" A stack pattern uses letters, digits, underscores and hyphens, and ignores case." if "stack_pattern" in kinds else "")
+        ~ (" A service pattern uses letters, digits, underscores and hyphens." if "service_pattern" in kinds else "")
+        ~ (" A service pattern needs a Swarm manager." if "service_pattern" in kinds else "") %}
+      <div class="target-section" data-target-section="{{ pattern_kinds|join(' ') }}">
+        {{ form_field("target_patterns", "Name patterns", value=state.target_patterns, help=pattern_help) }}
+      </div>
+      {% endif %}
       {% if "labels" in kinds or offers_service_labels %}
       {% set label_sections = ["labels"] if "labels" in kinds else [] %}
       {% if offers_service_labels %}{% set label_sections = label_sections + ["service_labels"] %}{% endif %}

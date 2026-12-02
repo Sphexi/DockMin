@@ -8,6 +8,7 @@
 {% endcall %}
 
 {% call list_bar(list_count(total, "template", filtered=filtered)) %}
+<a class="btn" href="{{ route_path('custom_template_list') }}">Custom templates</a>
 {% if can_add %}
 <a class="btn" href="{{ route_path('template_catalogues') }}">Template catalogues</a>
 {% endif %}

@@ -5,19 +5,23 @@ from typing import ClassVar, Final, Literal
 
 from pydantic import Field
 
+from app.auth.errors import ValidationFailed
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.db.repositories.stack import StackKind
 from app.db.repositories.webhook import WebhookRepository
 from app.scheduler.model import RunFailed, RunResult
-from app.subsystems.base import RuleParameters, RunContext
+from app.self_identity import SelfIdentitySource
+from app.services.git_sync import StackGitFetcher
+from app.subsystems.base import RuleParameters, RunContext, SubsystemDeps
 from app.subsystems.container_updater import (
     ContainerUpdater,
     PassSettings,
     UpdaterParameters,
     run_pass,
 )
-from app.subsystems.selectors import SelectorKind
+from app.subsystems.selectors import SelectorKind, StackTarget, parse_selector_text
+from app.subsystems.stack_git_syncer import GitSyncFetcher, sync_names
 
 NAME: Final = "webhook-receiver"
 TRIGGER: Final = "webhook"
@@ -27,7 +31,7 @@ TOKEN_REVOKED: Final = "token_revoked"
 class WebhookParameters(RuleParameters):
     """What a call does to the rule's targets and how it watches the result."""
 
-    action: Literal["update", "redeploy"] = "update"
+    action: Literal["update", "redeploy", "sync"] = "update"
     verify_seconds: int = Field(30, ge=0, le=300)
     require_healthy: bool = True
 
@@ -43,6 +47,16 @@ class WebhookReceiver(ContainerUpdater):
     max_concurrent_runs: ClassVar[int | None] = 3
     target_kinds: ClassVar[frozenset[SelectorKind]] = frozenset({"container", "stack", "service"})
     stack_kinds: ClassVar[frozenset[StackKind]] = frozenset({"compose", "swarm"})
+
+    def __init__(
+        self,
+        deps: SubsystemDeps,
+        *,
+        self_identity: SelfIdentitySource | None = None,
+        fetcher: StackGitFetcher | None = None,
+    ) -> None:
+        super().__init__(deps, self_identity=self_identity)
+        self._sync_fetcher = GitSyncFetcher(deps, fetcher)
 
     async def run(self, context: RunContext) -> RunResult:
         """Update or redeploy the rule's targets; a call's count and address join the detail."""
@@ -60,6 +74,8 @@ class WebhookReceiver(ContainerUpdater):
                 )
             pending = await webhooks.take_pending(rule.id)
             detail = {"calls": pending.calls, "caller_address": pending.caller_address}
+        if params.action == "sync":
+            return await self._sync(context, detail)
         settings = PassSettings(
             subsystem=NAME,
             trigger=TRIGGER,
@@ -81,4 +97,24 @@ class WebhookReceiver(ContainerUpdater):
             cursors=self._cursors,
             self_identity=self._self_identity,
             settings=settings,
+        )
+
+    async def _sync(self, context: RunContext, detail: dict[str, DetailValue]) -> RunResult:
+        rule, environment_id = context.rule_scope()
+        try:
+            selector = parse_selector_text(rule.target_selector, self.target_kinds)
+        except ValidationFailed:
+            raise RunFailed("selector_invalid", "The automation's target is not valid.") from None
+        if not isinstance(selector, StackTarget):
+            raise RunFailed("selector_invalid", "The automation's target is not valid.")
+        return await sync_names(
+            context,
+            self._deps,
+            self._sync_fetcher.get(),
+            self._self_identity,
+            environment_id,
+            selector.names,
+            dynamic=False,
+            matched=len(selector.names),
+            extra=detail,
         )

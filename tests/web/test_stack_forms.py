@@ -27,7 +27,7 @@ from tests.stack_support import (  # noqa: F401
 )
 from tests.web.environment_support import World, filled, rows
 from tests.web.flash_support import flash_texts, land, location
-from tests.web.helpers import form_values
+from tests.web.helpers import form_values as page_form_values
 from tests.web.registry_support import visible_text
 
 pytestmark = pytest.mark.usefixtures("stopped_stack_jobs")
@@ -47,6 +47,11 @@ BUILD_FILE = "services:\n  a:\n    build: .\n    image: x\n"
 SECRET_ROW = variable_fields(("TOKEN", SECRET_SENTINEL, True))
 OVERSIZE_FILE = b"#" * (MAX_COMPOSE_BYTES + 1)
 UPLOAD = "compose_upload"
+
+
+def form_values(html: str) -> dict[str, str]:
+    """Return the fields of the first form; the create page also has a repository form."""
+    return page_form_values(html.split('id="git-create-heading"')[0])
 
 
 async def failures(world: World) -> list[tuple[str, str, str]]:
@@ -675,7 +680,7 @@ FIXED_NAMES = ("new", "adopt")
 MALFORMED_NAMES = ("Bad", "has.dot", "-dash", "x" * 64, "a%2Fb", "%2E%2E")
 STREAMED_UPLOAD = "/contexts/-/upload"
 STREAMED_IMPORT = "/stacks/-/import"
-POST_ROUTES, GET_ROUTES = 27, 21
+POST_ROUTES, GET_ROUTES = 31, 24
 DISMISSAL_ROUTES = {
     f"{ROUTE_PREFIX}/-/unmanaged/{{project}}/dismiss",
     f"{ROUTE_PREFIX}/-/unmanaged/{{project}}/restore",

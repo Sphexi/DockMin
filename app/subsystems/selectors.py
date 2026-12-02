@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Annotated, ClassVar, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
@@ -32,20 +33,36 @@ from app.services.stack_deploy import in_project
 from app.services.stack_document import SWARM_STACK_NAME
 
 type SelectorKind = Literal[
-    "container", "stack", "labels", "environment", "service", "service_labels"
+    "container",
+    "stack",
+    "labels",
+    "environment",
+    "service",
+    "service_labels",
+    "container_pattern",
+    "stack_pattern",
+    "service_pattern",
 ]
 
 CONTAINER_KINDS: Final[frozenset[SelectorKind]] = frozenset(
     {"container", "stack", "labels", "environment"}
 )
-ALL_KINDS: Final[frozenset[SelectorKind]] = CONTAINER_KINDS | {"service", "service_labels"}
+PATTERN_KINDS: Final[frozenset[SelectorKind]] = frozenset(
+    {"container_pattern", "stack_pattern", "service_pattern"}
+)
+SERVICE_KINDS: Final[frozenset[SelectorKind]] = frozenset({"service", "service_labels"})
+ALL_KINDS: Final[frozenset[SelectorKind]] = CONTAINER_KINDS | SERVICE_KINDS | PATTERN_KINDS
 SELECTOR_FIELD: Final = "target_selector"
 MAX_SELECTOR_BYTES: Final = 4096
 MAX_TARGET_NAMES: Final = 20
+MAX_PATTERNS: Final = 8
+MAX_PATTERN_LENGTH: Final = 128
 DESCRIBED_NAMES: Final = 3
 MAX_LABEL_TERMS: Final = 8
 MAX_LABEL_KEY: Final = 128
 MAX_LABEL_VALUE: Final = 256
+PATTERN_MATCHES_ALL: Final = "Use Every container in the environment instead."
+PATTERN_NEEDS_LITERAL: Final = "Name at least one character."
 UNREADABLE_TARGET: Final = "Unreadable target"
 NOT_VALID: Final = "Choose a valid target."
 TOO_LARGE: Final = "Use at most 4 KiB."
@@ -54,6 +71,7 @@ COMPOSE_ONLY: Final = "This automation works on Compose stacks."
 NOT_SWARM: Final = "This environment is not a Swarm manager."
 UNVERIFIED: Final = "The environment is unreachable; the target could not be checked."
 
+_STAR_RUN: Final = re.compile(r"\*{2,}")
 _CONTAINER_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -130,6 +148,62 @@ class ServiceTarget(_Named):
     )
 
 
+class _Patterned(_Target):
+    """A target that lists name patterns, sorted and without repeats.
+
+    `*` stands for any run of characters, including none, and `?` for exactly one.
+    """
+
+    patterns: tuple[str, ...]
+    PATTERN_CHARS: ClassVar[re.Pattern[str]]
+    PATTERN_MESSAGE: ClassVar[str]
+    NO_LITERAL_MESSAGE: ClassVar[str] = PATTERN_NEEDS_LITERAL
+    FOLDED: ClassVar[bool] = False
+
+    @field_validator("patterns")
+    @classmethod
+    def _patterns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for text in value:
+            if cls.PATTERN_CHARS.fullmatch(text) is None:
+                raise ValueError(cls.PATTERN_MESSAGE)
+            if not text.strip("*?"):
+                raise ValueError(cls.NO_LITERAL_MESSAGE)
+        unique = tuple(sorted({_STAR_RUN.sub("*", text) for text in value}))
+        if cls.FOLDED and len({text.lower() for text in unique}) != len(unique):
+            raise ValueError("Name each pattern once.")
+        if not 1 <= len(unique) <= MAX_PATTERNS:
+            raise ValueError(f"Use 1 to {MAX_PATTERNS} patterns.")
+        return unique
+
+
+class ContainerPatternTarget(_Patterned):
+    """The containers whose names match any of these patterns, resolved on every run."""
+
+    kind: Literal["container_pattern"] = "container_pattern"
+    PATTERN_CHARS = re.compile(rf"[A-Za-z0-9_.*?-]{{1,{MAX_PATTERN_LENGTH}}}")
+    PATTERN_MESSAGE = (
+        "Use letters, digits, underscores, periods, hyphens, * and ?, up to 128 characters."
+    )
+    NO_LITERAL_MESSAGE = PATTERN_MATCHES_ALL
+
+
+class StackPatternTarget(_Patterned):
+    """The managed stacks whose names match any of these patterns, ignoring case."""
+
+    kind: Literal["stack_pattern"] = "stack_pattern"
+    PATTERN_CHARS = re.compile(rf"[A-Za-z0-9_*?-]{{1,{MAX_PATTERN_LENGTH}}}")
+    PATTERN_MESSAGE = "Use letters, digits, underscores, hyphens, * and ?, up to 128 characters."
+    FOLDED = True
+
+
+class ServicePatternTarget(_Patterned):
+    """The Swarm services whose names match any of these patterns, resolved on every run."""
+
+    kind: Literal["service_pattern"] = "service_pattern"
+    PATTERN_CHARS = re.compile(rf"[A-Za-z0-9_*?-]{{1,{MAX_PATTERN_LENGTH}}}")
+    PATTERN_MESSAGE = "Use letters, digits, underscores, hyphens, * and ?, up to 128 characters."
+
+
 class _Labelled(_Target):
     labels: Terms
 
@@ -171,7 +245,10 @@ class EnvironmentTarget(_Target):
 
 
 type NamedSelector = ContainerTarget | StackTarget | ServiceTarget
-type Selector = NamedSelector | LabelsTarget | ServiceLabelsTarget | EnvironmentTarget
+type PatternSelector = ContainerPatternTarget | StackPatternTarget | ServicePatternTarget
+type Selector = (
+    NamedSelector | PatternSelector | LabelsTarget | ServiceLabelsTarget | EnvironmentTarget
+)
 
 _ADAPTER: Final[TypeAdapter[Selector]] = TypeAdapter(
     Annotated[
@@ -180,7 +257,10 @@ _ADAPTER: Final[TypeAdapter[Selector]] = TypeAdapter(
         | LabelsTarget
         | EnvironmentTarget
         | ServiceTarget
-        | ServiceLabelsTarget,
+        | ServiceLabelsTarget
+        | ContainerPatternTarget
+        | StackPatternTarget
+        | ServicePatternTarget,
         Field(discriminator="kind"),
     ]
 )
@@ -219,6 +299,12 @@ def canonical(selector: Selector) -> str:
     match selector:
         case ContainerTarget(names=names) | StackTarget(names=names) | ServiceTarget(names=names):
             data = {"kind": selector.kind, "names": list(names)}
+        case (
+            ContainerPatternTarget(patterns=patterns)
+            | StackPatternTarget(patterns=patterns)
+            | ServicePatternTarget(patterns=patterns)
+        ):
+            data = {"kind": selector.kind, "patterns": list(patterns)}
         case LabelsTarget(labels=terms) | ServiceLabelsTarget(labels=terms):
             data = {"kind": selector.kind, "labels": [[key, value] for key, value in terms]}
         case EnvironmentTarget():
@@ -235,6 +321,12 @@ def describe(selector: Selector) -> str:
             return _list_words("Stack", "Stacks", names)
         case ServiceTarget(names=names):
             return _list_words("Swarm service", "Swarm services", names)
+        case ContainerPatternTarget(patterns=patterns):
+            return _pattern_words("Containers", patterns)
+        case StackPatternTarget(patterns=patterns):
+            return _pattern_words("Stacks", patterns)
+        case ServicePatternTarget(patterns=patterns):
+            return _pattern_words("Swarm services", patterns)
         case LabelsTarget(labels=terms):
             return "Containers labelled " + ", ".join(term_text(term) for term in terms)
         case ServiceLabelsTarget(labels=terms):
@@ -249,6 +341,10 @@ def _list_words(one: str, many: str, names: Sequence[str]) -> str:
     shown = ", ".join(names[:DESCRIBED_NAMES])
     rest = len(names) - DESCRIBED_NAMES
     return f"{many} {shown}" + (f" and {rest} more" if rest > 0 else "")
+
+
+def _pattern_words(many: str, patterns: Sequence[str]) -> str:
+    return f"{many} matching " + ", ".join(patterns)
 
 
 def describe_stored(text: str) -> str:
@@ -273,12 +369,71 @@ def matches(selector: Selector, *, name: str, labels: Mapping[str, str]) -> bool
             return name in wanted
         case StackTarget(names=wanted):
             return any(in_project(labels, canonical_stack_key(each)) for each in wanted)
+        case ContainerPatternTarget():
+            return pattern_matches(selector, name)
+        case StackPatternTarget():
+            project = labels.get(COMPOSE_PROJECT_LABEL)
+            return bool(project) and pattern_matches(selector, project or "")
         case LabelsTarget(labels=terms):
             return carries(terms, labels)
         case EnvironmentTarget():
             return True
-        case ServiceTarget() | ServiceLabelsTarget():
+        case ServiceTarget() | ServiceLabelsTarget() | ServicePatternTarget():
             return False
+
+
+_ASCII_FOLD: Final = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+@dataclass(frozen=True, slots=True)
+class PatternMatcher:
+    """Name patterns matched against a whole name in linear time per pattern."""
+
+    patterns: tuple[str, ...]
+    fold_case: bool = False
+
+    def matches(self, name: str) -> bool:
+        if self.fold_case:
+            name = name.translate(_ASCII_FOLD)
+        return any(
+            _glob_matches(pattern.translate(_ASCII_FOLD) if self.fold_case else pattern, name)
+            for pattern in self.patterns
+        )
+
+
+def compile_patterns(patterns: Sequence[str], *, fold_case: bool = False) -> PatternMatcher:
+    """Return a matcher that tests a whole name against any of the patterns."""
+    return PatternMatcher(tuple(patterns), fold_case)
+
+
+def _glob_matches(pattern: str, name: str) -> bool:
+    p = n = 0
+    star = -1
+    resume = 0
+    while n < len(name):
+        if p < len(pattern) and pattern[p] == "*":
+            star = p
+            resume = n
+            p += 1
+        elif p < len(pattern) and (pattern[p] == "?" or pattern[p] == name[n]):
+            p += 1
+            n += 1
+        elif star >= 0:
+            resume += 1
+            n = resume
+            p = star + 1
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
+
+
+def pattern_matches(selector: PatternSelector, name: str) -> bool:
+    """Report whether a decoded object name, stack names ignoring case, matches the patterns."""
+    return compile_patterns(
+        selector.patterns, fold_case=isinstance(selector, StackPatternTarget)
+    ).matches(name)
 
 
 def carries(terms: Terms, labels: Mapping[str, str]) -> bool:
@@ -363,7 +518,8 @@ async def authorise_selector(
     ValidationFailed when a stack is of a kind not in `stack_kinds`, or, with
     `refuse_compose_managed`, a container belongs to a Compose project; each is said only to a
     principal who may write to the object. ValidationFailed also when a service, or services
-    selected by labels, is the target in an environment that is not a Swarm manager.
+    selected by labels or by pattern, is the target in an environment that is not a Swarm manager.
+    Patterns, like labels, are checked per object on each run and not when saved.
     """
     match selector:
         case ContainerTarget(names=names):
@@ -410,10 +566,10 @@ async def authorise_selector(
                     await authoriser.require_access(
                         principal, ResourceKey(environment_id, "service", located.id), "write"
                     )
-        case ServiceLabelsTarget():
+        case ServiceLabelsTarget() | ServicePatternTarget():
             if (await hosts.environment(environment_id)).type != "swarm":
                 raise ValidationFailed({SELECTOR_FIELD: NOT_SWARM})
-        case LabelsTarget() | EnvironmentTarget():
+        case LabelsTarget() | EnvironmentTarget() | ContainerPatternTarget() | StackPatternTarget():
             return
 
 

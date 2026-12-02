@@ -44,6 +44,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Status](https://github.com/Sphexi/DockMin/wiki/Usage-Environments-Status) | Environment status, supported versions and the environment page |
 | [Containers](https://github.com/Sphexi/DockMin/wiki/Usage-Containers) | Container list, container page, ownership |
 | [Lifecycle](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Lifecycle) | Start, stop, restart, remove, batch actions and busy containers |
+| [Files](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Files) | Browse a container's files and download a file or directory |
 | [Logs and stats](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Logs-and-Stats) | Container logs and statistics |
 | [Terminal](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Terminal) | Terminal and attach to a container |
 | [Create](https://github.com/Sphexi/DockMin/wiki/Usage-Containers-Create) | Create a container: form fields and restrictions |
@@ -60,6 +61,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Variables and files](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Variables-and-Files) | Stack variables, secret variables and companion files |
 | [Builds](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Builds) | Image builds in a stack |
 | [Deploy](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Deploy) | Deploy, redeploy, restart, logs and operation progress |
+| [Git](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Git) | Compose stacks from a Git repository: ref kinds, pull, source, sync |
 | [Adopt](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Adopt) | Adopt a Compose project started outside dockmin |
 | [Swarm](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm) | Swarm stacks: list, access, logs, reconstruct from the cluster |
 | [Lifecycle](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Lifecycle) | Create, deploy, redeploy, remove, forget and adopt a Swarm stack |
@@ -95,6 +97,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Log exporter](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Log-Exporter) | container-log-exporter |
 | [Webhooks](https://github.com/Sphexi/DockMin/wiki/Operations-Webhooks) | Webhook triggers for automations |
 | [Templates](https://github.com/Sphexi/DockMin/wiki/Operations-Templates) | Application templates and creating objects from them |
+| [Custom](https://github.com/Sphexi/DockMin/wiki/Operations-Templates-Custom) | Custom stack templates, sharing and templates from a repository |
 | [Teams and users](https://github.com/Sphexi/DockMin/wiki/Usage-Teams-and-Users) | Users, accounts, tokens, sign-in lock, teams |
 | [Access platform](https://github.com/Sphexi/DockMin/wiki/Usage-Teams-and-Users-Access-Platform) | Sign-in through a trusted access platform |
 | [Access control](https://github.com/Sphexi/DockMin/wiki/Usage-Access-Control) | Roles, ownership and access rules in one place |
@@ -175,6 +178,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Compose file](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Compose-File) | Compose file names, checks, refusals and collisions |
 | [Variables and files](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Variables-and-Files) | Variables, secrets, companion files and image credentials |
 | [Builds](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Builds) | Build refusals, contexts and Dockerfile rules |
+| [Git](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Git) | Git source fetch failures, `git_*` codes and stack rules |
 | [Swarm](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Swarm) | Swarm stack errors, names, checks and lifecycle |
 | [Swarm file](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Swarm-File) | Swarm stack file translation, refused keys and objects |
 | [Swarm](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Swarm) | Swarm messages |

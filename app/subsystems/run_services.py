@@ -115,6 +115,7 @@ def run_services(
             inspector,
             context.activity,
             self_identity,
+            git_slots=deps.git_slots,
         )
         stack_service = stack_parts.actions if stacks else None
         swarm_stack_actions = stack_parts.swarm_actions if swarm else None

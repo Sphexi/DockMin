@@ -524,3 +524,44 @@ async def test_a_standard_user_refused_with_404_parity_still_has_a_user_id_on_th
     standard_line, anonymous_line = logged("http_request")
     assert (standard_line["status"], standard_line["user_id"]) == (404, STANDARD_ID)
     assert anonymous_line["user_id"] is None
+
+
+def test_a_scoped_secret_is_redacted_inside_the_block_and_not_after(scrubber: Scrubber) -> None:
+    with scrubber.scoped_secret("tok-123"):
+        inside = scrubber.scrub_text("failed with tok-123 in the line")
+    after = scrubber.scrub_text("failed with tok-123 in the line")
+
+    assert inside == "failed with [REDACTED] in the line"
+    assert after == "failed with tok-123 in the line"
+
+
+def test_a_scoped_secret_is_removed_when_the_block_raises(scrubber: Scrubber) -> None:
+    with pytest.raises(RuntimeError), scrubber.scoped_secret("tok-123"):
+        raise RuntimeError
+
+    assert scrubber.scrub_text("tok-123") == "tok-123"
+
+
+def test_overlapping_scoped_secrets_of_one_value_stay_redacted_until_the_last_ends(
+    scrubber: Scrubber,
+) -> None:
+    with scrubber.scoped_secret("tok-123"):
+        with scrubber.scoped_secret("tok-123"):
+            pass
+        still = scrubber.scrub_text("tok-123")
+    assert still == "[REDACTED]"
+    assert scrubber.scrub_text("tok-123") == "tok-123"
+
+
+def test_a_scoped_secret_never_removes_a_registered_one(scrubber: Scrubber) -> None:
+    scrubber.register_secret("key-material")
+
+    with scrubber.scoped_secret("key-material"):
+        pass
+
+    assert scrubber.scrub_text("key-material") == "[REDACTED]"
+
+
+def test_a_scoped_secret_ignores_an_empty_value(scrubber: Scrubber) -> None:
+    with scrubber.scoped_secret(""):
+        assert scrubber.scrub_text("plain text") == "plain text"

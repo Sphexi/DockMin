@@ -15,7 +15,7 @@ from app.services.access import ResourceKey
 from app.services.activity import ActivityRecorder, UserActor
 from app.services.object_locks import LockHolder, ObjectKey
 from app.services.resource_controls import ControlSpec
-from app.subsystems.selectors import NOT_OFFERED
+from app.subsystems.selectors import NOT_OFFERED, NOT_SWARM
 from app.subsystems.stack_restarter import StackRestarter
 from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD, digest_of
 from tests.automation_support import STACK_RESTARTER, Subject, counts, detail_of
@@ -966,3 +966,124 @@ async def test_a_swarm_stack_saves_as_a_target_and_a_service_label_selector_is_s
         subsystem.parse_selector(json.dumps(labels))
 
     assert refused.value.fields["target_selector"] == NOT_OFFERED
+
+
+def pattern(kind: str, *patterns: str) -> dict[str, Any]:
+    return {"kind": kind, "patterns": list(patterns)}
+
+
+async def test_a_container_pattern_restarts_every_match_and_a_stack_pattern_every_managed_stack(
+    restarter: Subject, record: Path
+) -> None:
+    restarter.host.add(WEB_ID, "api-web")
+    restarter.host.add(DB_ID, "api-db")
+    restarter.host.add(CACHE_ID, "cache")
+    await seed_shop(restarter, record)
+    _, containers = await restarter.rule(pattern("container_pattern", "api-*"), name="by-name")
+    _, stacks = await restarter.rule(pattern("stack_pattern", "SH*"), name="by-stack")
+
+    by_name = await restarter.run(containers)
+    by_stack = await restarter.run(stacks)
+
+    assert (by_name.outcome, by_name.attempted) == ("success", 2)
+    assert sorted(restarter.restarted()) == sorted([DB_ID, WEB_ID])
+    detail = counts(by_name)
+    assert (detail["restarted"], detail["target_kind"], detail["matched"]) == (
+        2,
+        "container_pattern",
+        2,
+    )
+    assert sorted(str(detail["targets"]).split(", ")) == ["api-db", "api-web"]
+    assert counts(by_stack)["matched"] == 1
+    assert verbs(record) == EXPECTED_ORDER
+
+
+async def test_a_pattern_that_matches_nothing_the_owner_can_see_skips_the_run_with_no_match(
+    restarter: Subject, record: Path
+) -> None:
+    restarter.host.add(WEB_ID, "web")
+    await seed_shop(restarter, record, owner_user_id=PEER_ID)
+    _, none = await restarter.rule(pattern("container_pattern", "zzz*"))
+    _, hidden = await restarter.rule(
+        pattern("container_pattern", "we*"), owner=STANDARD.user_id, name="hidden"
+    )
+    _, stacks = await restarter.rule(pattern("stack_pattern", "zzz*"), name="no-stack")
+    _, unseen = await restarter.rule(
+        pattern("stack_pattern", "sh*"), owner=STANDARD.user_id, name="unseen"
+    )
+
+    results = [await restarter.run(job) for job in (none, hidden, stacks, unseen)]
+
+    assert [(each.outcome, each.reason) for each in results] == [("skipped", "no_match")] * 4
+    assert all(counts(each) == {"matched": 0} for each in results)
+    assert restarter.host.mutations() == []
+
+
+async def test_a_container_pattern_counts_unwritable_matches_and_defers_past_the_examined_cap(
+    restarter: Subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restarter.host.add(WEB_ID, "m-mine")
+    restarter.host.add(DB_ID, "m-read-only")
+    restarter.host.add(CACHE_ID, "m-hidden")
+    await restarter.grant(WEB_ID, STANDARD.user_id)
+    await restarter.grant(DB_ID, PEER_ID, is_public=True, access_level="read")
+    await restarter.grant(CACHE_ID, PEER_ID)
+    _, job = await restarter.rule(pattern("container_pattern", "m-*"), owner=STANDARD.user_id)
+
+    result = await restarter.run(job)
+
+    assert restarter.restarted() == [WEB_ID]
+    assert (counts(result)["matched"], counts(result)["not_permitted"]) == (2, 1)
+
+    import app.subsystems.stack_restarter as module
+
+    monkeypatch.setattr(module, "MAX_EXAMINED", 1)
+    restarter.advance(SETTLE_SECONDS * 60)
+    capped = await restarter.run(job)
+
+    assert (counts(capped)["matched"], counts(capped)["deferred"]) == (2, 1)
+
+
+async def test_a_service_pattern_and_a_swarm_stack_pattern_act_through_the_named_paths(
+    swarm_restarter: Subject,
+) -> None:
+    ids = await seed_swarm_shop(swarm_restarter)
+    _, services = await swarm_restarter.rule(pattern("service_pattern", "shop_a*"), name="svc")
+    _, stacks = await swarm_restarter.rule(pattern("stack_pattern", "SHOP*"), name="stk")
+    _, none = await swarm_restarter.rule(pattern("service_pattern", "zzz*"), name="none")
+
+    by_service = await swarm_restarter.run(services)
+    by_stack = await swarm_restarter.run(stacks, dry=True)
+    nothing = await swarm_restarter.run(none)
+
+    assert counts(by_service)["matched"] == 1
+    assert update_calls(swarm_restarter) == [f"POST /services/{ids['api']}/update"]
+    assert (counts(by_stack)["matched"], counts(by_stack)["services"]) == (1, 2)
+    assert (nothing.outcome, nothing.reason) == ("skipped", "no_match")
+
+
+async def test_the_preview_names_what_each_kind_matches_and_a_service_pattern_is_refused_off_swarm(
+    restarter: Subject, record: Path
+) -> None:
+    restarter.host.add(WEB_ID, "api-web")
+    await seed_shop(restarter, record)
+    handler = restarter.subsystem
+
+    async def names(selector: dict[str, Any], viewer: Any = ADMIN) -> tuple[str, ...]:
+        preview = await handler.preview_targets(viewer, ENV_A, json.dumps(selector))
+        assert preview is not None
+        return preview.names
+
+    assert await names(pattern("container_pattern", "api-*")) == ("api-web",)
+    assert await names(pattern("container_pattern", "api-*"), STANDARD) == ()
+    assert await names(pattern("stack_pattern", "SH*")) == (SHOP,)
+    assert await names(container("api-web")) == ("api-web",)
+    assert await names(stack()) == (SHOP,)
+    with pytest.raises(ValidationFailed) as refused:
+        await handler.authorise_target(
+            ADMIN,
+            ENV_A,
+            handler.parse_selector(json.dumps(pattern("service_pattern", "web*"))),
+            restarter.rig.access.authoriser,
+        )
+    assert refused.value.fields["target_selector"] == NOT_SWARM

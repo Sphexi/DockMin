@@ -29,7 +29,8 @@ The Stacks count of the environment list counts a name once, whichever kind or k
 | Content | One Compose file (at most 128 KiB), up to 100 variables, up to 20 [companion files](Usage-Stacks-Variables-and-Files#companion-files) and, for a Compose stack, up to 32 [build contexts](Usage-Stacks-Builds#build-contexts) |
 | Origin | `Created here`, or `Adopted` from a project or namespace already on the host |
 | Compose version | v2.32.0 or later ([Compose requirement](Usage-Stacks-Compose-File#compose-requirement)) |
-| Not supported | Deployment from a Git repository; files outside the stack's companion files and build contexts |
+| Source | Pasted or uploaded, or a commit of a Git repository ([Git](Usage-Stacks-Git)) |
+| Not supported | Files outside the stack's companion files and build contexts |
 
 One name space exists per environment. A Compose project, a Swarm stack and a Swarm namespace cannot share a name in any case.
 
@@ -39,8 +40,8 @@ The stack page has these tabs. The services table of the Overview tab has the co
 
 | Tab | Content |
 |---|---|
-| Overview | Status, last operation, last deployed, origin, file digest, deployed file digest, resolved configuration digest, and a services table |
-| Compose file | The stored file and its digest. `Edit the file` for users with write access |
+| Overview | Status, last operation, last deployed, origin, file digest, deployed file digest, resolved configuration digest, `Source` for a Git-backed stack ([Git](Usage-Stacks-Git#source-panel)), and a services table |
+| Compose file | The stored file and its digest. `Edit the file` for users with write access, except for a Git-backed stack, whose file is read-only |
 | Variables | Names and values of plain variables; secret variables as `Secret` with a [mask](Usage-Stacks-Variables-and-Files#secret-variables) |
 | Files | The stack's [companion files](Usage-Stacks-Variables-and-Files#companion-files). Administrators also see the [build contexts](Usage-Stacks-Builds#build-contexts) |
 | Logs | [Stack logs](Usage-Stacks-Deploy#stack-logs) |
@@ -273,6 +274,7 @@ A project with no container, and at least one volume or network that carries its
 | [Compose file](Usage-Stacks-Compose-File) | Compose requirement, stack names, create, editor, standard user restrictions |
 | [Compose file checks](Usage-Stacks-Compose-File-Checks) | Checks, refused constructs, collisions |
 | [Variables and files](Usage-Stacks-Variables-and-Files) | Variables, secret variables, companion files, image credentials |
+| [Git](Usage-Stacks-Git) | Stacks from a Git repository: reference kinds, pull, source, detach, sync |
 | [Builds](Usage-Stacks-Builds) | Image builds from build contexts |
 | [Deploy](Usage-Stacks-Deploy) | Deploy, redeploy, save, start, stop, restart, logs, progress |
 | [Adopt](Usage-Stacks-Adopt) | Adopt a project started outside dockmin |

@@ -358,6 +358,10 @@ NOT_AUDITED: Mapping[str, str] = {
     "app/subsystems/engine_events.py:EngineEventWatchers.reconcile": (
         "adds the environment id to the hub's in-memory set of watched ids; no stored row changes"
     ),
+    "app/subsystems/stack_git_syncer.py:sync_target": (
+        "stamps the commit a fetch saw, or its failure code, on the source row, outside any "
+        "transaction; the redeploy it leads to is recorded by the acting work"
+    ),
     "app/subsystems/webhook_receiver.py:WebhookReceiver.run": (
         "takes the call count a run serves and resets it; the count is bookkeeping, and the "
         "deployments the run makes are recorded by the acting work"

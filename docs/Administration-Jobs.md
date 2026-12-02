@@ -16,7 +16,7 @@ The Jobs page lists every scheduled job: every user's automations and the system
 - Automations are created and managed on the Automation pages, by their owners and by administrators ([Automation](Operations-Automation)). A standard user sees and manages their own automations, their runs and their dry runs there.
 - Job and run state is stored in the database and survives restarts.
 - The snapshot refresher and `notification-sender` take no automations. Each has one job that exists from first start.
-- `container-health-checker`, `stack-restarter` and `container-updater` take automations; each automation has one job.
+- `container-health-checker`, `stack-restarter`, `container-updater` and `stack-git-syncer` take automations; each automation has one job.
 - `activity-log-exporter` and `backup-syncer` take automations for administrators only, without an environment ([Automations without an environment](Operations-Automation-Targets#automations-without-an-environment)). `container-log-exporter` takes automations for administrators only, with an environment and a target ([Log exporter](Operations-Automation-Log-Exporter)).
 - `webhook-receiver` takes automations whose job has no schedule: a call to the automation's URL starts a run ([Webhooks](Operations-Webhooks)).
 - `activity-log-pruner` owns no job. It is not listed on the Jobs page or among the subsystem switches ([Housekeeping](Administration-Jobs-Runs#housekeeping)).
@@ -136,7 +136,7 @@ A schedule is an interval or a five-field cron expression, with a time zone. Bot
 | Item | Rule |
 |---|---|
 | Value | Whole seconds, decimal digits only, up to 10 digits |
-| Minimum | 60 s. A subsystem may set another: 900 s for `container-updater` and `container-log-exporter`, 3600 s for `stack-restarter`, `backup-syncer` and `activity-log-exporter`, 15 s for the snapshot refresher and `notification-sender` |
+| Minimum | 60 s. A subsystem may set another: 900 s for `container-updater` and `container-log-exporter`, 300 s for `stack-git-syncer`, 3600 s for `stack-restarter`, `backup-syncer` and `activity-log-exporter`, 15 s for the snapshot refresher and `notification-sender` |
 | Maximum | 2,592,000 s (30 days) |
 | Phase, job of an automation | The next fire is the previous fire plus whole intervals, the first one after now |
 | Phase, job without an automation | Fires when Unix time is a whole multiple of the interval |
@@ -272,7 +272,7 @@ An overrun is a fire that arrives while the job's previous run is still in progr
 
 `Dry run` on the job page acts at once and opens the run page with `The dry run has started.`
 
-- A subsystem declares whether it supports a dry run. `container-health-checker`, `stack-restarter`, `container-updater`, `webhook-receiver`, `container-log-exporter`, `activity-log-exporter` and `backup-syncer` support one ([Dry run](Operations-Automation#dry-run)). The snapshot refresher and `notification-sender` do not; for them the answer is `This job does not support a dry run.`
+- A subsystem declares whether it supports a dry run. `container-health-checker`, `stack-restarter`, `container-updater`, `webhook-receiver`, `container-log-exporter`, `stack-git-syncer`, `activity-log-exporter` and `backup-syncer` support one ([Dry run](Operations-Automation#dry-run)). The snapshot refresher and `notification-sender` do not; for them the answer is `This job does not support a dry run.`
 - A dry run has the trigger `Dry run`. It changes no container, stack or automation, takes no object lock and writes no activity event. A dry run that takes a lock or writes an event fails with reason `dry_run_took_lock` or `dry_run_wrote_event`. A `container-updater` dry run stores the update status it checked for host images; Swarm results are not stored.
 - A dry run is allowed on a disabled automation and on a job disabled after failures. It is refused when the subsystem is off or not available, when a run is in progress, when no run slot is free, when the automation's owner already has 2 runs, and when the scheduler is stopping.
 - A dry run does not change the failure counter, the backoff or the next run.

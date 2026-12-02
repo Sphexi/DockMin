@@ -3,6 +3,7 @@
 import asyncio
 import re
 import sys
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -17,15 +18,17 @@ from tests.access_support import container_id
 from tests.auth_support import STANDARD_USERNAME, csrf_form
 from tests.docker_engine.container_engine import Publish
 from tests.docker_engine.swarm_engine import ServicePort, SwarmEngine
+from tests.job_support import ADMIN
 from tests.stack_support import SECRET_SENTINEL, job_id_of, settle_stack_job, variable_fields
 from tests.stream_support import read_stream
 from tests.swarm_support import NAMESPACE_LABEL
 from tests.web.access_panel_support import digest_in
 from tests.web.environment_support import World, rows
 from tests.web.flash_support import flash_texts, location
-from tests.web.helpers import inline_code_in
+from tests.web.helpers import form_values, inline_code_in
 from tests.web.image_support import make_set
 from tests.web.registry_support import visible_text
+from tests.web.test_custom_template_pages import seed
 
 NAME = "Shop"
 MINE = "Mine"
@@ -848,3 +851,35 @@ async def test_a_stack_with_a_job_shows_its_completed_count_and_the_redeploy_lis
     assert changed.status_code == OK and "Jobs that run again" in changed.text
     listed = changed.text.split("Jobs that run again")[1].split("</ul>")[0]
     assert f"{JOB_STACK}_migrate" in listed and f"{JOB_STACK}_web" not in listed
+
+
+async def test_a_swarm_custom_template_fills_the_swarm_form_and_is_recorded_on_the_stack(
+    admin_client: AsyncClient, swarm_stacks_world: World
+) -> None:
+    world, root = swarm_stacks_world, base(swarm_stacks_world)
+    browser = Browser(admin_client)
+    template_id = await seed(world.app, ADMIN, "Tea Shop", kind="swarm", text=MINE_FILE)
+    compose_id = await seed(world.app, ADMIN, "Plain", text=MINE_FILE)
+    ref = f"custom:{template_id}"
+
+    page = await browser.get(f"{root}/-/new?template={ref}")
+    wrong_kind = await browser.get(f"{root}/-/new?template=custom:{compose_id}")
+    values = form_values(page.text) | {"compose_file": MINE_FILE}
+    created = await browser.post(f"{root}/-/new", data=browser.form(**values))
+    await settle_stack_job(world.app, job_id_of(created))
+
+    shown = re.search(r'<textarea[^>]*name="compose_file"[^>]*>(.*?)</textarea>', page.text, re.S)
+    assert shown is not None and unescape(shown.group(1)).strip() == MINE_FILE.strip()
+    assert values["name"] == "tea-shop" and values["template_ref"] == ref
+    assert (
+        "not available to you" in wrong_kind.text and 'name="template_ref"' not in wrong_kind.text
+    )
+    assert created.status_code == SEE_OTHER
+    async with world.app.state.database.session() as db:
+        found = await db.fetch_limited(
+            "SELECT json_extract(detail, '$.template') AS template FROM activity_event "
+            "WHERE action = 'stack_created' AND result = 'success'",
+            (),
+            limit=5,
+        )
+    assert [row["template"] for row in found] == [ref]

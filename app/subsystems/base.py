@@ -53,6 +53,7 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.backups import BackupProduction
 from app.services.engine_setup import EngineRuntime
+from app.services.git_sync import GitSlots
 from app.services.object_inspector import (
     EngineObjectInspector,
     EnvironmentUnavailable,
@@ -163,6 +164,7 @@ class SubsystemDeps:
     suppressions: SuppressionRegistry
     registries: RegistryRuntime | None = None
     backup_production: BackupProduction | None = None
+    git_slots: GitSlots | None = None
 
 
 @dataclass(frozen=True, slots=True)

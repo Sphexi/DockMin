@@ -409,3 +409,25 @@ async def test_run_dry_run_and_delete_are_refused_while_a_run_is_in_flight(
     assert (run.status_code, dry.status_code, delete.status_code) == (CONFLICT,) * 3
     assert "already running" in run.text and "This automation is running" in delete.text
     assert "Cannot run now" in page.text
+
+
+async def test_a_standard_user_saves_a_pattern_rule_on_their_host_and_it_stays_private_to_them(
+    admin_client: AsyncClient,
+    standard_client: AsyncClient,
+    world: World,
+    shared_host: ContainerEngine,
+) -> None:
+    rule = await create(
+        standard_client,
+        world,
+        target_kind="container_pattern",
+        target_patterns="w*",
+        target_name=[],
+    )
+
+    own_enable = await standard_client.get(f"/automation/rules/{rule}/enable")
+    listed_for_admin = await admin_client.get(f"/automation/rules/{rule}")
+
+    assert own_enable.status_code == OK
+    assert listed_for_admin.status_code == OK
+    assert "Containers matching w*" in own_enable.text

@@ -52,6 +52,7 @@ SUBSYSTEMS: Mapping[str, bool] = MappingProxyType(
         "activity-log-pruner": False,
         "webhook-receiver": True,
         "container-state-recorder": False,
+        "stack-git-syncer": True,
     }
 )
 

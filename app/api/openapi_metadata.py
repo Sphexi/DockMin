@@ -68,6 +68,7 @@ class ReasonCode(StrEnum):
     ENGINE_REJECTED = "engine_rejected"
     FILE_IN_USE = "file_in_use"
     FILE_MISSING = "file_missing"
+    GIT_MANAGED = "git_managed"
     HOST_UNRESOLVED = "host_unresolved"
     IMAGE_MISSING = "image_missing"
     INVALID = "invalid"

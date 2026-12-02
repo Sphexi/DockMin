@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "partials/confirm_targets.html" import confirm_targets %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/page_header.html" import page_header %}
+{% block title %}Detach repository from {{ view.title }} - dockmin{% endblock %}
+{% set crumb_object = view.title %}
+{% set crumb_object_href = route_path('custom_template_edit', template_id=view.id) %}
+{% set crumb_page = "Detach" %}
+{% block content %}
+{% call page_header("Detach repository", "Review what changes. Nothing changes until you confirm.") %}
+<a class="btn" href="{{ route_path('custom_template_edit', template_id=view.id) }}">Back to the template</a>
+{% endcall %}
+
+{% for message in errors.values() %}
+{{ error_state("The repository was not detached", message) }}
+{% endfor %}
+
+<section class="section" aria-labelledby="detach-heading">
+  <h2 id="detach-heading">{{ view.title }}</h2>
+  <ul>
+    <li>The repository address, its settings and any stored token are deleted.</li>
+    <li>The template keeps its current Compose file, which becomes editable.</li>
+    <li>The repository is not contacted.</li>
+  </ul>
+</section>
+
+<form class="form" method="post" action="{{ route_path('custom_template_git_detach', template_id=view.id) }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_title" value="{{ view.title }}">
+  {{ confirm_targets([view.title], "custom template") }}
+  <div class="form__actions">
+    <button type="submit" class="btn btn--danger">Detach repository</button>
+    <a class="btn" href="{{ route_path('custom_template_edit', template_id=view.id) }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

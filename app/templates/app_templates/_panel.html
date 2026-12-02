@@ -2,7 +2,7 @@
 <div class="panel panel--notice" role="note">
   {% if panel.title %}
   <h2>From the template {% if panel.href %}<a href="{{ panel.href }}">{{ panel.title }}</a>{% else %}{{ panel.title }}{% endif %}</h2>
-  <p class="field__help">Catalogue {{ panel.catalogue }}. {{ intro }}</p>
+  <p class="field__help">{% if panel.custom %}Custom template.{% else %}Catalogue {{ panel.catalogue }}.{% endif %} {{ intro }}</p>
   {% endif %}
   {% if panel.notices %}
   <ul>

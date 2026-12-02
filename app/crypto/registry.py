@@ -30,6 +30,12 @@ OBJECT_STORAGE_SECRET_ACCESS_KEY = SecretField(
 STACK_VARIABLE_VALUE = SecretField("stack_variable", "value_ciphertext")
 STACK_FILE_CONTENT = SecretField("stack_file", "content_ciphertext")
 NOTIFICATION_CHANNEL_SECRETS = SecretField("notification_channel", "secrets_ciphertext")
+STACK_GIT_SOURCE_SECRET = SecretField("stack_git_source", "secret_ciphertext")
+STACK_GIT_SOURCE_DERIVED_SECRET = SecretField("stack_git_source", "derived_secret_ciphertext")
+TEMPLATE_GIT_SOURCE_SECRET = SecretField("custom_template_git_source", "secret_ciphertext")
+TEMPLATE_GIT_SOURCE_DERIVED_SECRET = SecretField(
+    "custom_template_git_source", "derived_secret_ciphertext"
+)
 
 SECRET_FIELDS: tuple[SecretField, ...] = (
     REGISTRY_CREDENTIAL_SECRET,
@@ -39,4 +45,8 @@ SECRET_FIELDS: tuple[SecretField, ...] = (
     STACK_VARIABLE_VALUE,
     STACK_FILE_CONTENT,
     NOTIFICATION_CHANNEL_SECRETS,
+    STACK_GIT_SOURCE_SECRET,
+    STACK_GIT_SOURCE_DERIVED_SECRET,
+    TEMPLATE_GIT_SOURCE_SECRET,
+    TEMPLATE_GIT_SOURCE_DERIVED_SECRET,
 )

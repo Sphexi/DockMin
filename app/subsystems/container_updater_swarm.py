@@ -38,7 +38,6 @@ from app.services.swarm_common import ServiceImage, split_service_image
 from app.services.swarm_service_views import ServiceUpdateFailed, ServiceVerifyPolicy
 from app.services.swarm_stacks import read_namespace
 from app.subsystems.acting_run import (
-    PERMISSION_DENIED,
     act_on,
     check_suppressed,
     forecast_busy,
@@ -56,7 +55,6 @@ from app.subsystems.container_updater import (
     REFUSED_ACTION,
     RETIRED_REFUSALS,
     SIGNATURE_LIMIT,
-    TARGET_MISSING,
     _Pass,
     _pull_refusal,
     _Refusal,
@@ -73,6 +71,7 @@ from app.subsystems.selectors import (
     StackTarget,
     find_service,
 )
+from app.subsystems.updater_targets import TARGET_MISSING
 
 UPDATED_ACTION: Final = "service_updated"
 FORCE_UPDATED_ACTION: Final = "service_force_updated"
@@ -199,7 +198,7 @@ class SwarmPass:
             tally.skip("unaddressable")
             return
         if standing != "writable":
-            record_unwritable(tally, explicit=True, name=member.name)
+            record_unwritable(tally, explicit=host.explicit, name=member.name)
             return
         if host.self_identity.protects_service(host.environment_id, member.service.id):
             tally.skip(SELF_PROTECTED_REASON)
@@ -249,7 +248,7 @@ class SwarmPass:
             if is_canonical_id("service", service.id)
         )
         if len(keys) != len(services) or not await permitted(context, key, *keys):
-            tally.count("failed", reason=PERMISSION_DENIED)
+            host.unpermitted()
             return
         if any(host.self_identity.protects_service(environment_id, s.id) for s in services):
             tally.skip(SELF_PROTECTED_REASON)
@@ -310,7 +309,7 @@ class SwarmPass:
             await act_on(
                 context,
                 plan.key,
-                explicit=True,
+                explicit=host.explicit,
                 single=host.single,
                 work=self._service_work(plan) if plan.kind == "service" else self._stack_work(plan),
                 tally=tally,
@@ -831,7 +830,7 @@ class SwarmPass:
             await act_on(
                 context,
                 refresh.key,
-                explicit=True,
+                explicit=host.explicit,
                 single=alone and host.single,
                 work=self._refresh_work(refresh),
                 tally=tally,

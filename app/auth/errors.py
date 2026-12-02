@@ -133,6 +133,15 @@ class SelfProtected(ProductError):
         )
 
     @classmethod
+    def files(cls) -> Self:
+        """Return the refusal for browsing the files of a container that shares dockmin's mounts."""
+        return cls(
+            "This is the container dockmin runs in, it shares a volume or path with it, or "
+            "dockmin cannot establish what its own container mounts. Its files cannot be "
+            "browsed or downloaded from dockmin."
+        )
+
+    @classmethod
     def import_target(cls) -> Self:
         """Return the refusal for importing into a path dockmin's own container mounts."""
         return cls(

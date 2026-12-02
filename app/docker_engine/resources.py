@@ -14,10 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from app.docker_engine.archive import (
     ArchiveEntry,
     DirectoryStream,
+    FileStream,
     open_directory,
+    open_file,
     read_archive,
     write_archive,
 )
+from app.docker_engine.archive_listing import DirectoryListing, list_container_directory
 from app.docker_engine.engine_http import (
     ACTION_REPLY_BYTES,
     COUNT_RESPONSE_BYTES,
@@ -346,6 +349,23 @@ class ContainersApi:
         must be a full 64-hex id.
         """
         return await open_directory(self._http, container_id, path)
+
+    async def list_directory(self, container_id: str, path: str) -> DirectoryListing:
+        """List the immediate children of one directory of a container, `/` included.
+
+        Bounded by the listing caps; a listing that hit one has `truncated` set. `container_id`
+        must be a full 64-hex id.
+        """
+        return await list_container_directory(self._http, container_id, path)
+
+    async def open_file(self, container_id: str, path: str) -> FileStream:
+        """Stream the content of one regular file of a container, created or running.
+
+        A link, device, FIFO or directory is refused from the stat header before any body byte.
+        No size cap and no total time limit; a read that receives nothing for 60 seconds fails.
+        The caller must close the stream. `container_id` must be a full 64-hex id.
+        """
+        return await open_file(self._http, container_id, path)
 
     async def put_archive(self, container_id: str, path: str, chunks: AsyncIterator[bytes]) -> None:
         """Extract a tar, sent as it is produced, into a directory of a container.

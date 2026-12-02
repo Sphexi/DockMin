@@ -102,6 +102,9 @@ async def can(rig: Rig, who: Any, key: ResourceKey, level: Literal["read", "writ
     return True
 
 
+TEMPLATE_REFERENCE = "custom:7"
+
+
 class TestCreateAndDeploy:
     async def test_a_created_stack_deploys_as_a_job_labelled_in_every_object_it_creates(
         self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
@@ -169,6 +172,23 @@ class TestCreateAndDeploy:
         assert created["detail"]["kind"] == deployed["detail"]["kind"] == "swarm"
         assert deployed["result"] == "success"
         assert tuple(stored) == ("active", "deploy", "swarm")
+        assert "template" not in created["detail"]
+
+    async def test_a_swarm_create_records_the_template_reference_it_is_given(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        await swarm_stack_rig.fresh().swarm_actions.create(
+            ADMIN,
+            ENV_A,
+            name=NAME,
+            compose_text=shop_file(),
+            variables=shop_variables(),
+            template=TEMPLATE_REFERENCE,
+        )
+
+        [created] = await rows(swarm_stack_rig, "stack_created")
+
+        assert created["detail"]["template"] == TEMPLATE_REFERENCE
 
     async def test_a_job_started_for_a_swarm_stack_is_tagged_with_its_kind(
         self, swarm_stack_rig: Rig

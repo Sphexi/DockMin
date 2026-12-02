@@ -9,7 +9,7 @@ An automation runs one type against a target, on a schedule or, for `webhook-rec
 | Name | Name, with the type beneath |
 | Owner | Administrators only |
 | Environment | Name, or `All` for an automation without an environment |
-| Target | The target in words, such as `Container web`, `Stack shop`, `Swarm service shop_web`, `Containers labelled app=web`, `Every container in the environment`. `This instance` for an automation without an environment |
+| Target | The target in words, such as `Container web`, `Stack shop`, `Swarm service shop_web`, `Containers labelled app=web`, `Containers matching web-*`, `Every container in the environment`. `This instance` for an automation without an environment |
 | Schedule | `Every 5 minutes`, or the cron expression. `When called` for `webhook-receiver` |
 | State | State of the automation's job ([States](Administration-Jobs#states)). `Held N` beneath it when the last real run of a `container-health-checker` automation counted N held containers |
 | Next run | UTC. `—` when nothing is scheduled. `Pending` while a webhook call is waiting, `When called` otherwise |
@@ -33,7 +33,8 @@ An automation belongs to one environment, except `activity-log-exporter` and `ba
 | `stack-restarter` | Containers, Compose stacks, Swarm services or Swarm stacks | Restarts containers and Compose stacks on a schedule. Force-updates Swarm services and the services of Swarm stacks ([details](Operations-Automation-Health-Checker#stack-restarter)) |
 | `container-updater` | Containers, Compose stacks, Swarm services or Swarm stacks | Reports newer images at their registries. In update mode, pulls them and recreates the containers, redeploys the stack, or updates the Swarm service ([details](Operations-Automation-Container-Updater)) |
 | `container-log-exporter` | Containers, Compose stacks, Swarm stacks or Swarm services | Copies new log lines to an object storage target as NDJSON. Administrators only ([details](Operations-Automation-Log-Exporter)) |
-| `webhook-receiver` | Named containers, Compose stacks, Swarm stacks or Swarm services | Updates or redeploys them each time its URL is called ([details](Operations-Webhooks)) |
+| `webhook-receiver` | Named containers, Compose stacks, Swarm stacks or Swarm services | Updates or redeploys them, or syncs named Git-backed Compose stacks, each time its URL is called ([details](Operations-Webhooks)) |
+| `stack-git-syncer` | Compose stacks, named or by name pattern | Redeploys a stack deployed from a Git repository when its branch or tag has moved ([details](Usage-Stacks-Git#automatic-sync)) |
 | `activity-log-exporter`, `backup-syncer` | This instance | Administrators only, no environment ([Activity](Administration-Activity), [Backups](Administration-Backups)) |
 
 1. Open `Automation` and choose `New automation`. From an object's page, `Add to new automation` on the `Automation` tab fills in the environment and the object.
@@ -60,7 +61,7 @@ Result: the automation page with `The automation was created and is disabled. Ru
 | Name | 1 to 64 printable characters, unique among the owner's automations of one type, ignoring case | None | Identifies the automation. Shown only to the owner and administrators | Owner, administrators |
 | Type | One of the offered types | None | Fixed after create | At create |
 | Environment | One of the listed environments | None | Fixed after create | At create |
-| Target | `Acts on` and its fields: up to 20 names, or label terms ([Targets](Operations-Automation-Targets)) | None | What each run acts on. Not shown without an environment | Owner, administrators |
+| Target | `Acts on` and its fields: up to 20 names, up to 8 name patterns, or label terms ([Targets](Operations-Automation-Targets)) | None | What each run acts on. Not shown without an environment | Owner, administrators |
 | Schedule type | `Fixed interval` or `Cron expression`, as the type allows | The type's | Not offered for `webhook-receiver`. Hidden when the type allows one kind | Owner, administrators |
 | Schedule | Whole seconds for an interval; five fields for cron, such as `0 3 * * *` | The type's | When runs start ([Schedules](#schedules)) | Owner, administrators |
 | Time zone | An IANA name | `UTC` | Cron expressions use it; an interval ignores it | Owner, administrators |

@@ -10,6 +10,7 @@ from app.auth.principal import Principal
 from app.compose_cli.buildx import BuildEvent
 from app.compose_cli.parsers import ProgressEvent
 from app.db.repositories.stack import StackKind, StackRepository, StackStatus, VariableWrite
+from app.db.repositories.stack_git_source import RefKind
 from app.services.compose_setup import ComposeStatus
 from app.services.container_actions import BusyView
 from app.services.image_jobs import JobProgress
@@ -36,6 +37,7 @@ __all__ = [
     "FileView",
     "FilesPanel",
     "ForgetConfirmation",
+    "GitSourceView",
     "ManagedStackName",
     "NotRunning",
     "PartlyStopped",
@@ -309,6 +311,28 @@ class ServiceView:
 
 
 @dataclass(frozen=True, slots=True)
+class GitSourceView:
+    """Where a Git-backed stack's files come from; the token is never carried.
+
+    `username` is set only for a viewer who may write the stack.
+    """
+
+    repository: str
+    ref_kind: RefKind
+    ref: str
+    compose_path: str
+    stored_commit: str | None
+    deployed_commit: str | None
+    last_checked_at: str | None
+    last_check_code: str | None
+    updated_at: str
+    pinned: bool
+    remote_commit: str | None = None
+    has_token: bool = False
+    username: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class StackDetail:
     """A stack's detail page.
 
@@ -335,6 +359,7 @@ class StackDetail:
     compose: ComposeStatus
     files: tuple[FileView, ...] = ()
     contexts: tuple[ContextView, ...] = ()
+    git: GitSourceView | None = None
 
 
 @dataclass(frozen=True, slots=True)

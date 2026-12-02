@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "custom_templates/_table.html" import custom_templates_table with context %}
+{% from "partials/list_bar.html" import list_bar, list_count %}
+{% from "partials/page_header.html" import page_header %}
+{% block title %}Custom templates - dockmin{% endblock %}
+{% set crumb_page = "Custom templates" %}
+{% block content %}
+{% call page_header("Custom templates", "Compose and Swarm stack files you keep to start new stacks from. A template fills in the stack create form; nothing is created until you submit it.") %}
+<a class="btn" href="{{ route_path('templates') }}">Catalogue templates</a>
+{% endcall %}
+
+{% call list_bar(list_count(none, "template", filtered=filtered)) %}
+<a class="btn btn--primary" href="{{ route_path('custom_template_new') }}">New template</a>
+{% endcall %}
+
+<form class="list-bar__filter" method="get" action="{{ route_path('custom_template_list') }}" role="search" aria-label="Filter custom templates">
+  <div class="field">
+    <div class="field__head"><label class="field__label" for="field-q">Search</label></div>
+    <input class="field__input" id="field-q" name="q" type="search" value="{{ q }}" maxlength="128" autocomplete="off">
+  </div>
+  <div class="field">
+    <div class="field__head"><label class="field__label" for="field-kind">Kind</label></div>
+    <select class="field__input" id="field-kind" name="kind">
+      <option value="">All kinds</option>
+      {% for option in kinds %}
+      <option value="{{ option }}"{% if option == kind %} selected{% endif %}>{{ "Compose" if option == "compose" else "Swarm" }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button type="submit" class="btn btn--primary">Apply filter</button>
+  <a class="btn" href="{{ route_path('custom_template_list') }}">Reset</a>
+</form>
+
+{{ custom_templates_table(rows, columns, pager, filtered) }}
+{% endblock %}

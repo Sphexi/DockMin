@@ -244,7 +244,7 @@ async def test_every_compose_stack_form_keeps_its_plain_textarea_and_works_witho
     }
     assert all(editor[2] == "True" for f in found.values() for editor in f["editors"])
     assert {name: f["row_buttons"] for name, f in found.items()} == {
-        "new": [("variable",), ("file",)],
+        "new": [("variable",), ("file",), ("variable",)],
         "edit": [("variable",)],
         "adopt": [("variable",), ("file",)],
         "add file": [],

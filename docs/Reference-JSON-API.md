@@ -190,7 +190,8 @@ Routes under `/api/v1/environments/{environment_id}/swarm`. The environment must
 | The Docker Engine API | No route proxies it. The browser and API clients never reach a Docker host directly |
 | Mutations other than those listed | Containers: `start`, `stop`, `restart`, `recreate`. Stacks: create, `redeploy`, `start`, `stop`, `restart`, and put and delete of one companion file. Rules: `pause`, `resume`, `disable`, `run`. Swarm: service `scale` and `force-update`, Swarm stack `redeploy`. Everything else is read-only |
 | Container `kill`, `pause`, `unpause`, `remove`, create, duplicate, logs, terminals, attach | Web pages only |
-| Stack check, save, remove, forget, adopt, read from host, build contexts | Web pages only |
+| Stack check, save, remove, forget, adopt, read from host, build contexts, create from a repository, Pull, edit of the Git source, detach | Web pages only |
+| Container files, custom templates | Web pages only |
 | Swarm stacks | Read, plan and redeploy only ([Swarm](#swarm)). A Swarm stack answers `404` on the Compose stack routes. Create, save, remove, forget, adopt and file edits are in the web interface only |
 | Swarm services, tasks, nodes, configs and secrets | Reads, and scale and force update of a service ([Swarm](#swarm)). Service create, edit, roll back and remove, service logs, node changes, and config and secret writes are web pages only |
 | Images, networks, volumes | No JSON route. Changing the credential set of an image binding without a pull is a web page |

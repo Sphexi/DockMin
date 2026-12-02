@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict
 from http import HTTPStatus
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from fastapi import Depends, Path, Query, Response
 from fastapi.responses import JSONResponse
@@ -53,6 +53,7 @@ from app.services.stack_queries import DEFAULT_PAGE_SIZE, MAX_NAME_CHARS
 from app.services.stack_views import (
     MAX_CHOICES,
     FileView,
+    GitSourceView,
     StackDetail,
     StackOutcome,
     StackRow,
@@ -63,7 +64,14 @@ from app.services.stack_views import (
 MAX_REFERENCE: Final = 512
 CHOICE_REASONS: Final = frozenset({"credential_choice_required", "credential_unavailable"})
 CONFLICT_REASONS: Final = frozenset(
-    {"container_name_in_use", "port_in_use", "not_running", "file_in_use", "file_missing"}
+    {
+        "container_name_in_use",
+        "port_in_use",
+        "not_running",
+        "file_in_use",
+        "file_missing",
+        "git_managed",
+    }
 )
 DIGEST_PATTERN: Final = r"^[0-9a-f]{64}$"
 OPTIONAL_DIGEST_PATTERN: Final = r"^([0-9a-f]{64})?$"
@@ -183,6 +191,21 @@ class StackServiceModel(BaseModel):
     hidden: int = Field(description="The number of containers the user may not see.")
 
 
+class StackGitModel(BaseModel):
+    """Where a Git-backed stack's files come from; no credential is carried."""
+
+    repository: str = Field(description="The repository address.")
+    ref_kind: Literal["branch", "tag", "commit"] = Field(description="`branch`, `tag` or `commit`.")
+    ref: str = Field(description="The branch or tag name, or the pinned commit.")
+    compose_path: str = Field(description="The path of the Compose file in the repository.")
+    stored_commit: str | None = Field(
+        description="The commit the stored files were read from; null while none is recorded."
+    )
+    deployed_commit: str | None = Field(
+        description="The commit the stack was last deployed from; null while none is recorded."
+    )
+
+
 class StackDetailModel(StackModel):
     """A stack with its file, variables and services.
 
@@ -219,6 +242,10 @@ class StackDetailModel(StackModel):
     )
     can_write: bool = Field(description="Whether the user may change the stack.")
     files: list[StackFileModel] = Field(description="The companion files, by name.")
+    git: StackGitModel | None = Field(
+        description="The Git source of a stack deployed from a repository; null otherwise. Its "
+        "Compose file and companion files cannot be changed through this API."
+    )
 
 
 class StackServiceStateModel(BaseModel):
@@ -504,6 +531,18 @@ def _detail(detail: StackDetail) -> StackDetailModel:
         containers_available=detail.containers_available,
         can_write=detail.can_write,
         files=[file_model(view) for view in detail.files],
+        git=None if detail.git is None else _git(detail.git),
+    )
+
+
+def _git(source: GitSourceView) -> StackGitModel:
+    return StackGitModel(
+        repository=source.repository,
+        ref_kind=source.ref_kind,
+        ref=source.ref,
+        compose_path=source.compose_path,
+        stored_commit=source.stored_commit,
+        deployed_commit=source.deployed_commit,
     )
 
 
@@ -757,7 +796,12 @@ _CREATE_RESPONSES: Final = _write_responses(
 )
 _REDEPLOY_RESPONSES: Final = _write_responses(
     refused="A file or variables the checks refuse, or a stack that builds images",
-    conflict=(*_CHECK_CONFLICTS, ReasonCode.CHANGED_SINCE_REVIEW, ReasonCode.SELF_PROTECTED),
+    conflict=(
+        *_CHECK_CONFLICTS,
+        ReasonCode.CHANGED_SINCE_REVIEW,
+        ReasonCode.GIT_MANAGED,
+        ReasonCode.SELF_PROTECTED,
+    ),
     failures=_PULLING_FAILURES,
 )
 _START_RESPONSES: Final = _write_responses(
@@ -778,11 +822,16 @@ _RESTART_RESPONSES: Final = _write_responses(
 )
 _PUT_FILE_RESPONSES: Final = _write_responses(
     refused="A stack that would no longer pass the checks with the file; its files are kept",
-    conflict=(ReasonCode.CHANGED_SINCE_REVIEW, ReasonCode.OBJECT_BUSY),
+    conflict=(ReasonCode.CHANGED_SINCE_REVIEW, ReasonCode.GIT_MANAGED, ReasonCode.OBJECT_BUSY),
     operation_limits=False,
 )
 _DELETE_FILE_RESPONSES: Final = _write_responses(
-    conflict=(ReasonCode.CHANGED_SINCE_REVIEW, ReasonCode.FILE_IN_USE, ReasonCode.OBJECT_BUSY),
+    conflict=(
+        ReasonCode.CHANGED_SINCE_REVIEW,
+        ReasonCode.FILE_IN_USE,
+        ReasonCode.GIT_MANAGED,
+        ReasonCode.OBJECT_BUSY,
+    ),
     forbidden=(),
     operation_limits=False,
 )

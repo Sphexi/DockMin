@@ -1109,3 +1109,71 @@ async def test_a_service_rule_whose_owner_is_no_longer_an_administrator_fails_wi
 
     assert (result.outcome, result.reason) == ("failure", "owner_access_lost")
     assert service_world.reads() == []
+
+
+def pattern(*patterns: str) -> dict[str, Any]:
+    return {"kind": "container_pattern", "patterns": list(patterns)}
+
+
+async def test_a_container_pattern_exports_the_matches_and_sends_no_name_filter(
+    world: World,
+) -> None:
+    world.add(1, "web", (at(1), STDOUT, "one"))
+    world.add(2, "web2", (at(2), STDOUT, "two"), state="exited")
+    world.add(3, "db", (at(3), STDOUT, "three"))
+    job = await world.rule(pattern("web*"))
+
+    result = await world.run(job)
+
+    assert (result.outcome, counts(result)["matched"], counts(result)["exported"]) == (
+        "success",
+        2,
+        2,
+    )
+    assert sorted(world.bucket.messages()) == ["one", "two"]
+    listings = world.host.calls("GET", "/containers/json")
+    assert all("name" not in json.loads(each.query.get("filters", "{}")) for each in listings)
+
+
+async def test_a_container_pattern_matching_nothing_skips_the_run_and_one_over_the_cap_rotates(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(exporter, "MAX_CONTAINERS_PER_RUN", 2)
+    ids = [world.add(n, f"c{n}", (at(n), STDOUT, f"line {n}")) for n in range(1, 4)]
+    _, none = await world.subject.rule(
+        pattern("zzz*"),
+        {"object_storage_target_id": world.target_id},
+        name="second",
+        environment_id=ENV_A,
+    )
+    capped = await world.rule(pattern("c*"))
+
+    skipped = await world.run(none)
+    first = await world.run(capped)
+    world.subject.advance(RUN_SPACING)
+    await world.run(capped)
+
+    assert (skipped.outcome, skipped.reason, counts(skipped)) == (
+        "skipped",
+        "no_match",
+        {"matched": 0},
+    )
+    assert (counts(first)["matched"], counts(first)["deferred"]) == (3, 1)
+    assert sorted(world.copied()) == ids
+
+
+async def test_a_container_pattern_previews_matches_and_a_dry_run_reports_the_count(
+    world: World,
+) -> None:
+    world.add(1, "web", (at(1), STDOUT, "one"))
+    world.add(2, "db", (at(2), STDOUT, "two"))
+    job = await world.rule(pattern("we*"))
+
+    preview = await world.subject.subsystem.preview_targets(
+        ADMIN, ENV_A, json.dumps(pattern("we*"))
+    )
+    forecast = await world.run(job, dry=True)
+
+    assert preview is not None and preview.names == ("web",)
+    assert counts(forecast)["matched"] == 1
+    assert world.bucket.attempts == []

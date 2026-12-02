@@ -88,17 +88,22 @@ from app.subsystems.backup_syncer import NAME as SYNCER
 from app.subsystems.base import Subsystem, TargetPreview
 from app.subsystems.selectors import (
     ALL_KINDS,
+    COMPOSE_ONLY,
     MAX_SELECTOR_BYTES,
+    NOT_OFFERED,
     TOO_LARGE,
     ContainerTarget,
     EnvironmentTarget,
+    ServicePatternTarget,
     ServiceTarget,
+    StackPatternTarget,
     StackTarget,
     canonical,
     describe_stored,
     matches,
     only_name,
     parse_selector_text,
+    pattern_matches,
 )
 
 MAX_NAME_CHARS: Final = 64
@@ -707,7 +712,10 @@ class AutomationRuleService:
                 verdict.selector,
                 owner_is_administrator=await self._owner_is_administrator(rule),
             )
-            await self._authorise_added(actor, handler, obj, verdict.selector)
+            _check_sync(rule.subsystem, _normalised(handler, rule.parameters), verdict.selector)
+            await self._authorise_added(
+                actor, handler, obj, verdict.selector, _normalised(handler, rule.parameters)
+            )
         except ValidationFailed as invalid:
             refusal = " ".join(invalid.fields.values())
         except PermissionDenied as denied:
@@ -794,9 +802,10 @@ class AutomationRuleService:
         selector = _check_selector(handler, target_selector)
         canonical, threshold = _check_parameters(handler, parameters)
         _check_prune(subsystem, canonical, selector, owner_is_administrator=actor.is_administrator)
+        _check_sync(subsystem, canonical, selector)
         schedule = _check_schedule(handler, schedule_kind, schedule_expression, time_zone)
         policy = _check_overrun(handler, overrun_policy)
-        await self._authorise_write(actor, handler, environment_id, selector)
+        await self._authorise_write(actor, handler, environment_id, selector, canonical)
         with after_commit(self._db, self._wake):
             async with self._db.transaction():
                 await self._require_target(subsystem, canonical)
@@ -993,9 +1002,10 @@ class AutomationRuleService:
             selector,
             owner_is_administrator=await self._owner_is_administrator(rule),
         )
+        _check_sync(rule.subsystem, canonical, selector)
         schedule = _check_schedule(handler, schedule_kind, schedule_expression, time_zone)
         policy = _check_overrun(handler, overrun_policy)
-        await self._authorise_write(actor, handler, rule.environment_id, selector)
+        await self._authorise_write(actor, handler, rule.environment_id, selector, canonical)
         with after_commit(self._db, self._wake):
             async with self._db.transaction():
                 rule = await self._visible(actor, rule_id)
@@ -1101,7 +1111,10 @@ class AutomationRuleService:
             added.selector,
             owner_is_administrator=await self._owner_is_administrator(rule),
         )
-        await self._authorise_added(actor, handler, obj, added.selector)
+        _check_sync(rule.subsystem, _normalised(handler, rule.parameters), added.selector)
+        await self._authorise_added(
+            actor, handler, obj, added.selector, _normalised(handler, rule.parameters)
+        )
         async with self._db.transaction():
             rule = await self._visible(actor, rule_id)
             job = await self._job_of(rule)
@@ -1286,7 +1299,12 @@ class AutomationRuleService:
         return None if handler.administrators_only and not viewer.is_administrator else handler
 
     async def _authorise_added(
-        self, actor: Principal, handler: Subsystem, obj: QuickAddObject, selector: str
+        self,
+        actor: Principal,
+        handler: Subsystem,
+        obj: QuickAddObject,
+        selector: str,
+        parameters: str,
     ) -> None:
         try:
             await self._authoriser.require_create(actor, obj.environment_id)
@@ -1294,6 +1312,9 @@ class AutomationRuleService:
             raise PermissionDenied(NO_CREATE_ACCESS) from None
         try:
             await handler.authorise_target(actor, obj.environment_id, selector, self._authoriser)
+            await self._require_compose_stacks(
+                actor, handler, obj.environment_id, selector, parameters
+            )
         except PermissionDenied:
             raise PermissionDenied(NO_WRITE_ACCESS) from None
 
@@ -1522,10 +1543,17 @@ class AutomationRuleService:
     async def authorise_write(self, actor: Principal, rule: AutomationRule) -> None:
         """Raise unless the actor may write the rule: create access and access to its targets."""
         handler = self._handler(rule.subsystem)
-        await self._authorise_write(actor, handler, rule.environment_id, rule.target_selector)
+        await self._authorise_write(
+            actor, handler, rule.environment_id, rule.target_selector, rule.parameters
+        )
 
     async def _authorise_write(
-        self, actor: Principal, handler: Subsystem, environment_id: int | None, selector: str
+        self,
+        actor: Principal,
+        handler: Subsystem,
+        environment_id: int | None,
+        selector: str,
+        parameters: str,
     ) -> None:
         if environment_id is None:
             if not actor.is_administrator:
@@ -1533,6 +1561,31 @@ class AutomationRuleService:
         else:
             await self._authoriser.require_create(actor, environment_id)
         await handler.authorise_target(actor, environment_id, selector, self._authoriser)
+        await self._require_compose_stacks(actor, handler, environment_id, selector, parameters)
+
+    async def _require_compose_stacks(
+        self,
+        actor: Principal,
+        handler: Subsystem,
+        environment_id: int | None,
+        selector: str,
+        parameters: str,
+    ) -> None:
+        if environment_id is None or not _syncs(handler.name, parameters):
+            return
+        parsed = parse_selector_text(selector, ALL_KINDS)
+        if not isinstance(parsed, StackTarget):
+            return
+        found = await StackListRepository(self._db).kinds_folded(environment_id, parsed.names)
+        for name, kind in found.values():
+            try:
+                await self._authoriser.require_access(
+                    actor, ResourceKey(environment_id, "stack", name), "write"
+                )
+            except (PermissionDenied, ResourceNotFound):
+                continue
+            if kind != "compose":
+                raise ValidationFailed({"target_selector": COMPOSE_ONLY})
 
     async def _job_of(self, rule: AutomationRule) -> ScheduledJob:
         job = await self._jobs.get_for_rule(rule.id)
@@ -1614,12 +1667,16 @@ def _targets(
         parsed = parse_selector_text(selector, ALL_KINDS)
     except ValidationFailed:
         return False
-    if isinstance(parsed, StackTarget):
+    if isinstance(parsed, StackTarget | StackPatternTarget):
         owner = name if kind in ("stack", "swarm_stack") else stack
-        return owner is not None and canonical_stack_key(owner) in {
-            canonical_stack_key(each) for each in parsed.names
-        }
+        if owner is None:
+            return False
+        if isinstance(parsed, StackPatternTarget):
+            return pattern_matches(parsed, owner)
+        return canonical_stack_key(owner) in {canonical_stack_key(each) for each in parsed.names}
     if kind == "service":
+        if isinstance(parsed, ServicePatternTarget):
+            return pattern_matches(parsed, name)
         return isinstance(parsed, ServiceTarget) and name in parsed.names
     if kind == "swarm_stack":
         return False
@@ -1702,6 +1759,17 @@ def _check_prune(
         message = PRUNE_NEEDS_ADMINISTRATOR
     if message is not None:
         raise ValidationFailed({"prune_replaced": message})
+
+
+def _syncs(subsystem: str, parameters: str) -> bool:
+    return subsystem == WEBHOOK_SUBSYSTEM and _stored_object(parameters).get("action") == "sync"
+
+
+def _check_sync(subsystem: str, canonical: str, selector: str) -> None:
+    if _syncs(subsystem, canonical) and not isinstance(
+        parse_selector_text(selector, ALL_KINDS), StackTarget
+    ):
+        raise ValidationFailed({"target_selector": NOT_OFFERED})
 
 
 def _normalised(handler: Subsystem, stored: str) -> str:

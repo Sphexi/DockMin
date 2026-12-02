@@ -52,6 +52,8 @@ from app.db.repositories.stack import (
     VariableWrite,
 )
 from app.db.repositories.stack import StackOutcome as OutcomeKind
+from app.db.repositories.stack_file import MAX_FILES, MAX_FILES_TOTAL_BYTES
+from app.db.repositories.stack_git_source import StackGitSourceRepository, StoredStackGitSource
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import Conflict, EngineError, EnvironmentUnreachable
 from app.docker_engine.errors import NotFound as EngineNotFound
@@ -78,6 +80,7 @@ from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, build_target
 from app.services.container_actions import retrieve_exception
 from app.services.containers import ContainerListTooLarge
+from app.services.git_source import GIT_MESSAGES, Snapshot
 from app.services.host_objects import (
     audited_client,
     hold_all,
@@ -127,7 +130,7 @@ from app.services.stack_deploy import (
     refuse_builds_over_json,
     require_build_rights,
 )
-from app.services.stack_document import STACK_NAME, VariableInput
+from app.services.stack_document import STACK_NAME, CompanionFile, VariableInput
 from app.services.stack_queries import (
     SERVICE_LABEL,
     StackQueryService,
@@ -238,6 +241,75 @@ def named_reasons() -> Iterator[None]:
         raise
 
 
+def git_managed(field: str) -> StackRejected:
+    """Return the refusal of an edit to a file a repository supplies."""
+    return StackRejected({field: GIT_MESSAGES["git_managed"]}, "git_managed")
+
+
+def _require_git_rules(
+    source: StoredStackGitSource | None,
+    row: StoredStack,
+    snapshot: Snapshot | None,
+    compose_text: str | None,
+) -> None:
+    if snapshot is not None:
+        if source is None:
+            raise StackRejected(
+                {"stack": "The stack is not deployed from a repository."}, "not_git_backed"
+            )
+        if source.ref_kind == "commit":
+            raise StackRejected({"stack": GIT_MESSAGES["commit_pinned"]}, "commit_pinned")
+        if (
+            snapshot.source_updated_at is not None
+            and snapshot.source_updated_at != source.updated_at
+        ):
+            raise ChangedSinceReview
+    elif source is not None and compose_text is not None and compose_text != row.compose_file:
+        raise git_managed("compose_file")
+
+
+def merged_with_snapshot(
+    stored: Sequence[CompanionFile], snapshot: Snapshot
+) -> tuple[CompanionFile, ...]:
+    """Return the local secret files with the snapshot's plain files, checked against the limits.
+
+    StackRejected `git_file_conflict` when a snapshot file shares a name, ignoring case, with a
+    local secret file; `too_large` when the union passes the stack's file limits.
+    """
+    secrets = [item for item in stored if item.secret]
+    taken = {item.name.casefold() for item in secrets}
+    if any(item.name.casefold() in taken for item in snapshot.files):
+        raise StackRejected({"files": GIT_MESSAGES["git_file_conflict"]}, "git_file_conflict")
+    merged = (*secrets, *snapshot.files)
+    total = sum(len(item.content.encode("utf-8")) for item in merged)
+    if len(merged) > MAX_FILES or total > MAX_FILES_TOTAL_BYTES:
+        raise StackRejected(
+            {"files": "A stack holds at most 20 files and 128 KiB in total."}, "too_large"
+        )
+    return merged
+
+
+async def _store_plain_files(stacks: StackRepository, stack_id: int, snapshot: Snapshot) -> None:
+    held = {item.name: item for item in await stacks.files.files(stack_id) if not item.is_secret}
+    for name in held.keys() - {item.name for item in snapshot.files}:
+        await stacks.files.delete_file(stack_id, name)
+    for item in snapshot.files:
+        current = held.get(item.name)
+        if current is None or current.content != item.content:
+            await stacks.files.put_file(stack_id, item.name, content=item.content, secret=False)
+
+
+async def _record_git_deploy(
+    git: StackGitSourceRepository, stack_id: int, snapshot: Snapshot | None
+) -> None:
+    if snapshot is not None:
+        await git.record_deploy(stack_id, commit=snapshot.commit)
+        return
+    source = await git.get(stack_id)
+    if source is not None and source.stored_commit is not None:
+        await git.record_deploy(stack_id, commit=source.stored_commit)
+
+
 @dataclass(frozen=True, slots=True)
 class StackRepos:
     stacks: StackRepository
@@ -245,6 +317,7 @@ class StackRepos:
     controls: ResourceControlService
     control_repo: ResourceControlRepository
     bindings: ImageBindingService | None
+    git: StackGitSourceRepository
 
 
 @dataclass(slots=True)
@@ -274,6 +347,7 @@ class StackPlan:
     start_extra: tuple[str, ...] = ()
     sink: ProgressSink | None = None
     build_seconds: float = 0.0
+    snapshot: Snapshot | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)
@@ -377,6 +451,7 @@ class StackRunner:
         self._vault = vault
         self._bindings = bindings
         self._bindings_factory = bindings_factory
+        self._git = StackGitSourceRepository(db, vault, clock)
         self._background: set[asyncio.Future[None]] = set()
 
     def version_text(self) -> str:
@@ -523,7 +598,14 @@ class StackRunner:
         rebuild: bool = False,
         expected_builds: str | None = None,
         allow_builds: bool = True,
+        snapshot: Snapshot | None = None,
     ) -> StackOutcome:
+        if snapshot is not None and not (
+            isinstance(actor, AutomationAuthority)
+            and note is not None
+            and note.get("trigger") == "git"
+        ):
+            raise ValueError("a snapshot is applied only by an automated Git sync")
         audit = current_audit()
         if note:
             audit.detail.update(note)
@@ -550,6 +632,12 @@ class StackRunner:
                     actor, stack_key(environment_id, row.name), holder, operation, held
                 )
                 row = await self.reread(environment_id, row.name)
+                source = await self._git.get(row.id)
+                _require_git_rules(source, row, snapshot, compose_text)
+                if source is not None and snapshot is not None:
+                    audit.detail["commit_after"] = snapshot.commit
+                    if source.stored_commit is not None:
+                        audit.detail["commit_before"] = source.stored_commit
                 if isinstance(actor, AutomationAuthority) and changed_since_deploy(
                     row.compose_file_digest,
                     row.deployed_file_digest,
@@ -564,7 +652,10 @@ class StackRunner:
                     and (row.inputs_digest or "") != expected_inputs_digest
                 ):
                     raise ChangedSinceReview
-                text = row.compose_file if compose_text is None else compose_text
+                if snapshot is not None:
+                    text = snapshot.compose_text
+                else:
+                    text = row.compose_file if compose_text is None else compose_text
                 if not allow_builds:
                     await refuse_builds_over_json(text)
                 await require_build_rights(actor, text)
@@ -581,6 +672,8 @@ class StackRunner:
                 ):
                     raise ChangedSinceReview
                 companions = await self._queries.stored_files(row)
+                if snapshot is not None:
+                    companions = merged_with_snapshot(companions, snapshot)
                 project = (
                     await held.enter_async_context(
                         self._runtime.files.materialise(
@@ -638,13 +731,14 @@ class StackRunner:
                     secrets=values.secrets,
                     text=text,
                     validated=validated,
-                    new_text=compose_text,
+                    new_text=text if snapshot is not None else compose_text,
                     new_variables=values.writes,
                     remove_orphans=remove_orphans,
                     orphans=orphans,
                     containers=len(project_containers),
                     sink=progress,
                     build_seconds=build_seconds(validated.builds, BUILD_TIMEOUT_SECONDS),
+                    snapshot=snapshot,
                 )
                 audit.detail.update(
                     compose_digest=validated.compose_digest,
@@ -824,6 +918,7 @@ class StackRunner:
                             self._controls,
                             self._control_repo,
                             self._bindings,
+                            self._git,
                         ),
                         plan,
                         run,
@@ -916,6 +1011,7 @@ class StackRunner:
             bindings=(
                 None if self._bindings_factory is None else self._bindings_factory(db, recorder)
             ),
+            git=StackGitSourceRepository(db, self._vault, self._clock),
         )
 
     def _note_restart(
@@ -977,6 +1073,9 @@ class StackRunner:
             await repos.stacks.update_file(
                 stack_id, compose_file=plan.new_text, compose_file_digest=digest
             )
+        if plan.snapshot is not None:
+            await _store_plain_files(repos.stacks, stack_id, plan.snapshot)
+            await repos.git.record_store(stack_id, commit=plan.snapshot.commit)
         if plan.new_variables is not None:
             await repos.stacks.replace_variables(stack_id, plan.new_variables)
         await repos.stacks.record_operation(
@@ -986,6 +1085,7 @@ class StackRunner:
             status=_status_of(run.services),
             deployed=DeployedState(digest, validated.resolved_digest),
         )
+        await _record_git_deploy(repos.git, stack_id, plan.snapshot)
         await repos.environments.record_compose_version(plan.environment_id, plan.version)
         outcomes: list[str] = []
         if repos.bindings is not None:

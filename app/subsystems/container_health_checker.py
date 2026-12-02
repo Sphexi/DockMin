@@ -17,6 +17,7 @@ from app.db.repositories.job_run import MAX_RUN_DETAIL_KEYS
 from app.db.repositories.restart_hold import RestartHoldRepository
 from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.db.repositories.stack import StackRepository
+from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError
 from app.docker_engine.models import ContainerSummary
 from app.docker_engine.resources import Filters
@@ -67,15 +68,20 @@ from app.subsystems.base import (
     Standing,
     Subsystem,
     SubsystemDeps,
+    TargetPreview,
     environment_outcome,
 )
+from app.subsystems.pattern_targets import match_containers, no_match, visible_stack_names
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     CONTAINER_KINDS,
+    ContainerPatternTarget,
     ContainerTarget,
     EnvironmentTarget,
     LabelsTarget,
     Selector,
+    SelectorKind,
+    StackPatternTarget,
     StackTarget,
     canonical,
     find_containers,
@@ -83,6 +89,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
     term_text,
 )
+from app.subsystems.target_previews import preview_matches
 
 NAME: Final = HEALTH_CHECKER
 RESTARTED_ACTION: Final = "container_restarted"
@@ -134,6 +141,7 @@ class _Matched:
     origin: dict[str, str] = field(default_factory=dict)
     resolved: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    pattern_rows: list[ContainerSummary] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,7 +345,7 @@ class _Pass:
             self._record_look(look)
             return True
         if look.skip is not None or (
-            isinstance(self.selector, StackTarget) and look.origin is None
+            isinstance(self.selector, StackTarget | StackPatternTarget) and look.origin is None
         ):
             return True
         self.tally.begin(look.origin)
@@ -549,6 +557,15 @@ class _Pass:
                 ),
                 None,
             )
+        if isinstance(selector, StackPatternTarget):
+            return next(
+                (
+                    each
+                    for each in sorted(self.resolved)
+                    if in_project(labels, canonical_stack_key(each))
+                ),
+                None,
+            )
         return None
 
     async def _budget(self, key: ObjectKey) -> _Budget:
@@ -716,7 +733,10 @@ class ContainerHealthChecker(Subsystem):
     failure_threshold = 5
     requires_environment = True
     supports_dry_run = True
-    target_kinds = CONTAINER_KINDS
+    target_kinds: ClassVar[frozenset[SelectorKind]] = CONTAINER_KINDS | {
+        "container_pattern",
+        "stack_pattern",
+    }
 
     def __init__(
         self, deps: SubsystemDeps, *, self_identity: SelfIdentitySource | None = None
@@ -741,6 +761,28 @@ class ContainerHealthChecker(Subsystem):
             self._deps, principal, environment_id, selector, authoriser, self.target_kinds
         )
 
+    async def preview_targets(
+        self, principal: Principal, environment_id: int, selector: str
+    ) -> TargetPreview | None:
+        """List what the selector matches that the viewer can read; an unreachable host raises."""
+        try:
+            parsed = parse_selector_text(selector, self.target_kinds)
+        except ValidationFailed:
+            return None
+        deps = self._deps
+        async with deps.database.session() as db:
+            authoriser = self._authoriser(db, ActivityRecorder(db, deps.auth.clock))
+            return await preview_matches(
+                db,
+                deps,
+                authoriser,
+                principal,
+                environment_id,
+                parsed,
+                stack_kinds={"compose"},
+                running_only=True,
+            )
+
     async def run(self, context: RunContext) -> RunResult:
         """Restart each matched container that is running and unhealthy, within its budget."""
         rule, environment_id = context.rule_scope()
@@ -759,6 +801,7 @@ class ContainerHealthChecker(Subsystem):
             joiners = await self._joiners(context, services, environment_id, selector, matched)
         except EnvironmentUnavailable as error:
             raise environment_outcome(error) from None
+        patterned = isinstance(selector, ContainerPatternTarget | StackPatternTarget)
         tally = ObjectTally(done_name="restarted", plan_name="would_restart")
         run = _Pass(
             context=context,
@@ -773,11 +816,26 @@ class ContainerHealthChecker(Subsystem):
             cursors=self._cursors,
             self_identity=self._self_identity(),
             origin=matched.origin,
+            resolved=frozenset(matched.resolved) if patterned else frozenset(),
             joiner_ids=frozenset(row.id for row in joiners),
         )
         try:
-            candidates = await run.settled(await run.visible([*matched.rows, *joiners]))
             unlisted = await run.held_outside({row.id for row in matched.rows})
+            if patterned:
+                seen = await run.visible(matched.pattern_rows)
+                if not (seen if isinstance(selector, ContainerPatternTarget) else matched.resolved):
+                    await run.release_gone(unlisted)
+                    raise no_match()
+                matched_count = (
+                    len(seen)
+                    if isinstance(selector, ContainerPatternTarget)
+                    else len(matched.resolved)
+                )
+                acted = {row.id for row in [*matched.rows, *joiners]}
+                candidates = await run.settled([c for c in seen if c.row.id in acted])
+            else:
+                candidates = await run.settled(await run.visible([*matched.rows, *joiners]))
+                matched_count = len(candidates)
             if isinstance(selector, ContainerTarget | StackTarget):
                 try:
                     self._settle_names(run, selector, matched, candidates)
@@ -796,7 +854,7 @@ class ContainerHealthChecker(Subsystem):
         extras = (
             (gone_key, run.released_gone),
             ("not_checked", run.not_checked),
-            ("matched", len(candidates)),
+            ("matched", matched_count),
             ("unhealthy", run.unhealthy),
             *run.joiner_counts.items(),
         )
@@ -846,6 +904,15 @@ class ContainerHealthChecker(Subsystem):
         """
         if isinstance(selector, ContainerTarget):
             return []
+        if isinstance(selector, ContainerPatternTarget | StackPatternTarget):
+            known = {row.id for row in matched.rows}
+            return [
+                row
+                for row in matched.pattern_rows
+                if row.id not in known
+                and row.state == "running"
+                and joined_reference(row.network_mode) is not None
+            ]
         every = await self._matched(
             context, services, environment_id, selector, unhealthy_only=False
         )
@@ -881,6 +948,8 @@ class ContainerHealthChecker(Subsystem):
         is reported by a rule with several.
         """
         client = await services.hosts.client(environment_id)
+        if isinstance(selector, ContainerPatternTarget | StackPatternTarget):
+            return await self._matched_by_pattern(context, client, environment_id, selector)
         try:
             match selector:
                 case ContainerTarget(names=names):
@@ -936,6 +1005,52 @@ class ContainerHealthChecker(Subsystem):
             found.rows = sorted(rows, key=lambda row: display_name(row.names, row.id))
             return found
         return _Matched(sorted(rows, key=lambda row: display_name(row.names, row.id)))
+
+    async def _matched_by_pattern(
+        self,
+        context: RunContext,
+        client: EngineClient,
+        environment_id: int,
+        selector: ContainerPatternTarget | StackPatternTarget,
+    ) -> _Matched:
+        """Match the patterns on names the Engine returned, then keep the running, unhealthy ones.
+
+        `pattern_rows` holds every match, in any state, so a run can tell a pattern that matches
+        nothing from one whose matches are all healthy.
+        """
+        found = _Matched([])
+        try:
+            if isinstance(selector, ContainerPatternTarget):
+                found.pattern_rows = await match_containers(client, selector)
+            else:
+                stacks = StackRepository(context.db, self._deps.engine.vault, context.clock)
+                found.resolved = await visible_stack_names(
+                    context, stacks, environment_id, selector, {"compose"}
+                )
+                if found.resolved:
+                    listed = await client.containers.list(
+                        all=True, filters={"label": [COMPOSE_PROJECT_LABEL]}
+                    )
+                    for row in listed:
+                        owner = next(
+                            (
+                                name
+                                for name in found.resolved
+                                if in_project(row.labels, canonical_stack_key(name))
+                            ),
+                            None,
+                        )
+                        if owner is not None:
+                            found.pattern_rows.append(row)
+                            found.origin[row.id] = owner
+            if found.pattern_rows:
+                live = {row.id for row in await client.containers.list(filters=_listed(True, {}))}
+                found.rows = [row for row in found.pattern_rows if row.id in live]
+        except EngineError as error:
+            raise unavailable_from(error) from None
+        found.pattern_rows.sort(key=lambda row: display_name(row.names, row.id))
+        found.rows.sort(key=lambda row: display_name(row.names, row.id))
+        return found
 
 
 def _listed(unhealthy_only: bool, extra: Filters) -> Filters:

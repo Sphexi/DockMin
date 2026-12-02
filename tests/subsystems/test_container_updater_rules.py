@@ -19,7 +19,6 @@ from app.subsystems.container_updater import (
     UpdaterParameters,
     _pull_refusal,
     _refusal_reason,
-    _verdict_of,
     check_failure,
     refusal_signature,
 )
@@ -30,6 +29,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
 )
 from app.subsystems.stack_restarter import StackRestarter
+from app.subsystems.updater_targets import verdict_of
 
 SELECTORS = {
     "container": '{"kind":"container","names":["web"]}',
@@ -87,7 +87,7 @@ def status(
 def test_a_verdict_comes_from_the_state_and_the_image_ids(
     update: UpdateStatus, running: str | None, verdict: str | None
 ) -> None:
-    assert _verdict_of(update, running) == verdict
+    assert verdict_of(update, running) == verdict
 
 
 @pytest.mark.parametrize(

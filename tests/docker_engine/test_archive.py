@@ -35,7 +35,7 @@ from tests.archive_support import (
     single_file_tar,
     stat_header,
 )
-from tests.docker_engine.fake_engine import FakeEngine, Reply, error_reply
+from tests.docker_engine.fake_engine import Ending, FakeEngine, Reply, Stream, error_reply
 
 CONTAINER = "ab" * 32
 ARCHIVE_PATH = f"/containers/{CONTAINER}/archive"
@@ -251,3 +251,204 @@ async def test_a_read_that_runs_past_the_deadline_is_an_unreachable_host(
 
     with pytest.raises(EnvironmentUnreachable):
         await read(engine_client)
+
+
+STREAM_PATH = "/etc/stream-target"
+STREAM_NAME = "stream-target"
+STREAM_CONTENT = bytes(range(256)) * 6
+CHUNK = 100
+
+
+def serve_stream(
+    engine: FakeEngine,
+    body: bytes,
+    *,
+    headers: Mapping[str, str] | None = None,
+    size: int = len(STREAM_CONTENT),
+) -> Stream:
+    pieces = [body[i : i + CHUNK] for i in range(0, len(body), CHUNK)]
+    stream = Stream(pieces, headers=stat_header(STREAM_NAME, size) if headers is None else headers)
+    engine.route("GET", ARCHIVE_PATH, stream)
+    return stream
+
+
+async def drain_file(client: EngineClient, path: str = STREAM_PATH) -> bytes:
+    stream = await client.containers.open_file(CONTAINER, path)
+    try:
+        return b"".join([chunk async for chunk in stream])
+    finally:
+        await stream.aclose()
+
+
+async def test_a_file_streams_its_member_body_alone_and_releases_the_response(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    sent = serve_stream(engine, single_file_tar(STREAM_NAME, STREAM_CONTENT))
+
+    stream = await engine_client.containers.open_file(CONTAINER, STREAM_PATH)
+    first = await stream.__anext__()
+    rest = b"".join([chunk async for chunk in stream])
+    await stream.aclose()
+
+    assert first + rest == STREAM_CONTENT
+    assert len(first) < len(STREAM_CONTENT)
+    assert (stream.name, stream.size, stream.received) == (
+        STREAM_NAME,
+        len(STREAM_CONTENT),
+        len(STREAM_CONTENT),
+    )
+    assert engine.calls("GET", ARCHIVE_PATH)[0].query == {"path": STREAM_PATH}
+    assert sent.closed >= 1
+
+
+async def test_an_empty_file_streams_nothing_and_ends_cleanly(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    serve_stream(engine, single_file_tar(STREAM_NAME, b""), size=0)
+
+    assert await drain_file(engine_client) == b""
+
+
+async def test_a_member_named_by_a_pax_header_is_matched_to_the_path(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    long_name = "n" * 150
+    serve_stream(
+        engine,
+        single_file_tar(long_name, STREAM_CONTENT),
+        headers=stat_header(long_name, len(STREAM_CONTENT)),
+    )
+
+    assert await drain_file(engine_client, f"/etc/{long_name}") == STREAM_CONTENT
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "error"),
+    [
+        pytest.param(
+            stat_header(STREAM_NAME, 0, GO_MODE_SYMLINK | 0o777, "/x"),
+            b"",
+            SymlinkRefused,
+            id="symlink-stat",
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 0, GO_MODE_DEVICE | 0o600),
+            b"",
+            NotARegularFile,
+            id="device-stat",
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 0, GO_MODE_DIR | 0o755), b"", NotARegularFile, id="directory"
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 0),
+            build_tar(Member(STREAM_NAME, type=tarfile.SYMTYPE, linkname="/x")),
+            SymlinkRefused,
+            id="link-member",
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 0),
+            build_tar(Member(STREAM_NAME, type=tarfile.CHRTYPE)),
+            NotARegularFile,
+            id="device-member",
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 4),
+            single_file_tar("other", b"data"),
+            MemberNameMismatch,
+            id="other-name",
+        ),
+        pytest.param(
+            stat_header(STREAM_NAME, 9),
+            single_file_tar(STREAM_NAME, b"data"),
+            ArchiveMalformed,
+            id="size-differs",
+        ),
+        pytest.param(stat_header(STREAM_NAME, 4), b"\0" * 1024, ArchiveMalformed, id="no-member"),
+        pytest.param(
+            stat_header(STREAM_NAME, 4), b"not a tar header" * 40, ArchiveMalformed, id="junk"
+        ),
+    ],
+)
+async def test_a_path_that_is_not_one_regular_member_is_refused_before_any_body_byte(
+    engine: FakeEngine,
+    engine_client: EngineClient,
+    headers: Mapping[str, str],
+    body: bytes,
+    error: type[Exception],
+) -> None:
+    sent = serve_stream(engine, body, headers=headers)
+
+    with pytest.raises(error):
+        await engine_client.containers.open_file(CONTAINER, STREAM_PATH)
+
+    assert sent.closed >= 1
+
+
+@pytest.mark.parametrize(
+    ("tail", "error"),
+    [
+        pytest.param(
+            build_tar(Member("second", b"x"))[: archive.TAR_BLOCK * 2],
+            MemberCountMismatch,
+            id="second-member",
+        ),
+        pytest.param(b"\1" * 8, MemberCountMismatch, id="data-after-padding"),
+    ],
+)
+async def test_data_after_the_member_fails_the_last_read(
+    engine: FakeEngine, engine_client: EngineClient, tail: bytes, error: type[Exception]
+) -> None:
+    body = single_file_tar(STREAM_NAME, STREAM_CONTENT).rstrip(b"\0")
+    padded_body = body + bytes(-len(body) % archive.TAR_BLOCK) + tail
+    serve_stream(engine, padded_body)
+
+    stream = await engine_client.containers.open_file(CONTAINER, STREAM_PATH)
+    received = b""
+    with pytest.raises(error):
+        async for chunk in stream:
+            received += chunk
+    await stream.aclose()
+
+    assert received == STREAM_CONTENT
+
+
+async def test_a_stream_that_ends_inside_the_body_fails_the_read(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    serve_stream(engine, single_file_tar(STREAM_NAME, STREAM_CONTENT)[: archive.TAR_BLOCK + 300])
+
+    with pytest.raises(ArchiveMalformed):
+        await drain_file(engine_client)
+
+
+async def test_a_stream_cut_by_a_stall_surfaces_as_an_unreachable_host(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    body = single_file_tar(STREAM_NAME, STREAM_CONTENT)[: archive.TAR_BLOCK + 300]
+    engine.route(
+        "GET",
+        ARCHIVE_PATH,
+        Stream(
+            [body[i : i + CHUNK] for i in range(0, len(body), CHUNK)],
+            Ending.STALL,
+            headers=stat_header(STREAM_NAME, len(STREAM_CONTENT)),
+        ),
+    )
+
+    with pytest.raises(EnvironmentUnreachable):
+        await drain_file(engine_client)
+
+
+async def test_a_missing_file_stream_is_a_missing_file_and_a_bad_path_is_refused_unsent(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    engine.route("GET", ARCHIVE_PATH, error_reply(404))
+
+    with pytest.raises(FileMissing):
+        await engine_client.containers.open_file(CONTAINER, STREAM_PATH)
+    with pytest.raises(InvalidArchivePath):
+        await engine_client.containers.open_file(CONTAINER, "/")
+    with pytest.raises(EngineError):
+        await engine_client.containers.open_file("short", STREAM_PATH)
+    assert len(engine.calls("GET", ARCHIVE_PATH)) == 1

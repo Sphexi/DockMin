@@ -150,6 +150,21 @@ Receiving an import upload needs the free space in [Import limits](Reference-Lim
 |Document size|8 MiB on the wire and 8 MiB decoded|Catalogue fetch|The fetch fails, `too_large`|
 |Redirects|3|Catalogue fetch|The fetch fails, `too_many_redirects`|
 
+## Custom templates
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+|Templates for each owner|100, repository templates included|Custom templates|`The template limit has been reached. Delete a template first.`|
+|Templates in the instance|1,000, repository templates included|Custom templates|The same|
+|Title|128 characters|Custom template form|`The title is at most 128 characters.`|
+|Description|2,000 characters|Custom template form|`The description is at most 2000 characters.`|
+|Compose file|128 KiB|Custom template form|The form is refused|
+|Variables|100|Custom template form|`At most 100 variables are allowed.`|
+|Variable default|8 KiB each, 64 KiB in all|Custom template form|The form is refused|
+|Search|128 characters|Custom template list|The list is refused|
+|List page|25 templates|Custom template list|—|
+|Fetches of a repository template|As for stacks ([Git fetches](Reference-Limits-Stacks#git-fetches))|Create and Refresh|`git_*` codes|
+
 ## Access panel
 
 |Limit|Value|Applies to|What happens at the limit|

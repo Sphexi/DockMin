@@ -28,6 +28,9 @@ The target of an automation names the objects each run acts on. Names are resolv
 | Containers with labels | Every container carrying all the label terms | Yes | No | Yes | Yes | No |
 | Services with labels | Every Swarm service whose own labels carry all the terms | No | No | No | Yes | No |
 | Every container in the environment | Every container | Yes | No | No | Yes | No |
+| Container name patterns | The containers whose names match | Yes | Yes | Yes | Yes | No |
+| Stack name patterns | The stacks dockmin manages whose names match | Yes (Compose) | Yes | Yes | Yes | No |
+| Swarm service name patterns | The Swarm services whose names match | No | Yes | Yes | Yes | No |
 
 | Target | Value |
 |---|---|
@@ -37,6 +40,7 @@ The target of an automation names the objects each run acts on. Names are resolv
 | Swarm service | 1 to 20 exact names, up to 63 characters: letters, digits, underscore, hyphen, starting and ending with a letter or digit, such as `shop_web` |
 | Labels | 1 to 8 terms, one per line. `key` matches a container that carries the key; `key=value` matches the exact value. A key is 1 to 128 characters without `=`, once per automation. A value is up to 256 characters |
 | Services with labels | The same terms, matched against each Swarm service's own labels, not the labels of its containers |
+| Name patterns | 1 to 8 patterns of one kind ([Name patterns](#name-patterns)) |
 
 The stored target is at most 4 KiB. Refusal messages: [Troubleshooting](Troubleshooting-Automation#not-changed-when-expected).
 
@@ -53,17 +57,66 @@ The stored target is at most 4 KiB. Refusal messages: [Troubleshooting](Troubles
 - A container whose full id or labels could not be read is counted `unaddressable` and not acted on.
 - A service of a Swarm stack is a valid service target. An update then changes only the service's image. The next redeploy of the stack pins the same reference again.
 
+## Name patterns
+
+A pattern target names objects by a pattern and is resolved again at every run, so objects created later are included. `stack-git-syncer` takes stack name patterns for Compose stacks.
+
+| Type | Containers | Stacks | Swarm services |
+|---|---|---|---|
+| `container-health-checker` | Yes | Compose | No |
+| `stack-restarter` | Yes | Compose and Swarm | Yes |
+| `container-updater` | Yes | Compose and Swarm | Yes |
+| `container-log-exporter` | Yes | Compose and Swarm | Yes |
+| `stack-git-syncer` | No | Compose | No |
+| `webhook-receiver` | No | No | No |
+
+| Rule | Value |
+|---|---|
+| Patterns | 1 to 8 for each target, of one kind. Stored sorted, each once. A run of `*` is stored as one `*` |
+| Length | 1 to 128 characters each |
+| Characters | Container: letters, digits, `_`, `.`, `-`. Stack and service: letters, digits, `_`, `-`. Every kind adds `*` and `?` |
+| `*` | Any run of characters, including none |
+| `?` | Exactly one character |
+| Match | The whole name: `web-*` matches `web-1` and not `my-web-1` |
+| Case | Container and service names are case-sensitive. Stack names are compared ignoring case, and two patterns that differ only in case are one |
+| A literal character | Each pattern needs a character besides `*` and `?`. A container pattern of only those is refused: `Use Every container in the environment instead.` Other kinds: `Name at least one character.` |
+| Other refusals | `Use 1 to 8 patterns.`, `Name each pattern once.`, and the characters message of the kind |
+| Target size | 4 KiB, as for every target |
+
+| Kind | Matched against |
+|---|---|
+| Container | Every name of every container of the environment, in any state, without its leading slash |
+| Stack | The names of the stacks dockmin manages in the environment. A Compose project or Swarm namespace on the host that no stack row manages is never matched |
+| Swarm service | The names of the Swarm services. An environment that is not a Swarm manager matches nothing, and saving is refused: `This environment is not a Swarm manager.` |
+
+Run rules:
+
+| Case | Result |
+|---|---|
+| An object the owner cannot read | Not matched and not counted |
+| A match | Handled as the same object named as a target would be, with the same checks of the owner's access, the suppression window and locks. A failure of one match does not stop the rest |
+| More matches than the run's cap | The first of them are handled, from a starting point that moves with each run. The others are counted `deferred` ([Run caps](Reference-Limits-Automation-and-Jobs#run-caps-of-subsystems)) |
+| No match, or none the owner can read | `skipped`, reason `no_match`, detail `matched` `0`: `The target matches nothing the automation can see.` |
+| `matched` | In the run detail: the number of objects the pattern matched that the owner can read. `0` for a run skipped as `no_match` |
+| An object that disappears during the run | Dropped without a record |
+| Save, enable, resume | Nothing further is checked for a container or stack pattern, as for a label target. The editor needs create access to the environment |
+
+- `Matches now` on the enable and run-now confirmations lists what the target matches that the viewer can read, 20 names at most, then `and N more.` With nothing matching it reads `Nothing matches the target now. Anything that matches later is included.` ([Per-object panel](Operations-Automation-Per-Object-Panel#visibility)).
+- The `Automation` tab of an object lists a pattern automation that matches the object ([Per-object panel](Operations-Automation-Per-Object-Panel#per-object-panel)). `Add this <object> to an existing automation` never offers one.
+
 ## Target field
 
 | Element | Behaviour |
 |---|---|
 | `Acts on` | The kinds the type offers: `Container`, `Compose stack` (`Stack` for `container-updater`, `container-log-exporter` and `webhook-receiver`), `Swarm service`, `Containers with labels`, `Services with labels`, `Every container in the environment` |
+| Pattern kinds | `Containers matching patterns`, `Compose stacks matching patterns` (`Stacks matching patterns` where the list holds Compose and Swarm stacks), `Swarm services matching patterns` |
 | `Name` rows | For the container, stack and service kinds, one input per target, announced as `Target N: Name`. A new form opens with one row; an edit opens with the stored names |
 | `Add another target` | Adds a row, up to 20 |
 | `Remove` | On every row when there is more than one |
 | Blank rows | Ignored |
 | Suggestions | Each row suggests names of existing objects of the chosen kind while typing. Any name can be typed |
 | `Labels` | A text area, one term per line, up to 8 |
+| `Name patterns` | A text field for the pattern kinds. Patterns are separated by spaces or commas |
 | `Every container in the environment` | No further field |
 
 A value in a field the chosen kind does not use is refused beside `Acts on`. Clear the field or choose the matching kind.
@@ -71,7 +124,7 @@ A value in a field the chosen kind does not use is refused beside `Acts on`. Cle
 | Chosen kind | Field with a value | Message |
 |---|---|---|
 | Container, stack or service | `Labels` | `Labels is only used when the automation acts on containers with labels. Clear it, or choose that target.` |
-| Labels, service labels or environment | `Name` | `Target name is not used when the automation acts on containers with labels. Clear it, or choose a target that takes names.` |
+| Labels, service labels, environment or a pattern kind | `Name` | `Target name is not used when the automation acts on containers with labels. Clear it, or choose a target that takes names.` |
 
 For service labels and environment targets, the words after `acts on` read `Swarm services with labels` and `every container in the environment`.
 

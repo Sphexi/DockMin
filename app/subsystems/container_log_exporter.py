@@ -36,6 +36,7 @@ from app.services.access import (
     canonical_stack_key,
     is_canonical_id,
 )
+from app.services.activity import ActivityRecorder
 from app.services.assembly import build_host_clients
 from app.services.authorisation import Authoriser
 from app.services.container_logs import (
@@ -82,6 +83,7 @@ from app.subsystems.base import (
     RunContext,
     Subsystem,
     SubsystemDeps,
+    TargetPreview,
     environment_outcome,
 )
 from app.subsystems.object_export import (
@@ -97,17 +99,28 @@ from app.subsystems.object_export import (
     record_stop,
     resolve_target,
 )
+from app.subsystems.pattern_targets import (
+    match_containers,
+    match_services,
+    no_match,
+    readable_standings,
+    visible_stack_names,
+)
 from app.subsystems.run_services import RunServices, run_services
 from app.subsystems.selectors import (
     CONTAINER_KINDS,
     NOT_SWARM,
     SELECTOR_FIELD,
+    ContainerPatternTarget,
     ContainerTarget,
     EnvironmentTarget,
     LabelsTarget,
     Selector,
+    SelectorKind,
     ServiceLabelsTarget,
+    ServicePatternTarget,
     ServiceTarget,
+    StackPatternTarget,
     StackTarget,
     canonical,
     carries,
@@ -117,6 +130,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
     term_text,
 )
+from app.subsystems.target_previews import preview_matches
 
 NAME: Final = "container-log-exporter"
 EXPORTED_ACTION: Final = "container_log_exported"
@@ -299,6 +313,7 @@ class _Run:
     matched_services: int = 0
     compose_stacks: list[str] = field(default_factory=list)
     swarm_stacks: list[str] = field(default_factory=list)
+    matched_containers: int = 0
 
     @property
     def explicit(self) -> bool:
@@ -308,9 +323,9 @@ class _Run:
     def serving(self) -> bool:
         """Whether the run reads services; a stack target does when it names a Swarm stack."""
         match self.selector:
-            case ServiceTarget() | ServiceLabelsTarget():
+            case ServiceTarget() | ServiceLabelsTarget() | ServicePatternTarget():
                 return True
-            case StackTarget():
+            case StackTarget() | StackPatternTarget():
                 return bool(self.swarm_stacks)
             case _:
                 return False
@@ -319,12 +334,25 @@ class _Run:
     def containering(self) -> bool:
         """Whether the run reads containers; a stack target does when it names a Compose stack."""
         match self.selector:
-            case ServiceTarget() | ServiceLabelsTarget():
+            case ServiceTarget() | ServiceLabelsTarget() | ServicePatternTarget():
                 return False
-            case StackTarget():
+            case StackTarget() | StackPatternTarget():
                 return bool(self.compose_stacks)
             case _:
                 return True
+
+    @property
+    def matched(self) -> int | None:
+        """How many objects a labels or pattern selector matched that the owner can see."""
+        match self.selector:
+            case ServiceLabelsTarget() | ServicePatternTarget():
+                return self.matched_services
+            case ContainerPatternTarget():
+                return self.matched_containers
+            case StackPatternTarget():
+                return len(self.compose_stacks) + len(self.swarm_stacks)
+            case _:
+                return None
 
 
 class _Budget:
@@ -466,7 +494,13 @@ class ContainerLogExporter(Subsystem):
     requires_environment = True
     administrators_only = True
     supports_dry_run = True
-    target_kinds = CONTAINER_KINDS | {"service", "service_labels"}
+    target_kinds: ClassVar[frozenset[SelectorKind]] = CONTAINER_KINDS | {
+        "service",
+        "service_labels",
+        "container_pattern",
+        "stack_pattern",
+        "service_pattern",
+    }
     stack_kinds: ClassVar[frozenset[StackKind]] = frozenset({"compose", "swarm"})
 
     def __init__(
@@ -498,7 +532,9 @@ class ContainerLogExporter(Subsystem):
             parsed = parse_selector_text(selector, self.target_kinds)
         except ValidationFailed:
             return
-        if not isinstance(parsed, ServiceTarget | ServiceLabelsTarget | StackTarget):
+        if not isinstance(
+            parsed, ServiceTarget | ServiceLabelsTarget | ServicePatternTarget | StackTarget
+        ):
             return
         if environment_id is None:
             if isinstance(parsed, StackTarget):
@@ -513,6 +549,27 @@ class ContainerLogExporter(Subsystem):
                     return
             if (await hosts.environment(environment_id)).type != "swarm":
                 raise ValidationFailed({SELECTOR_FIELD: NOT_SWARM})
+
+    async def preview_targets(
+        self, principal: Principal, environment_id: int, selector: str
+    ) -> TargetPreview | None:
+        """List what the selector matches that the viewer can read; an unreachable host raises."""
+        try:
+            parsed = parse_selector_text(selector, self.target_kinds)
+        except ValidationFailed:
+            return None
+        deps = self._deps
+        async with deps.database.session() as db:
+            authoriser = self._authoriser(db, ActivityRecorder(db, deps.auth.clock))
+            return await preview_matches(
+                db,
+                deps,
+                authoriser,
+                principal,
+                environment_id,
+                parsed,
+                stack_kinds=self.stack_kinds,
+            )
 
     async def run(self, context: RunContext) -> RunResult:
         """Copy the new log lines of each matched container or task; a dry run only lists them."""
@@ -553,9 +610,11 @@ class ContainerLogExporter(Subsystem):
         try:
             engine = await services.hosts.client(environment_id)
             if (
-                isinstance(selector, ServiceTarget | ServiceLabelsTarget)
+                isinstance(selector, ServiceTarget | ServiceLabelsTarget | ServicePatternTarget)
                 and (await services.hosts.environment(environment_id)).type != "swarm"
             ):
+                if isinstance(selector, ServicePatternTarget):
+                    raise no_match()
                 raise RunFailed("target_missing", TARGET_NOT_FOUND)
         except EnvironmentUnavailable as error:
             raise environment_outcome(error) from None
@@ -576,6 +635,8 @@ class ContainerLogExporter(Subsystem):
         )
         if isinstance(selector, StackTarget):
             await self._resolve_stacks(run)
+        elif isinstance(selector, StackPatternTarget):
+            await self._resolve_stack_pattern(run, selector)
         targets = ObjectStorageTargets(context.db, self._deps.engine.vault)
         if context.dry_run:
             return await self._forecast_all(run, targets)
@@ -623,6 +684,26 @@ class ContainerLogExporter(Subsystem):
             if environment.type != "swarm":
                 raise RunFailed("target_missing", TARGET_NOT_FOUND)
 
+    async def _resolve_stack_pattern(self, run: _Run, selector: StackPatternTarget) -> None:
+        """Sort the visible managed stacks the patterns match into Compose and Swarm."""
+        context = run.context
+        stacks = StackRepository(context.db, self._deps.engine.vault, context.clock)
+        run.compose_stacks = await visible_stack_names(
+            context, stacks, run.environment_id, selector, {"compose"}
+        )
+        run.swarm_stacks = await visible_stack_names(
+            context, stacks, run.environment_id, selector, {"swarm"}
+        )
+        if run.swarm_stacks:
+            try:
+                environment = await run.services.hosts.environment(run.environment_id)
+            except EnvironmentUnavailable as error:
+                raise environment_outcome(error) from None
+            if environment.type != "swarm":
+                run.swarm_stacks = []
+        if not run.compose_stacks and not run.swarm_stacks:
+            raise no_match()
+
     async def _forecast_all(self, run: _Run, targets: ObjectStorageTargets) -> RunResult:
         extra: dict[str, DetailValue] = {}
         if run.containering:
@@ -630,6 +711,8 @@ class ContainerLogExporter(Subsystem):
         if run.serving:
             services = await self._forecast_services(run, targets)
             extra = _combined(extra, services) if extra else services
+        if run.matched is not None:
+            extra["matched"] = run.matched
         return run.tally.result(dry_run=True, extra=extra)
 
     async def _forecast(self, run: _Run, targets: ObjectStorageTargets) -> dict[str, DetailValue]:
@@ -950,6 +1033,10 @@ class ContainerLogExporter(Subsystem):
                     tally.missing(name)
                 elif name in matched.resolved:
                     tally.resolved(name)
+        if isinstance(selector, ContainerPatternTarget):
+            if not matched.rows:
+                raise no_match()
+            run.matched_containers = len(matched.rows)
         rule = run.rule
         cursors = await run.cursors.for_containers(
             rule.id, rule.created_at, run.environment_id, [row.id for row in matched.rows]
@@ -992,7 +1079,16 @@ class ContainerLogExporter(Subsystem):
                         found.rows.append(container)
                         found.origin[container.id] = name
                         found.resolved.append(name)
-                case StackTarget():
+                case ContainerPatternTarget():
+                    owned = await readable_standings(
+                        context,
+                        [
+                            (row, ObjectKey(run.environment_id, CONTAINER_TYPE, row.id))
+                            for row in await match_containers(client, selector)
+                        ],
+                    )
+                    found.rows = [row for row, _ in owned]
+                case StackTarget() | StackPatternTarget():
                     if run.compose_stacks:
                         listed = await client.containers.list(
                             all=True, filters={"label": [COMPOSE_PROJECT_LABEL]}
@@ -1062,8 +1158,6 @@ class ContainerLogExporter(Subsystem):
             ),
             "more_pending": run.pending,
         }
-        if isinstance(run.selector, ServiceLabelsTarget):
-            extra["matched"] = run.matched_services
         if planned:
             candidate, plan = planned[0]
             first = next(iter(plan.readable))
@@ -1426,7 +1520,21 @@ class ContainerLogExporter(Subsystem):
                         and carries(terms, service.spec.labels)
                         and not await self._hidden_service(run, service)
                     ]
-                case StackTarget():
+                case ServicePatternTarget() as pattern:
+                    matching = await match_services(
+                        run.engine,
+                        pattern,
+                        run.environment_id,
+                        self._deps.engine.refresher.poke,
+                    )
+                    found = [
+                        (None, service)
+                        for service in matching
+                        if not await self._hidden_service(run, service)
+                    ]
+                    if not found:
+                        raise no_match()
+                case StackTarget() | StackPatternTarget():
                     found = await self._stack_services(run)
                 case _:
                     raise RunFailed("selector_invalid", "The automation's target is not valid.")
@@ -1554,8 +1662,8 @@ class ContainerLogExporter(Subsystem):
             extra["services"] = run.services_read
             extra["tasks"] = run.tasks_listed
             extra["unlisted_task"] = run.unlisted_lines
-        if isinstance(run.selector, ServiceLabelsTarget):
-            extra["matched"] = run.matched_services
+        if run.matched is not None:
+            extra["matched"] = run.matched
         return replace(
             run.tally.result(dry_run=False, extra=extra),
             attempted=run.attempted,

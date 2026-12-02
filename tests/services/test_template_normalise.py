@@ -292,3 +292,7 @@ def test_a_template_reference_parses_only_in_its_exact_form(
 
 def test_a_reference_round_trips() -> None:
     assert parse_template_ref(template_ref(7, "nginx")) == TemplateRef(7, "nginx")
+
+
+def test_a_custom_reference_is_not_a_catalogue_reference() -> None:
+    assert parse_template_ref("custom:5") is None

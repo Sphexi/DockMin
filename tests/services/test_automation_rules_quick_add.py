@@ -548,3 +548,41 @@ async def test_an_add_is_refused_when_the_automation_changes_after_the_access_ch
     assert (failure["action"], failure["result"]) == (UPDATED, "failure")
     assert (detail["reason"], detail["target_added"]) == ("changed_since_review", "cache")
     assert stored == [{"target_selector": RACING_SELECTOR}]
+
+
+def pattern_json(kind: str, *patterns: str) -> str:
+    return json.dumps({"kind": kind, "patterns": list(patterns)}, separators=(",", ":"))
+
+
+async def test_a_pattern_rule_shows_on_each_object_it_matches_and_is_never_offered_by_quick_add(
+    started_app: FastAPI, world: World, shared_host: ContainerEngine
+) -> None:
+    remote = world.remote_id
+    await seed_compose_stack(started_app, remote, STACK)
+    await seed(started_app, "by-name", HEALTH, pattern_json("container_pattern", "ca*"), remote)
+    await seed(
+        started_app,
+        "by-stack",
+        RESTARTER,
+        pattern_json("stack_pattern", f"{STACK[:2].upper()}*"),
+        remote,
+    )
+    await seed(started_app, "by-service", UPDATER, pattern_json("service_pattern", "we*"), remote)
+    await seed(
+        started_app, "elsewhere", EXPORTER, pattern_json("container_pattern", "zzz*"), remote
+    )
+    named = await seed(started_app, "named", HEALTH, WORKER_SELECTOR, remote)
+    cache = object_of(remote, "container", CACHE, "cache", LABELLED)
+    service = object_of(remote, "service", service_id(7), "web")
+    stack = object_of(remote, "stack", STACK, STACK)
+
+    async with job_services_on_hosts(started_app) as services:
+        on_container = await panel_for(services, ADMIN, cache, stack=STACK)
+        on_service = await panel_for(services, ADMIN, service)
+        on_stack = await panel_for(services, ADMIN, stack)
+
+    assert sorted(p.name or "" for p in on_container.rules) == ["by-name", "by-stack"]
+    assert [p.name for p in on_service.rules] == ["by-service"]
+    assert [p.name for p in on_stack.rules] == ["by-stack"]
+    assert offered(on_container) == [named]
+    assert [offered(panel) for panel in (on_service, on_stack)] == [[], []]

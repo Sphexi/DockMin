@@ -12,13 +12,13 @@ dockmin manages these areas. Anything not listed under "Not managed" is out of s
 | Images | List, pull, tag, push, remove, update detection | [Images](Usage-Images) |
 | Networks | List, create, remove, attach, detach, prune | [Networks](Usage-Networks) |
 | Volumes | List, create, remove, prune | [Volumes](Usage-Volumes) |
-| Compose stacks | Deploy from pasted content or an uploaded file, with variables and companion files. Redeploy, start, stop, restart, remove, adopt. Build images from uploaded contexts (administrators) | [Stacks](Usage-Stacks) |
+| Compose stacks | Deploy from pasted content, an uploaded file or a Git repository, with variables and companion files. Redeploy, start, stop, restart, remove, adopt. Build images from uploaded contexts (administrators) | [Stacks](Usage-Stacks) |
 | Swarm | Services, configs, secrets, nodes, tasks | [Swarm](Usage-Swarm) |
 | Swarm stacks | Deploy from pasted content or an uploaded file, with variables and companion files, as services, networks, configs and secrets created through the Engine API | [Stacks](Usage-Stacks) |
 | Registries | Docker Hub, GitHub Container Registry, AWS ECR, Azure Container Registry, GitLab, and generic registries, anonymous or authenticated | [Registries](Administration-Registries) |
 | Docker hosts | Many hosts, with groups and tags | [Environments](Usage-Environments) |
 | Users and access | Users, teams, and per-object access control | [Teams and users](Usage-Teams-and-Users), [Access control](Usage-Access-Control) |
-| Automation | Health-based restarts, image updates, periodic restarts | [Automation](Operations-Automation) |
+| Automation | Health-based restarts, image updates, periodic restarts, Git sync of stacks | [Automation](Operations-Automation) |
 | Activity | Activity and authentication logging, with CSV and NDJSON download and scheduled S3 export | [Activity](Administration-Activity) |
 | Backup | Backup and restore, with scheduled S3 upload | [Backups](Administration-Backups) |
 
@@ -28,7 +28,7 @@ dockmin manages these areas. Anything not listed under "Not managed" is out of s
 - Azure Container Instances
 - Hosts that cannot be reached inbound
 - Creating, joining or leaving a swarm
-- Deployment from a Git repository, and builds from Git or remote contexts
+- Builds from Git or remote contexts
 
 ## Supported environments
 

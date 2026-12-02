@@ -1281,3 +1281,125 @@ async def test_a_container_stands_back_after_its_stack_was_acted_on_by_another_a
     health.advance(POLL_SECONDS * 6)
     assert (await health.run(job)).outcome == "success"
     assert health.restarted() == [cid(1)]
+
+
+def pattern(kind: str, *patterns: str) -> dict[str, Any]:
+    return {"kind": kind, "patterns": list(patterns)}
+
+
+def add_stack_row(health: Subject, name: str, number: int) -> None:
+    health.scheduling.sql(
+        "INSERT INTO stack (environment_id, name, kind, origin, project_directory, compose_file, "
+        "compose_file_digest, created_at, updated_at) "
+        "VALUES (?, ?, 'compose', 'created', ?, 'x', ?, 'x', 'x')",
+        (ENV_A, name, f"{number:032x}", "b" * 64),
+    )
+
+
+async def test_a_container_pattern_restarts_the_unhealthy_matches_and_sends_no_name_filter(
+    health: Subject,
+) -> None:
+    add_unhealthy(health, 1, "web")
+    add_unhealthy(health, 2, "web2")
+    health.host.add(cid(3), "web3", health="healthy")
+    add_unhealthy(health, 4, "db")
+    _, job = await health.rule(pattern("container_pattern", "web*"))
+
+    result = await health.run(job)
+
+    assert sorted(health.restarted()) == [cid(1), cid(2)]
+    assert (counts(result)["matched"], counts(result)["unhealthy"]) == (3, 2)
+    listings = health.host.calls("GET", CONTAINER_LIST)
+    assert all("name" not in json.loads(each.query.get("filters", "{}")) for each in listings)
+
+
+async def test_a_stack_pattern_restarts_unhealthy_members_of_managed_compose_stacks_only(
+    health: Subject,
+) -> None:
+    add_unhealthy(health, 1, "web", labels={PROJECT_LABEL: "shop"})
+    add_unhealthy(health, 2, "db", labels={PROJECT_LABEL: "Shop"})
+    add_unhealthy(health, 3, "ghost", labels={PROJECT_LABEL: "shop-unmanaged"})
+    add_unhealthy(health, 4, "bare")
+    add_stack_row(health, "shop", 1)
+    _, job = await health.rule(pattern("stack_pattern", "SHOP*"))
+
+    result = await health.run(job)
+
+    assert sorted(health.restarted()) == [cid(1), cid(2)]
+    assert counts(result)["matched"] == 1
+
+
+async def test_a_pattern_that_matches_nothing_the_owner_can_see_skips_the_run_with_no_match(
+    health: Subject,
+) -> None:
+    add_unhealthy(health, 1, "web")
+    add_unhealthy(health, 2, "other", labels={PROJECT_LABEL: "shop"})
+    add_stack_row(health, "shop", 1)
+    await health.grant(1, PEER_ID)
+    _, none = await health.rule(pattern("container_pattern", "zzz*"))
+    _, unreadable = await health.rule(
+        pattern("container_pattern", "we*"), owner=STANDARD.user_id, name="unreadable"
+    )
+    _, no_stack = await health.rule(pattern("stack_pattern", "zzz*"), name="no-stack")
+
+    results = [await health.run(job) for job in (none, unreadable, no_stack)]
+
+    assert [(each.outcome, each.reason) for each in results] == [("skipped", "no_match")] * 3
+    assert all(counts(each) == {"matched": 0} for each in results)
+    assert health.restarted() == []
+
+
+async def test_a_container_pattern_counts_unwritable_matches_and_excludes_unreadable_ones(
+    health: Subject,
+) -> None:
+    add_unhealthy(health, 1, "mine")
+    add_unhealthy(health, 2, "m-read-only")
+    add_unhealthy(health, 3, "m-hidden")
+    await health.grant(1, STANDARD.user_id)
+    await health.grant(2, PEER_ID, is_public=True, access_level="read")
+    await health.grant(3, PEER_ID)
+    _, job = await health.rule(pattern("container_pattern", "m*"), owner=STANDARD.user_id)
+
+    result = await health.run(job)
+
+    assert health.restarted() == [cid(1)]
+    assert (counts(result)["matched"], counts(result)["not_permitted"]) == (2, 1)
+
+
+async def test_a_pattern_run_moves_its_start_point_under_the_evaluation_cap(
+    health: Subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "MAX_EVALUATED_PER_RUN", 2)
+    add_bulk(health, 4)
+    _, job = await health.rule(pattern("container_pattern", "b*"), {"max_restarts": 20})
+
+    for _ in range(4):
+        result = await health.run(job)
+        health.advance(POLL_SECONDS)
+
+    assert counts(result)["deferred"] == 2
+    assert set(health.restarted()) == {cid(0x100 + n) for n in range(4)}
+
+
+async def test_the_preview_names_what_each_kind_matches_that_the_viewer_can_read(
+    health: Subject,
+) -> None:
+    add_unhealthy(health, 1, "web", labels={PROJECT_LABEL: "shop"})
+    health.host.add(cid(2), "web2")
+    health.host.add(cid(3), "web3", state="exited")
+    add_stack_row(health, "shop", 1)
+    handler = health.subsystem
+    kinds = {"service_pattern", "container_pattern", "stack_pattern"}
+
+    async def names(selector: dict[str, Any], viewer: Any = ADMIN) -> tuple[str, ...]:
+        preview = await handler.preview_targets(viewer, ENV_A, json.dumps(selector))
+        assert preview is not None
+        return preview.names
+
+    assert kinds - handler.target_kinds == {"service_pattern"}
+    assert await names(pattern("container_pattern", "web*")) == ("web", "web2")
+    assert await names(pattern("container_pattern", "web*"), STANDARD) == ()
+    assert await names(pattern("stack_pattern", "SH*")) == ("shop",)
+    assert await names(container("web")) == ("web",)
+    assert await names(SHOP_STACK) == ("shop",)
+    assert await names(EVERYTHING) == ("web", "web2")

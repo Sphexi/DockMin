@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+{% from "custom_templates/_fields.html" import compose_field, description_field, kind_field, text_field %}
+{% from "custom_templates/_git_fields.html" import git_source_fields %}
+{% from "custom_templates/_git_panel.html" import git_panel with context %}
+{% from "custom_templates/_variables.html" import variables_block %}
+{% from "environments/_parts.html" import when with context %}
+{% from "partials/badge.html" import badge %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/page_header.html" import page_header %}
+{% from "partials/back_actions.html" import back_actions %}
+{% set editing = mode == "edit" %}
+{% set reading = mode == "view" %}
+{% block title %}{{ view.title if view else "New custom template" }} - dockmin{% endblock %}
+{% set crumb_object = view.title if view else none %}
+{% set crumb_page = none if view else "New template" %}
+
+{% macro unplaced(errors, known) %}
+{% for key, message in errors.items() if key not in known and not key.startswith("variable-") %}
+{{ error_state("Check the form", message) }}
+{% endfor %}
+{% endmacro %}
+
+{% block content %}
+{% if view %}
+{% call page_header(view.title, "Custom template") %}
+{{ back_actions(route_path('custom_template_list'), "Back to custom templates", origin) }}
+{% if editing %}
+<a class="btn btn--danger-quiet" href="{{ route_path('custom_template_delete', template_id=view.id) }}">Delete</a>
+{% endif %}
+{% endcall %}
+{% else %}
+{% call page_header("New custom template", "A template is a Compose file, with its variables, that fills in the stack create form. Nothing is created until you submit that form.") %}
+<a class="btn" href="{{ route_path('custom_template_list') }}">Cancel</a>
+{% endcall %}
+{% endif %}
+
+{% if mode == "new" %}
+
+{% if state.from_stack and not errors %}
+<div class="panel panel--notice" role="note">
+  <p>Taken from the stack's Compose file and variables. Companion files are not copied, and a secret variable keeps its name but not its value. Nothing is stored until you save.</p>
+</div>
+{% endif %}
+{{ unplaced(errors, ["title", "description", "kind", "compose_file", "variables"]) }}
+
+<section class="section" aria-labelledby="local-heading">
+  <h2 id="local-heading">Paste a file</h2>
+  <form class="form create-form" method="post" action="{{ route_path('custom_template_new') }}" data-submit-once>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if state.from_stack %}<input type="hidden" name="from_stack" value="1">{% endif %}
+    <section class="panel create-section" aria-labelledby="local-details">
+      <h3 class="create-section__title" id="local-details">Template</h3>
+      <div class="create-section__body">
+        {{ text_field("title", "title", "Title", value=state.title, error=errors.get("title"), required=true, maxlength=128, help="1 to 128 characters. It suggests the stack name.") }}
+        {{ description_field("description", state.description, errors.get("description")) }}
+        {{ kind_field("kind", state.kind, errors.get("kind"), kinds) }}
+      </div>
+    </section>
+    <section class="panel create-section" aria-labelledby="local-file">
+      <h3 class="create-section__title" id="local-file">Compose file</h3>
+      <div class="create-section__body">
+        {{ compose_field("compose_file", state.compose_text, errors.get("compose_file"), state.lines.get("compose_file"), help="At most 128 KiB. Keep secrets out of the file: refer to each as ${NAME} and mark that variable secret below.") }}
+      </div>
+    </section>
+    <section class="panel create-section" aria-labelledby="local-variables">
+      <h3 class="create-section__title" id="local-variables">Variables</h3>
+      <div class="create-section__body">
+        {{ variables_block("", state.rows, errors, variable_cap, route_path('custom_template_new')) }}
+      </div>
+    </section>
+    <div class="form__actions">
+      <button type="submit" class="btn btn--primary">Save template</button>
+      <a class="btn" href="{{ route_path('custom_template_list') }}">Cancel</a>
+    </div>
+  </form>
+</section>
+
+<section class="section" aria-labelledby="git-heading" id="repository">
+  <h2 id="git-heading">From a repository</h2>
+  {% if not git_available %}
+  <div class="panel panel--notice" role="note"><p>{{ git_unavailable }}</p></div>
+  {% else %}
+  <p class="field__help">The Compose file is fetched once, now, and stored. It is fetched again only when you press Refresh on the template. Files the Compose file refers to are not fetched.</p>
+  {{ unplaced(git_state.errors, ["title", "description", "kind", "compose_file", "variables", "repository_url", "ref_kind", "ref", "compose_path", "username", "token"]) }}
+  <form class="form create-form" method="post" action="{{ route_path('custom_template_git_new') }}" data-submit-once>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <section class="panel create-section" aria-labelledby="git-details">
+      <h3 class="create-section__title" id="git-details">Template</h3>
+      <div class="create-section__body">
+        {{ text_field("git-title", "title", "Title", value=git_state.title, error=git_state.errors.get("title"), required=true, maxlength=128, help="1 to 128 characters. It suggests the stack name.") }}
+        {{ description_field("git-description", git_state.description, git_state.errors.get("description")) }}
+        {{ kind_field("git-kind", git_state.kind, git_state.errors.get("kind"), kinds) }}
+      </div>
+    </section>
+    <section class="panel create-section" aria-labelledby="git-source">
+      <h3 class="create-section__title" id="git-source">Repository</h3>
+      <div class="create-section__body">
+        {{ git_source_fields("git", git_state, git_state.errors, ref_kinds, "Optional. Stored encrypted and never shown again. Sent only to the repository's host.") }}
+        {% if git_state.errors.get("compose_file") %}
+        <p class="field__error">{{ git_state.errors.get("compose_file") }}{% if git_state.lines.get("compose_file") %} (line {{ git_state.lines.get("compose_file") }}){% endif %}</p>
+        {% endif %}
+      </div>
+    </section>
+    <section class="panel create-section" aria-labelledby="git-variables">
+      <h3 class="create-section__title" id="git-variables">Variables</h3>
+      <div class="create-section__body">
+        {{ variables_block("git-", git_state.rows, git_state.errors, variable_cap, route_path('custom_template_git_new')) }}
+      </div>
+    </section>
+    <div class="form__actions">
+      <button type="submit" class="btn btn--primary">Fetch and save template</button>
+      <a class="btn" href="{{ route_path('custom_template_list') }}">Cancel</a>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+{% else %}
+
+{{ unplaced(errors, ["title", "description", "compose_file", "variables"]) }}
+
+<section class="section" aria-labelledby="facts-heading">
+  <h2 id="facts-heading">Template</h2>
+  <dl class="facts">
+    <dt>Kind</dt>
+    <dd>{{ "Compose stack" if view.kind == "compose" else "Swarm stack" }}</dd>
+    <dt>Source</dt>
+    <dd>{% if view.is_git %}{{ badge("From a repository", "info") }}{% else %}Stored here{% endif %}</dd>
+    <dt>Sharing</dt>
+    <dd>{% if view.shared %}{{ badge("Shared with every user", "ok") }}{% else %}Private to its owner and administrators{% endif %}</dd>
+    <dt>Last changed</dt>
+    <dd>{{ when(view.updated_at, "") }}</dd>
+  </dl>
+  {% if reading and view.description %}
+  <p class="cell-wrap">{{ view.description }}</p>
+  {% endif %}
+  {% if reading %}
+  <div class="panel panel--notice" role="note">
+    <p>This template is shared with you. Only its owner or an administrator can change it.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="section" aria-labelledby="use-heading">
+  <h2 id="use-heading">Create a stack</h2>
+  {% if links %}
+  <div class="data-table__scroll" role="region" aria-label="Environments table" tabindex="0">
+    <table class="table">
+      <caption class="visually-hidden">Environments where you can create a stack from this template</caption>
+      <thead>
+        <tr><th scope="col">Environment</th><th scope="col">Create</th></tr>
+      </thead>
+      <tbody>
+        {% for target, href in links %}
+        <tr>
+          <th scope="row">{{ target.name }}</th>
+          <td><a class="btn btn--compact" href="{{ href }}">Create stack</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="field__help">There is no environment you can create {{ "a Compose" if view.kind == "compose" else "a Swarm" }} stack in.</p>
+  {% endif %}
+</section>
+
+{% if editing %}
+<form class="form create-form" method="post" action="{{ route_path('custom_template_edit', template_id=view.id) }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_updated_at" value="{{ view.updated_at }}">
+  <section class="panel create-section" aria-labelledby="edit-details">
+    <h2 class="create-section__title" id="edit-details">Details</h2>
+    <div class="create-section__body">
+      {{ text_field("title", "title", "Title", value=state.title, error=errors.get("title"), required=true, maxlength=128, help="1 to 128 characters. It suggests the stack name.") }}
+      {{ description_field("description", state.description, errors.get("description")) }}
+    </div>
+  </section>
+  <section class="panel create-section" aria-labelledby="edit-file">
+    <h2 class="create-section__title" id="edit-file">Compose file</h2>
+    <div class="create-section__body">
+      {% if view.is_git %}
+      <p class="field__help">The Compose file comes from the template's repository and cannot be edited here. Refresh it from the repository, or detach the repository to edit it.</p>
+      {% endif %}
+      {{ compose_field("compose_file", state.compose_text if not view.is_git else view.compose_file, errors.get("compose_file"), state.lines.get("compose_file"), readonly=view.is_git) }}
+    </div>
+  </section>
+  <section class="panel create-section" aria-labelledby="edit-variables">
+    <h2 class="create-section__title" id="edit-variables">Variables</h2>
+    <div class="create-section__body">
+      {{ variables_block("", state.rows, errors, variable_cap, route_path('custom_template_edit', template_id=view.id)) }}
+    </div>
+  </section>
+  <div class="form__actions">
+    <button type="submit" class="btn btn--primary">Save changes</button>
+    <a class="btn" href="{{ route_path('custom_template_list') }}">Cancel</a>
+  </div>
+</form>
+{% else %}
+<section class="section" aria-labelledby="text-heading">
+  <h2 id="text-heading">Compose file</h2>
+  {{ compose_field("compose_file", view.compose_file, none, none, readonly=true) }}
+</section>
+<section class="section" aria-labelledby="vars-heading">
+  <h2 id="vars-heading">Variables</h2>
+  {% if view.variables %}
+  <div class="data-table__scroll" role="region" aria-label="Variables table" tabindex="0">
+    <table class="table">
+      <caption class="visually-hidden">Variables the template offers</caption>
+      <thead>
+        <tr><th scope="col">Name</th><th scope="col">Default value</th></tr>
+      </thead>
+      <tbody>
+        {% for item in view.variables %}
+        <tr>
+          <th scope="row" class="mono cell-wrap">{{ item.name }}</th>
+          <td class="mono cell-wrap">{% if item.secret %}{{ badge("Secret", "neutral") }}{% else %}{{ item.default }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="field__help">The template has no variables.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if editing and view.is_git %}
+{{ git_panel(view, source, source_check, git_available, git_unavailable) }}
+{% endif %}
+
+{% if view.can_share %}
+<section class="section" aria-labelledby="share-heading">
+  <h2 id="share-heading">Sharing</h2>
+  <p class="field__help">{% if view.shared %}Every signed-in user can see this template and create stacks from it, but only its owner or an administrator can change it.{% else %}Only the owner and administrators can see this template. Sharing lets every signed-in user see it and create stacks from it.{% endif %}</p>
+  <form class="inline-form" method="post" action="{{ route_path('custom_template_share', template_id=view.id) }}" data-submit-once>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="shared" value="{{ 'no' if view.shared else 'yes' }}">
+    <button type="submit" class="btn">{{ "Stop sharing" if view.shared else "Share with every user" }}</button>
+  </form>
+</section>
+{% endif %}
+
+{% endif %}
+{% endblock %}

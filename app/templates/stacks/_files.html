@@ -16,8 +16,13 @@
 {% endif %}
 {% endmacro %}
 
-{% macro files_tab(files, can_write, prefix, args) %}
+{% macro files_tab(files, can_write, prefix, args, git=none) %}
 <h2 id="tab-heading">Files</h2>
+{% if git %}
+<div class="panel panel--notice" role="note">
+  <p>Plain files come from the repository <span class="mono cell-wrap">{{ git.repository }}</span> and are read-only here. Change them in the repository, then pull. Secret files stay local and can be added, changed and removed.</p>
+</div>
+{% endif %}
 <p class="field__help">Files the Compose file refers to by name: environment files, label files, the source of a config or secret, and Compose files it includes. A plain file is shown here. A secret file is stored encrypted and its content is never shown.</p>
 {% if can_write %}
 <p><a class="btn btn--primary" href="{{ route_path(prefix ~ '_new', **args) }}">Add file</a></p>
@@ -44,8 +49,12 @@
         {% if can_write %}
         <td>
           <span class="row-actions">
+            {% if file.secret or not git %}
             <a class="btn btn--compact" href="{{ route_path(prefix ~ '_edit', file=file.name, **args) }}" aria-label="Edit {{ file.name }}">Edit</a>
             <a class="btn btn--compact btn--danger-quiet" href="{{ route_path(prefix ~ '_remove', file=file.name, **args) }}" aria-label="Remove {{ file.name }}">Remove</a>
+            {% else %}
+            <span class="cell-note">From the repository</span>
+            {% endif %}
           </span>
         </td>
         {% endif %}

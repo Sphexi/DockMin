@@ -1,4 +1,4 @@
-Limits on the container list, container page, create form, logs, stats, batch actions, restart chains and terminals.
+Limits on the container list, container page, create form, logs, stats, batch actions, restart chains, terminals and container files.
 
 Container create and recreate jobs count toward the running-job limits in [Automation and jobs](Reference-Limits-Automation-and-Jobs#transfer-jobs). Container export and import limits are on [Export and import](Reference-Limits-Export-and-Import).
 
@@ -89,6 +89,22 @@ Engine reply limits for the container list and container detail are on [Engine r
 | Terminal input and WebSocket message | 64 KiB input, 65,536 bytes per message | Terminal and attach | A larger message closes the terminal |
 | Output in flight | 512 KiB unacknowledged by the browser | Terminal and attach | dockmin stops reading the container's output until the browser catches up |
 | Terminals and the instance request limit | A terminal counts toward `DOCKMIN_MAX_CONCURRENT_REQUESTS` while it is open, and toward the process total of live views: 64, and 48 for standard users together | Terminal and attach | A new terminal is refused |
+
+## Container files
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+|Entries kept in a listing|1,000|Container files|`The listing stopped at its limit of entries after <n> entries. More may exist in this directory.`|
+|Archive read for a listing|64 MiB|Container files|`The listing stopped at its size limit after <n> entries. More may exist in this directory.`|
+|Time for a listing|30 seconds|Container files|`The listing stopped at its time limit after <n> entries. More may exist in this directory.`|
+|Long name or link header|64 KiB|Container files listing|`malformed`|
+|Path|4,096 bytes|Container files|The request is refused|
+|Listings at once|2 for each user and 8 across the instance|Container files|`429` with `Retry-After`|
+|Downloads at once|1 for each environment and 2 across the instance|Container file download|`429` with `Retry-After`|
+|Silence from the host|60 seconds without a byte|Container file download|The download ends, `unreachable`|
+|Size of a download|None|Container file download|—|
+
+Details: [Container files](Usage-Containers-Files).
 
 ## See also
 

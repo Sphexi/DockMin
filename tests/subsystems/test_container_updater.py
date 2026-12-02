@@ -958,7 +958,7 @@ class TestPreview:
         async def broken(client: Any, selector: Any) -> Any:
             raise EngineError(ENV_A, "down")
 
-        monkeypatch.setattr(updater, "_containers_of", broken)
+        monkeypatch.setattr(updater, "containers_of", broken)
 
         with pytest.raises(EnvironmentUnavailable):
             await world.subject.subsystem.preview_targets(

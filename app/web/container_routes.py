@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import StringConstraints
 from starlette.types import Receive, Scope, Send
 
-from app.auth.dependencies import CurrentUser, require_user
+from app.auth.dependencies import CurrentUser, require_administrator_or_not_found, require_user
 from app.auth.errors import (
     PermissionDenied,
     ProductError,
@@ -51,6 +51,7 @@ from app.services.container_actions import (
     VolumeMount,
     conflict_message,
 )
+from app.services.container_files import ContainerFileBusy, ContainerFileRefused, Listing
 from app.services.container_logs import (
     DEFAULT_PAGE_TAIL,
     MAX_FILTER_CHARS,
@@ -104,6 +105,7 @@ from app.web.object_pages import (
     ACCESS_SAVED,
     AccessData,
     DigestField,
+    Failure,
     Region,
     active_region,
     apply_access,
@@ -1226,6 +1228,88 @@ async def container_detail(
         jobs=jobs,
         activity=activity,
     )
+
+
+FILES_PATH_MAX: Final = 4096
+FILES_REFUSAL_STATUS: Final = {"missing": 404, "invalid_path": 400, "malformed": 502}
+FILES_FAILURE_TITLE: Final = "The directory cannot be listed"
+Administrator = Annotated[Principal, Depends(require_administrator_or_not_found)]
+
+
+def _files_failure(error: Exception) -> Failure:
+    if isinstance(error, ContainerFileBusy):
+        return Failure(429, "The listing was not started", str(error))
+    if isinstance(error, ContainerFileRefused):
+        return Failure(FILES_REFUSAL_STATUS.get(error.reason, 409), FILES_FAILURE_TITLE, str(error))
+    if isinstance(error, SelfProtected):
+        return Failure(409, FILES_FAILURE_TITLE, str(error))
+    return Failure(503, *unreachable_copy(error))
+
+
+@router.get(
+    "/{container_id}/files",
+    response_class=HTMLResponse,
+    name="container_files",
+    dependencies=[RequestOrigin],
+)
+async def container_files(
+    container_id: ContainerId,
+    request: Request,
+    containers: Containers,
+    actor: Administrator,
+    environment_id: PathId,
+    path: Annotated[str, Query(max_length=FILES_PATH_MAX)] = "/",
+) -> Response:
+    """List one directory of a container's file system; content is never shown."""
+    from app.web.container_file_routes import open_service
+
+    path = path or "/"
+    detail_href = _detail_path(request, environment_id, container_id)
+    try:
+        detail = await containers.queries.detail(actor, environment_id, container_id)
+    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+        return _problem(
+            request,
+            "",
+            heading="Files",
+            title="This container cannot be shown",
+            message=str(unavailable),
+            back_href=_list_path(request, environment_id),
+            back_label="Back to containers",
+            status_code=503,
+            region=None,
+        )
+    listing: Listing | None = None
+    failure: Failure | None = None
+    try:
+        async with open_service(request.app) as service:
+            listing = await service.list(actor, environment_id, container_id, path)
+    except (
+        ContainerFileBusy,
+        ContainerFileRefused,
+        SelfProtected,
+        EnvironmentUnavailable,
+        ObjectTooLarge,
+    ) as error:
+        failure = _files_failure(error)
+    ids = {"environment_id": environment_id, "container_id": container_id}
+    response = _page(
+        request,
+        "containers/files.html",
+        {
+            "detail": detail,
+            "detail_href": detail_href,
+            "files_base": str(request.app.url_path_for("container_files", **ids)),
+            "download_base": str(request.app.url_path_for("container_file_download", **ids)),
+            "path": path,
+            "listing": listing,
+            "failure": failure,
+        },
+        failure.status if failure else 200,
+    )
+    if failure is not None and failure.status == 429:
+        response.headers["Retry-After"] = "5"
+    return response
 
 
 class _StatsResponse(StreamingResponse):

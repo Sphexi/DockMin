@@ -1,12 +1,17 @@
 """Resolves the template a create form was opened from or posted with, and its form panel."""
 
 from dataclasses import dataclass
-from typing import Final
+from typing import Annotated, Final
 
 from fastapi import Depends, Request
 
-from app.auth.dependencies import CurrentUser
-from app.services.assembly import TemplateReads
+from app.auth.dependencies import CurrentUser, get_activity, get_runtime
+from app.auth.services import AuthRuntime
+from app.db.engine import Session, get_session
+from app.services.activity import ActivityRecorder
+from app.services.app_template import CustomTemplateRef, parse_custom_template_ref
+from app.services.assembly import TemplateReads, build_custom_templates
+from app.services.custom_templates import CustomTemplateService, CustomTemplateUse
 from app.services.template_prefill import (
     container_prefill,
     env_hints,
@@ -23,9 +28,14 @@ UNAVAILABLE: Final = "That template is not available to you, so the form is blan
 
 @dataclass(frozen=True, slots=True)
 class TemplateBinding:
-    """The template a request names; `entry` is None when it is not available to the viewer."""
+    """The template a request names.
+
+    `entry` is a catalogue template and `custom` a custom one; both are None when the template
+    is not available to the viewer.
+    """
 
     entry: TemplateEntry | None
+    custom: CustomTemplateUse | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +47,26 @@ class TemplatePanel:
     href: str | None
     notices: tuple[str, ...]
     hints: tuple[str, ...]
+    custom: bool = False
+
+
+async def get_custom_template_reader(
+    db: Annotated[Session, Depends(get_session)],
+    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
+    activity: Annotated[ActivityRecorder, Depends(get_activity)],
+) -> CustomTemplateService:
+    """Provide the custom template service for resolving a reference; it reads no stack."""
+    return build_custom_templates(db, runtime, activity)
+
+
+CustomTemplateReader = Annotated[CustomTemplateService, Depends(get_custom_template_reader)]
 
 
 async def resolve_request_template(
-    request: Request, actor: CurrentUser, reads: TemplateReads
+    request: Request,
+    actor: CurrentUser,
+    reads: TemplateReads,
+    customs: CustomTemplateReader,
 ) -> None:
     """Set `request.state.template` from the `template` query or the `template_ref` field."""
     request.state.template = None
@@ -52,7 +78,10 @@ async def resolve_request_template(
         value = (await request.form()).get(TEMPLATE_FIELD)
         text = value if isinstance(value, str) else None
     if text and len(text) <= REF_MAX:
-        request.state.template = TemplateBinding(await reads.get_template(actor, text))
+        if parse_custom_template_ref(text) is not None:
+            request.state.template = TemplateBinding(None, await customs.get_for_use(actor, text))
+        else:
+            request.state.template = TemplateBinding(await reads.get_template(actor, text))
 
 
 RequestTemplate = Depends(resolve_request_template)
@@ -62,6 +91,18 @@ def bound_entry(request: Request) -> TemplateEntry | None:
     """Return the template the request names when the viewer may use it."""
     binding: TemplateBinding | None = getattr(request.state, "template", None)
     return None if binding is None else binding.entry
+
+
+def bound_custom(request: Request) -> CustomTemplateUse | None:
+    """Return the custom template the request names when the viewer may use it."""
+    binding: TemplateBinding | None = getattr(request.state, "template", None)
+    return None if binding is None else binding.custom
+
+
+def bound_custom_ref(request: Request) -> str | None:
+    """Return `custom:<id>` of the resolved custom template, or None."""
+    custom = bound_custom(request)
+    return None if custom is None else CustomTemplateRef(custom.id).text
 
 
 def bound_ref(request: Request) -> str | None:
@@ -82,7 +123,7 @@ def container_panel(request: Request, *, is_administrator: bool) -> TemplatePane
     """Describe the template on the container form, or the lack of it on a page load."""
     entry = bound_entry(request)
     if entry is None:
-        return _unavailable(request)
+        return unavailable_panel(request)
     prefill = container_prefill(entry.template, is_administrator=is_administrator)
     notices = tuple(note for note in (prefill.withheld, prefill.not_carried) if note)
     return _panel(request, entry, notices, prefill.hints)
@@ -92,13 +133,13 @@ def stack_panel(request: Request, *, is_administrator: bool) -> TemplatePanel | 
     """Describe the template on the stack form, or the lack of it on a page load."""
     entry = bound_entry(request)
     if entry is None:
-        return _unavailable(request)
+        return unavailable_panel(request)
     settings = settings_for(entry.template, is_administrator=is_administrator)
     notice = withheld_notice(settings)
     return _panel(request, entry, () if notice is None else (notice,), env_hints(settings.env))
 
 
-def _unavailable(request: Request) -> TemplatePanel | None:
+def unavailable_panel(request: Request) -> TemplatePanel | None:
     binding: TemplateBinding | None = getattr(request.state, "template", None)
     if binding is None or request.method != "GET":
         return None

@@ -7,6 +7,7 @@ from typing import Any, Final, Literal
 
 import yaml
 
+from app.db.repositories.custom_template import TemplateVariable
 from app.services.app_template import AppTemplate, TemplateEnv, TemplatePort
 from app.services.container_spec import ROW_CAPS, parse_container_name
 from app.services.stack_document import STACK_NAME
@@ -93,6 +94,24 @@ class StackPrefill:
     hints: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class VariableRow:
+    """One variable row of the stack form; a secret row has no value."""
+
+    name: str
+    value: str | None
+    secret: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CustomStackPrefill:
+    """The stack form's suggested name, the template's Compose text verbatim and its variables."""
+
+    name: str
+    compose_text: str
+    variables: tuple[VariableRow, ...]
+
+
 def container_name(template: AppTemplate) -> str | None:
     """Return the container name the template suggests, or None when none fits the grammar."""
     for candidate, fold in ((template.name, False), (template.title, True)):
@@ -113,6 +132,18 @@ def stack_name(template: AppTemplate) -> str:
         if STACK_NAME.fullmatch(text):
             return text
     return ""
+
+
+def custom_stack_prefill(
+    *, title: str, compose_file: str, variables: Sequence[TemplateVariable]
+) -> CustomStackPrefill:
+    """Build the stack form's values from a custom template; the text is not altered."""
+    text = _STACK_RUN.sub("-", title.strip().lower()).strip("-_")[:63]
+    return CustomStackPrefill(
+        name=text if STACK_NAME.fullmatch(text) else "",
+        compose_text=compose_file,
+        variables=tuple(VariableRow(each.name, each.default, each.secret) for each in variables),
+    )
 
 
 def canonical_architecture(name: str) -> str:

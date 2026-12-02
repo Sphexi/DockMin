@@ -1,6 +1,7 @@
 """Target selectors: parsing, canonical form, matching and the access check."""
 
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,23 +20,33 @@ from app.subsystems.selectors import (
     MAX_LABEL_KEY,
     MAX_LABEL_TERMS,
     MAX_LABEL_VALUE,
+    MAX_PATTERN_LENGTH,
+    MAX_PATTERNS,
     MAX_SELECTOR_BYTES,
     MAX_TARGET_NAMES,
     NOT_OFFERED,
     NOT_SWARM,
+    PATTERN_KINDS,
+    PATTERN_MATCHES_ALL,
+    PATTERN_NEEDS_LITERAL,
     SELECTOR_FIELD,
+    SERVICE_KINDS,
     UNREADABLE_TARGET,
     UNVERIFIED,
+    ContainerPatternTarget,
     ContainerTarget,
     EnvironmentTarget,
     LabelsTarget,
     ServiceLabelsTarget,
+    ServicePatternTarget,
     ServiceTarget,
+    StackPatternTarget,
     StackTarget,
     TargetUnverified,
     authorise_selector,
     canonical,
     carries,
+    compile_patterns,
     compose_managed,
     describe,
     describe_stored,
@@ -45,6 +56,7 @@ from app.subsystems.selectors import (
     matches,
     only_name,
     parse_selector_text,
+    pattern_matches,
 )
 
 ENVIRONMENT_ID = 7
@@ -55,6 +67,8 @@ BOTH_KINDS: frozenset[StackKind] = frozenset({"compose", "swarm"})
 PROJECT_LABEL = "com.docker.compose.project"
 LONGEST_CONTAINER_NAME = 128
 OWNER = Principal(user_id=3, username="owner", role="standard")
+
+WILDCARD_BUDGET_SECONDS = 1.0
 
 
 def selector(**data: Any) -> str:
@@ -232,7 +246,8 @@ def test_twenty_container_names_of_the_longest_length_fit_in_the_limit() -> None
 def test_the_service_kind_is_offered_to_all_kinds_and_not_to_the_container_kinds() -> None:
     text = selector(kind="service", names=["web"])
 
-    assert CONTAINER_KINDS | {"service", "service_labels"} == ALL_KINDS
+    assert ALL_KINDS == CONTAINER_KINDS | SERVICE_KINDS | PATTERN_KINDS
+    assert not CONTAINER_KINDS & (SERVICE_KINDS | PATTERN_KINDS)
     assert "service" not in CONTAINER_KINDS
     assert parse_selector_text(text, ALL_KINDS) == ServiceTarget(names=("web",))
     with pytest.raises(ValidationFailed) as refused:
@@ -643,7 +658,15 @@ async def test_a_stack_the_user_cannot_see_is_saved_as_if_it_did_not_exist() -> 
     assert [call[2] for call in used.calls] == ["read"]
 
 
-@pytest.mark.parametrize("target", [EnvironmentTarget(), LabelsTarget(labels=(("app", None),))])
+@pytest.mark.parametrize(
+    "target",
+    [
+        EnvironmentTarget(),
+        LabelsTarget(labels=(("app", None),)),
+        ContainerPatternTarget(patterns=("web-*",)),
+        StackPatternTarget(patterns=("shop-*",)),
+    ],
+)
 async def test_dynamic_selectors_need_no_target_check(target: Any) -> None:
     hosts = FakeHosts("web")
 
@@ -679,6 +702,37 @@ async def test_services_selected_by_labels_outside_a_manager_are_refused() -> No
 
     with pytest.raises(ValidationFailed) as refused:
         await authorise_service_labels(hosts)
+
+    assert refused.value.fields == {SELECTOR_FIELD: NOT_SWARM}
+    assert hosts.clients == 0
+
+
+async def authorise_service_pattern(hosts: "FakeSwarmHosts") -> RecordingAuthoriser:
+    used = RecordingAuthoriser()
+    await authorise_selector(
+        OWNER,
+        ENVIRONMENT_ID,
+        ServicePatternTarget(patterns=("web-*",)),
+        used,  # type: ignore[arg-type]
+        hosts,  # type: ignore[arg-type]
+        FakeStacks(),
+    )
+    return used
+
+
+async def test_a_service_pattern_on_a_manager_needs_no_host_read_or_check() -> None:
+    hosts = FakeSwarmHosts("swarm", ("s" * 25, "web-1"))
+
+    used = await authorise_service_pattern(hosts)
+
+    assert (used.calls, hosts.clients, hosts.filters) == ([], 0, [])
+
+
+async def test_a_service_pattern_outside_a_manager_is_refused_before_any_host_read() -> None:
+    hosts = FakeSwarmHosts("standalone")
+
+    with pytest.raises(ValidationFailed) as refused:
+        await authorise_service_pattern(hosts)
 
     assert refused.value.fields == {SELECTOR_FIELD: NOT_SWARM}
     assert hosts.clients == 0
@@ -837,3 +891,251 @@ async def test_a_swarm_stack_is_accepted_when_the_subsystem_works_on_both_kinds(
 
     key = ResourceKey(ENVIRONMENT_ID, "stack", "Shop")
     assert used.calls == [(OWNER, key, "read"), (OWNER, key, "write")]
+
+
+EXISTING_CANONICAL_FORMS = [
+    (ContainerTarget(names=("web", "db")), '{"kind":"container","names":["db","web"]}'),
+    (StackTarget(names=("Shop", "blog")), '{"kind":"stack","names":["Shop","blog"]}'),
+    (ServiceTarget(names=("web-1",)), '{"kind":"service","names":["web-1"]}'),
+    (
+        LabelsTarget(labels=(("tier", None), ("app", "web"))),
+        '{"kind":"labels","labels":[["app","web"],["tier",null]]}',
+    ),
+    (
+        ServiceLabelsTarget(labels=(("app", None),)),
+        '{"kind":"service_labels","labels":[["app",null]]}',
+    ),
+    (EnvironmentTarget(), '{"kind":"environment"}'),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("target", "text"), EXISTING_CANONICAL_FORMS)
+def test_the_canonical_form_of_every_existing_kind_is_unchanged(target: Any, text: str) -> None:
+    assert canonical(target) == text
+    assert parse_selector_text(text, ALL_KINDS) == target
+
+
+def pattern_selector(kind: str, *patterns: str) -> str:
+    return selector(kind=kind, patterns=list(patterns))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            pattern_selector("container_pattern", "web-*", "api-?"),
+            '{"kind":"container_pattern","patterns":["api-?","web-*"]}',
+        ),
+        (
+            pattern_selector("container_pattern", "web-*", "web-*", "a.b_c"),
+            '{"kind":"container_pattern","patterns":["a.b_c","web-*"]}',
+        ),
+        (
+            pattern_selector("stack_pattern", "Shop-*", "blog"),
+            '{"kind":"stack_pattern","patterns":["Shop-*","blog"]}',
+        ),
+        (
+            pattern_selector("service_pattern", "*-worker"),
+            '{"kind":"service_pattern","patterns":["*-worker"]}',
+        ),
+        (pattern_selector("container_pattern", "a*b?c*"), None),
+        (pattern_selector("container_pattern", "*a"), None),
+        (pattern_selector("container_pattern", "?a"), None),
+        (pattern_selector("container_pattern", "**a"), None),
+        (
+            ' {"patterns": ["x*"], "kind": "service_pattern"} ',
+            '{"kind":"service_pattern","patterns":["x*"]}',
+        ),
+    ],
+)  # fmt: skip
+def test_a_valid_pattern_selector_parses_to_one_canonical_text(
+    text: str, expected: str | None
+) -> None:
+    parsed = parse_selector_text(text, ALL_KINDS)
+
+    stored = canonical(parsed)
+    assert expected is None or stored == expected
+    assert parse_selector_text(stored, ALL_KINDS) == parsed
+
+
+@pytest.mark.parametrize(
+    ("kind", "patterns", "message"),
+    [
+        ("container_pattern", ["*"], PATTERN_MATCHES_ALL),
+        ("container_pattern", ["**"], PATTERN_MATCHES_ALL),
+        ("container_pattern", ["?"], PATTERN_MATCHES_ALL),
+        ("container_pattern", ["*?*"], PATTERN_MATCHES_ALL),
+        ("container_pattern", ["web-*", "*"], PATTERN_MATCHES_ALL),
+        ("stack_pattern", ["*"], PATTERN_NEEDS_LITERAL),
+        ("stack_pattern", ["?*"], PATTERN_NEEDS_LITERAL),
+        ("service_pattern", ["*"], PATTERN_NEEDS_LITERAL),
+        ("service_pattern", ["??"], PATTERN_NEEDS_LITERAL),
+        ("container_pattern", [], None),
+        ("container_pattern", [""], None),
+        ("container_pattern", ["web", ""], None),
+        ("container_pattern", ["a b*"], None),
+        ("container_pattern", ["a/b*"], None),
+        ("container_pattern", ["web-[ab]"], None),
+        ("container_pattern", ["web-{a,b}"], None),
+        ("container_pattern", ["!web"], None),
+        ("container_pattern", ["^web.*$"], None),
+        ("container_pattern", ["\u00e9*"], None),
+        ("container_pattern", ["é*"], None),
+        ("stack_pattern", ["a.b*"], None),
+        ("service_pattern", ["a.b*"], None),
+        ("container_pattern", ["a" * (MAX_PATTERN_LENGTH + 1)], None),
+        ("container_pattern", [f"a{n}" for n in range(MAX_PATTERNS + 1)], None),
+        ("stack_pattern", ["Shop-*", "shop-*"], "Name each pattern once."),
+    ],
+)
+def test_an_invalid_pattern_selector_is_refused_on_the_target_field(
+    kind: str, patterns: list[str], message: str | None
+) -> None:
+    with pytest.raises(ValidationFailed) as refused:
+        parse_selector_text(selector(kind=kind, patterns=patterns), ALL_KINDS)
+
+    assert set(refused.value.fields) == {SELECTOR_FIELD}
+    if message is not None:
+        assert refused.value.fields[SELECTOR_FIELD] == message
+
+
+def test_the_most_patterns_of_the_longest_length_are_accepted_within_the_byte_limit() -> None:
+    patterns = [f"{n}" + "x" * (MAX_PATTERN_LENGTH - 1) for n in range(MAX_PATTERNS)]
+
+    parsed = parse_selector_text(selector(kind="container_pattern", patterns=patterns), ALL_KINDS)
+
+    assert isinstance(parsed, ContainerPatternTarget)
+    assert len(parsed.patterns) == MAX_PATTERNS
+    assert len(canonical(parsed).encode()) <= MAX_SELECTOR_BYTES
+
+
+def test_a_pattern_selector_is_refused_where_the_subsystem_does_not_offer_the_kind() -> None:
+    with pytest.raises(ValidationFailed) as refused:
+        parse_selector_text(pattern_selector("container_pattern", "web-*"), CONTAINER_KINDS)
+
+    assert refused.value.fields[SELECTOR_FIELD] == NOT_OFFERED
+
+
+def test_a_pattern_selector_with_names_instead_of_patterns_is_refused() -> None:
+    with pytest.raises(ValidationFailed):
+        parse_selector_text(selector(kind="container_pattern", names=["web"]), ALL_KINDS)
+
+
+@pytest.mark.parametrize(
+    ("target", "words"),
+    [
+        (ContainerPatternTarget(patterns=("web-*", "api-?")), "Containers matching api-?, web-*"),
+        (ContainerPatternTarget(patterns=("web-*",)), "Containers matching web-*"),
+        (StackPatternTarget(patterns=("shop-*",)), "Stacks matching shop-*"),
+        (ServicePatternTarget(patterns=("*-worker",)), "Swarm services matching *-worker"),
+    ],
+)
+def test_a_pattern_selector_is_described_in_words(target: Any, words: str) -> None:
+    assert describe(target) == words
+    assert describe_stored(canonical(target)) == words
+
+
+@pytest.mark.parametrize(
+    ("patterns", "name", "expected"),
+    [
+        (("web-*",), "web-1", True),
+        (("web-*",), "web-", True),
+        (("web-*",), "web", False),
+        (("web-*",), "myweb-1", False),
+        (("web-*",), "Web-1", False),
+        (("web-?",), "web-1", True),
+        (("web-?",), "web-12", False),
+        (("web-?",), "web-", False),
+        (("*-db",), "main-db", True),
+        (("*-db",), "main-db2", False),
+        (("a*b*c",), "aXbYc", True),
+        (("a*b*c",), "abc", True),
+        (("a*b*c",), "acb", False),
+        (("a.c",), "a.c", True),
+        (("a.c",), "abc", False),
+        (("web-*", "db"), "db", True),
+        (("web-*", "db"), "db-1", False),
+        (("a-b",), "a-b\n", False),
+    ],
+)
+def test_container_patterns_match_whole_decoded_names_case_sensitively(
+    patterns: tuple[str, ...], name: str, expected: bool
+) -> None:
+    target = ContainerPatternTarget(patterns=patterns)
+
+    assert pattern_matches(target, name) is expected
+    assert matches(target, name=name, labels={}) is expected
+    assert matches(target, name=name, labels={PROJECT_LABEL: name}) is expected
+
+
+@pytest.mark.parametrize(
+    ("patterns", "project", "expected"),
+    [
+        (("shop-*",), "shop-eu", True),
+        (("shop-*",), "SHOP-EU", True),
+        (("Shop-*",), "shop-eu", True),
+        (("shop-*",), "shop", False),
+        (("shop-?",), "shop-1", True),
+        (("shop-?",), "shop-12", False),
+    ],
+)
+def test_stack_patterns_match_the_project_label_ignoring_case(
+    patterns: tuple[str, ...], project: str, expected: bool
+) -> None:
+    target = StackPatternTarget(patterns=patterns)
+
+    assert matches(target, name="unrelated", labels={PROJECT_LABEL: project}) is expected
+
+
+def test_a_stack_pattern_does_not_match_a_container_outside_any_project_or_by_its_name() -> None:
+    target = StackPatternTarget(patterns=("shop-*",))
+
+    assert matches(target, name="shop-1", labels={}) is False
+    assert matches(target, name="shop-1", labels={PROJECT_LABEL: ""}) is False
+    assert matches(target, name="x", labels={"Com.Docker.Compose.Project": "shop-1"}) is False
+
+
+def test_a_service_pattern_never_matches_a_container_and_matches_service_names_by_helper() -> None:
+    target = ServicePatternTarget(patterns=("web-*",))
+
+    assert matches(target, name="web-1", labels={}) is False
+    assert pattern_matches(target, "web-1") is True
+    assert pattern_matches(target, "Web-1") is False
+
+
+def test_compiled_patterns_escape_every_literal_and_fold_case_only_when_asked() -> None:
+    plain = compile_patterns(["a.b", "c*"])
+    folded = compile_patterns(["a.b"], fold_case=True)
+
+    assert plain.matches("a.b")
+    assert not plain.matches("axb")
+    assert plain.matches("cxyz")
+    assert not plain.matches("A.B")
+    assert folded.matches("A.B")
+    assert not folded.matches("AXB")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["*" * 60 + "Z", "*a" * 10 + "*b", "*?" * 30 + "Z", "a*" * 40 + "b"],
+)
+def test_many_wildcard_patterns_match_a_long_name_within_a_second(pattern: str) -> None:
+    name = "a" * 200
+    matcher = compile_patterns([pattern])
+
+    started = time.monotonic()
+    result = matcher.matches(name)
+    elapsed = time.monotonic() - started
+
+    assert result is False
+    assert elapsed < WILDCARD_BUDGET_SECONDS
+
+
+def test_runs_of_stars_in_a_pattern_are_stored_as_one() -> None:
+    parsed = parse_selector_text(pattern_selector("container_pattern", "a**b", "a*b"), ALL_KINDS)
+
+    assert canonical(parsed) == '{"kind":"container_pattern","patterns":["a*b"]}'
+
+
+def test_the_pattern_kinds_are_the_three_named_ones() -> None:
+    assert {"container_pattern", "stack_pattern", "service_pattern"} == PATTERN_KINDS

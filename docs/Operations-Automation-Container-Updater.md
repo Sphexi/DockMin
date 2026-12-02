@@ -10,7 +10,7 @@
 | `prune_replaced` (`Remove replaced images`) | on, off | off |
 | `prune_after_hours` (`Grace period before removing a replaced image, in hours`) | 1 to 720 | 24 |
 
-- Targets: container, Compose stack, Swarm stack, Swarm service, labels. Every container in the environment is not offered. Each name of a container, stack or service target is handled as its own object ([Names](Operations-Automation-Targets#names)).
+- Targets: container, Compose stack, Swarm stack, Swarm service, labels, name patterns. Every container in the environment is not offered. Each name of a container, stack or service target is handled as its own object ([Names](Operations-Automation-Targets#names)).
 - A container that Compose manages cannot be named as a container target: saving, enabling and resuming are refused.
 - `verify_seconds`, `require_healthy`, `prune_replaced` and `prune_after_hours` apply to update mode. `prune_replaced` and `prune_after_hours` are offered to administrators only ([Removal of replaced images](Operations-Automation-Container-Updater-Holds-and-Cleanup#removal-of-replaced-images)).
 - `verify_seconds` is also how long a Swarm service is watched after its update. `require_healthy` does not apply to Swarm services.

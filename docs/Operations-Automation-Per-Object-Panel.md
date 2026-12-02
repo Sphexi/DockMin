@@ -23,10 +23,10 @@ The container page, Compose stack page, Swarm service page and managed Swarm sta
 
 | Page | Automations listed |
 |---|---|
-| Container | In the container's environment, whose target names the container, its Compose stack, a label it carries, or the whole environment |
-| Compose stack | In the stack's environment, whose target names the stack, or the whole environment |
-| Swarm service | In the service's environment, whose target names the service or the Swarm stack it belongs to. A `Services with labels` target is not listed |
-| Swarm stack | In the stack's environment, whose target names the stack, for types that act on Swarm stacks. Environment-wide automations are not listed |
+| Container | In the container's environment, whose target names the container, its Compose stack, a label it carries, a name pattern that matches the container's name or its stack's name, or the whole environment |
+| Compose stack | In the stack's environment, whose target names the stack, a name pattern that matches it, or the whole environment |
+| Swarm service | In the service's environment, whose target names the service or the Swarm stack it belongs to, or a name pattern that matches either. A `Services with labels` target is not listed |
+| Swarm stack | In the stack's environment, whose target names the stack or a name pattern that matches it, for types that act on Swarm stacks. Environment-wide automations are not listed |
 
 | Item | Content |
 |---|---|

@@ -84,6 +84,7 @@ EXPECTED: dict[str, Crumbs] = {
     "container-automation": scoped("detail", *CONTAINERS),
     "container-access": scoped("detail", *CONTAINERS),
     "container-terminal": scoped("under", *CONTAINERS),
+    "container-files": scoped("under", *CONTAINERS),
     "image-list": scoped("list", *IMAGES),
     "image-detail": scoped("detail", *IMAGES),
     "image-pull": scoped("create", *IMAGES),
@@ -107,6 +108,9 @@ EXPECTED: dict[str, Crumbs] = {
     "stack-new": scoped("create", *STACKS),
     "stack-new-template": scoped("create", *STACKS),
     "stack-adopt": scoped("create", *STACKS),
+    "stack-git-new": scoped("create", *STACKS),
+    "stack-git-source": scoped("under", *STACKS),
+    "stack-git-detach": scoped("under", *STACKS),
     "swarm-overview": scoped("list", "Swarm", "/swarm"),
     "swarm-service-list": scoped("list", *SERVICES),
     "swarm-service-detail": scoped("detail", *SERVICES),
@@ -124,6 +128,13 @@ EXPECTED: dict[str, Crumbs] = {
     "swarm-task-detail": scoped("under", *SERVICES),
     "template-list": top("list", *TEMPLATES),
     "template-detail": top("detail", *TEMPLATES),
+    "custom-template-list": top("detail", *TEMPLATES),
+    "custom-template-new": top("create", *TEMPLATES),
+    "custom-template-git-new": top("create", *TEMPLATES),
+    "custom-template-edit": top("detail", *TEMPLATES),
+    "custom-template-delete": top("under", *TEMPLATES),
+    "custom-template-git-source": top("under", *TEMPLATES),
+    "custom-template-git-detach": top("under", *TEMPLATES),
     "registry-list": top("list", *REGISTRIES),
     "registry-new": top("create", *REGISTRIES),
     "registry-detail": top("detail", *REGISTRIES),
@@ -168,7 +179,11 @@ EXPECTED: dict[str, Crumbs] = {
     "tag-list": top("list", "Tags", "/tags"),
 }
 UNCLASSIFIED = frozenset({"not-found"})
+CUSTOM_TEMPLATE_EDIT = re.compile(r"/templates/-/custom/\d+/edit")
 OBJECT_OUTSIDE_PATH = {
+    "custom-template-delete": CUSTOM_TEMPLATE_EDIT,
+    "custom-template-git-source": CUSTOM_TEMPLATE_EDIT,
+    "custom-template-git-detach": CUSTOM_TEMPLATE_EDIT,
     "swarm-task-detail": re.compile(r"/environments/\d+/swarm/services/[^/?]+\?tab=tasks"),
     "job-run-detail": re.compile(r"/jobs/\d+"),
 }

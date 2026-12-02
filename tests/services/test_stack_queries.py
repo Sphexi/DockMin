@@ -105,6 +105,7 @@ async def refusals(queries: Any, name: str) -> list[ResourceNotFound]:
     for call in (
         queries.detail(PEER, ENV_A, name),
         queries.edit_context(PEER, ENV_A, name),
+        queries.git_source(PEER, ENV_A, name),
         queries.redeploy_confirmation(PEER, ENV_A, name),
         queries.remove_confirmation(PEER, ENV_A, name),
         queries.busy(PEER, ENV_A, name),

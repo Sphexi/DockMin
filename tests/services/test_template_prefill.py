@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
+from app.db.repositories.custom_template import TemplateVariable
 from app.services.app_template import AppTemplate
 from app.services.template_normalise import normalise
 from app.services.template_prefill import (
@@ -13,6 +14,7 @@ from app.services.template_prefill import (
     canonical_architecture,
     container_name,
     container_prefill,
+    custom_stack_prefill,
     settings_for,
     stack_name,
     stack_prefill,
@@ -313,3 +315,27 @@ def test_the_architecture_note_names_a_host_the_template_is_not_published_for(
 )
 def test_a_host_architecture_maps_to_the_name_docker_uses(reported: str, docker: str) -> None:
     assert canonical_architecture(reported) == docker
+
+
+VERBATIM_COMPOSE = "services:\n  web:\n    image: ${IMAGE:-nginx}\n    command: echo $$HOME\n"
+
+
+def test_a_custom_template_prefill_keeps_the_text_verbatim_and_lists_the_variables() -> None:
+    variables = (TemplateVariable("IMAGE", "nginx", False), TemplateVariable("TOKEN", None, True))
+
+    prefill = custom_stack_prefill(
+        title="My Web_App!", compose_file=VERBATIM_COMPOSE, variables=variables
+    )
+
+    assert prefill.compose_text == VERBATIM_COMPOSE
+    assert prefill.name == "my-web_app"
+    assert [(row.name, row.value, row.secret) for row in prefill.variables] == [
+        ("IMAGE", "nginx", False),
+        ("TOKEN", None, True),
+    ]
+
+
+def test_a_custom_template_title_that_fits_no_stack_name_suggests_none() -> None:
+    prefill = custom_stack_prefill(title="!!!", compose_file=VERBATIM_COMPOSE, variables=())
+
+    assert prefill.name == ""

@@ -19,6 +19,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 |Slots usable by jobs that belong to an automation|7|Automation jobs|One slot is reserved for jobs without an automation|
 |Concurrent runs per automation owner|2|Automation owner|—|
 |Concurrent runs of `webhook-receiver`|3, across all its automations|Webhook automations|A due call waits for a slot|
+|Concurrent runs of `stack-git-syncer`|2, across all its automations|Syncer automations|A due run waits for a slot|
 |Start of a webhook run|At least 60 s after the start of the job's previous run|Webhook automations|—|
 |Jobs per automation|1|Automation|—|
 |Jobs per subsystem without automations|1|Subsystem|—|
@@ -39,6 +40,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 |Finished runs kept per automation|500|Automation|—|
 |Automation name|64 characters|Automation|—|
 |Target|4 KiB; 1 to 20 names; 1 to 8 label terms; label key 128, value 256 characters|Automation target|—|
+|Name patterns|1 to 8 for each target, 1 to 128 characters each|Automation target|`Use 1 to 8 patterns.`, or the characters message of the kind ([Name patterns](Operations-Automation-Targets#name-patterns))|
 |Stored settings|16 KiB|Automation|—|
 |Restart budget|`max_restarts` 1 to 20; `window_seconds` 300 to 86400|`container-health-checker`|—|
 |`verify_seconds`|0 to 300|`container-updater`, `webhook-receiver`|—|
@@ -54,6 +56,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 |---|---|---|---|
 |Interval|60 s to 30 days|`container-health-checker`|—|
 |Interval|3600 s to 30 days|`stack-restarter`|—|
+|Interval|300 s to 30 days|`stack-git-syncer`|—|
 |Interval|900 s to 30 days|`container-updater`, `container-log-exporter`|—|
 |Run time limit|30 minutes; `container-updater` and `webhook-receiver` 60 minutes; `backup-syncer` 180 minutes|Subsystem run|—|
 |Distinct references, recreates and redeploys and service updates, pulls|100, 25, 25|`container-updater`, for each run|Counted `deferred`, left for the next run|
@@ -69,6 +72,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 |Consecutive failed runs of an updater automation|5|`container-updater`|The automation is disabled|
 |Age at which a replaced-image record is dropped|The longer of 30 days and the grace period plus one day|`container-updater`|The record is dropped|
 |Restarts per run|25|`container-health-checker`|—|
+|Stacks examined per run|200, taken from a starting point that moves with each run, when a pattern matches more|`stack-git-syncer`, `stack-restarter`|Counted `deferred`, left for the next run|
 |Containers examined per run|200|`container-health-checker`|—|
 |Containers examined per run|50|`container-log-exporter`|Counted `deferred`, left for the next run|
 |Per container per run|100,000 lines, 32 MiB of NDJSON, 120 s of reading|`container-log-exporter`|The read stops, `more_pending` is `true`. Lines past the limits wait for the next run|

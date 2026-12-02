@@ -31,6 +31,7 @@ Webhook token rules:
 | Adoption review | Manifest `HEAD` requests to addresses that have a credential set granted to the environment, and the token service of each | An administrator starting the review. Never at start, on a page load or on a schedule | [Environments](Usage-Environments-Adopt-Everything) |
 | Bind unbound images review | Manifest `HEAD` requests to addresses that have a credential set granted to the environment, with each granted set's login, then without a login when no set matched, and the token service of each | An administrator starting the review. Never at start, on a page load or on a schedule | [Credential bindings](Usage-Images-Credential-Bindings) |
 | dockmin update check | The registry of dockmin's own image reference: a manifest `HEAD` and a tag list `GET` | An administrator's update check ([Instance](Administration-Instance)) | [Registries](Administration-Registries#registry-connections) |
+| Git repository for a stack or a custom template | The HTTPS address saved on the stack or template, and its redirects | A user creating a stack or template from a repository, a Pull or a Refresh, a `stack-git-syncer` run, or a webhook `sync` call. Never at start or on a page load | [Git repositories](Reference-Security-Outbound#git-repositories) |
 | Object storage, notification receivers, environment hosts, access platform key URL | The address an administrator saved | The feature that names it | [Address policy](#address-policy) |
 
 - A fresh installation contacts no catalogue.
@@ -54,6 +55,7 @@ Connections to operator-named hosts are refused when the address is internal, un
 | Notification receivers | Save, test message and delivery, for webhook, ntfy, Gotify, Discord, Slack, Teams and email servers ([Notifications](Administration-Notifications)) |
 | Registry addresses | Save, connection test, update checks |
 | Template catalogue addresses | Save, each fetch and each redirect ([Template catalogues](Administration-Template-Catalogues)) |
+| Git repository addresses | Save (literal addresses and internal names), each connection and each redirect ([Git repositories](Reference-Security-Outbound#git-repositories)) |
 | A registry's token service | The `realm` the registry names |
 | The Amazon ECR endpoint | Token exchange |
 | Environment TCP hosts | Save, connection test, Engine requests, container terminals and other raw streams |

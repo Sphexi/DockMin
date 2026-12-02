@@ -39,6 +39,7 @@ from app.db.repositories.scheduled_job import ScheduledJobRepository
 from app.db.repositories.setting import SettingRepository
 from app.db.repositories.stack import StackKind, StackListRepository, StackRepository
 from app.db.repositories.stack_dismissal import StackDismissalRepository
+from app.db.repositories.stack_git_source import StackGitSourceRepository
 from app.db.repositories.tag import TagRepository, TagSummaryRepository
 from app.db.repositories.team import TeamRepository
 from app.db.repositories.team_membership import TeamMembershipRepository
@@ -64,6 +65,11 @@ from app.services.container_logs import ContainerLogService
 from app.services.container_recreate import ContainerRecreateService
 from app.services.container_stats import ContainerStatsService
 from app.services.containers import ContainerService
+from app.services.custom_templates import (
+    CustomTemplateService,
+    RepositoryStackDrafts,
+    StackDraftSource,
+)
 from app.services.effective_access import EffectiveAccessService
 from app.services.engine_setup import EngineRuntime
 from app.services.environment_access import EnvironmentAccessService
@@ -71,6 +77,8 @@ from app.services.environment_connector import EnvironmentConnector
 from app.services.environment_groups import EnvironmentGroupService
 from app.services.environment_overview import EnvironmentOverview
 from app.services.environments import EnvironmentService
+from app.services.git_snapshot import GitSnapshots
+from app.services.git_sync import GitSlots, LazyGitSnapshots
 from app.services.image_bindings import BindingPullCredentials, ImageBindingService, SetCandidates
 from app.services.image_jobs import ImageJobRegistry, JobProgress, JobResult
 from app.services.image_queries import ImageQueryService
@@ -94,6 +102,7 @@ from app.services.restore import RestoreCoordinator
 from app.services.restore_gate import RestoreGate
 from app.services.stack_contexts import StackContextService
 from app.services.stack_deploy import StackValidator
+from app.services.stack_git import StackGitService
 from app.services.stack_host_read import StackHostReader
 from app.services.stack_jobs import JobResult as StackJobResult
 from app.services.stack_jobs import StackJobKind, StackJobRegistry, StackProgress
@@ -991,6 +1000,7 @@ class StackServices:
     logs: StackLogService
     reader: StackHostReader
     contexts: StackContextService
+    git: StackGitService | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1058,6 +1068,7 @@ def build_stack_parts(
         dismissals=StackDismissalRepository(db, clock),
         poke=poke,
         self_identity=self_identity,
+        git_sources=StackGitSourceRepository(db, engine.vault, clock),
     )
     planner = SwarmStackPlanner(
         authoriser=access.authoriser,
@@ -1095,10 +1106,13 @@ def build_stack_services(
     inspector: EngineObjectInspector,
     activity: ActivityRecorder,
     self_identity: SelfIdentitySource | None = None,
+    git_slots: GitSlots | None = None,
+    git_snapshots: GitSnapshots | None = None,
 ) -> StackServices:
     """Wire the stack services around the request's authoriser, inspector and recorder.
 
-    Without a registry runtime every pull is anonymous and writes no binding.
+    Without a registry runtime every pull is anonymous and writes no binding. The Git service
+    is built only with `git_slots`, reading through `git_snapshots` when given.
     """
     compose = engine.compose
     if compose is None:
@@ -1123,18 +1137,39 @@ def build_stack_services(
         )
     )
     poke = engine.refresher.poke
-    return StackServices(
+    actions = StackService(
+        db=db,
+        database=database,
+        authoriser=access.authoriser,
+        inspector=inspector,
         queries=queries,
-        actions=StackService(
+        stacks=stacks,
+        environments=EnvironmentRepository(db, clock),
+        controls=access.controls,
+        control_repo=control_repo,
+        validator=validator,
+        tls=tls,
+        locks=engine.locks,
+        runtime=compose,
+        activity=activity,
+        clock=clock,
+        vault=engine.vault,
+        bindings=bindings,
+        bindings_factory=bindings_factory,
+        self_identity=self_identity,
+        imported=engine.imported_volumes,
+    )
+    git = (
+        None
+        if git_slots is None
+        else StackGitService(
             db=db,
-            database=database,
+            actions=actions,
             authoriser=access.authoriser,
             inspector=inspector,
             queries=queries,
             stacks=stacks,
             environments=EnvironmentRepository(db, clock),
-            controls=access.controls,
-            control_repo=control_repo,
             validator=validator,
             tls=tls,
             locks=engine.locks,
@@ -1142,11 +1177,13 @@ def build_stack_services(
             activity=activity,
             clock=clock,
             vault=engine.vault,
-            bindings=bindings,
-            bindings_factory=bindings_factory,
-            self_identity=self_identity,
-            imported=engine.imported_volumes,
-        ),
+            snapshots=git_snapshots or LazyGitSnapshots(git_slots),
+        )
+    )
+    return StackServices(
+        queries=queries,
+        actions=actions,
+        git=git,
         jobs=engine.stack_jobs,
         logs=parts.logs,
         reader=StackHostReader(
@@ -1215,6 +1252,7 @@ async def open_stack_services(
     engine: EngineRuntime,
     registries: RegistryRuntime | None,
     self_identity: SelfIdentitySource | None = None,
+    git_slots: GitSlots | None = None,
 ) -> AsyncIterator[StackServices]:
     """Open the stack services on a database session of their own, closed with the block.
 
@@ -1228,7 +1266,16 @@ async def open_stack_services(
         )
         access = build_access_services(db, runtime, inspector, activity)
         yield build_stack_services(
-            db, database, runtime, engine, registries, access, inspector, activity, self_identity
+            db,
+            database,
+            runtime,
+            engine,
+            registries,
+            access,
+            inspector,
+            activity,
+            self_identity,
+            git_slots,
         )
 
 
@@ -1243,6 +1290,7 @@ def app_stack_services(app: FastAPI) -> AbstractAsyncContextManager[StackService
         engine,
         getattr(app.state, "registries", None),
         source_of(app),
+        getattr(app.state, "git_fetch_slots", None),
     )
 
 
@@ -1269,6 +1317,7 @@ async def get_stack_services(
         inspector,
         activity,
         source_of(request.app),
+        getattr(request.app.state, "git_fetch_slots", None),
     )
 
 
@@ -1545,6 +1594,51 @@ async def get_template_targets(
 
 
 TemplateTargets = Annotated[TemplateTargetService, Depends(get_template_targets)]
+
+
+def build_custom_templates(
+    db: Session,
+    runtime: AuthRuntime,
+    activity: ActivityRecorder,
+    *,
+    drafts: StackDraftSource | None = None,
+) -> CustomTemplateService:
+    """Wire the custom template service around a session, the recorder and a stack reader."""
+    return CustomTemplateService(db, runtime.clock, activity, drafts=drafts)
+
+
+async def get_custom_templates(
+    request: Request,
+    db: Annotated[Session, Depends(get_session)],
+    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
+    access: Annotated[AccessServices, Depends(get_access_services)],
+    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
+    activity: Annotated[ActivityRecorder, Depends(get_activity)],
+) -> CustomTemplateService:
+    """Provide the custom template service; stacks can be read from it once the Engine runs."""
+    engine: EngineRuntime | None = getattr(request.app.state, "engine", None)
+    drafts: StackDraftSource | None = None
+    if (
+        engine is not None
+        and engine.compose is not None
+        and isinstance(inspector, EngineObjectInspector)
+    ):
+        parts = build_stack_parts(
+            db,
+            runtime,
+            engine,
+            engine.compose,
+            getattr(request.app.state, "registries", None),
+            access,
+            inspector,
+            activity,
+            source_of(request.app),
+        )
+        drafts = RepositoryStackDrafts(parts.queries, parts.planner, parts.stacks)
+    return build_custom_templates(db, runtime, activity, drafts=drafts)
+
+
+CustomTemplates = Annotated[CustomTemplateService, Depends(get_custom_templates)]
 
 
 def build_notification_service(

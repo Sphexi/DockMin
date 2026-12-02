@@ -9,6 +9,7 @@ import pytest
 
 from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
 from app.db.repositories.stack import StackRepository, StoredStack, VariableWrite
+from app.db.repositories.stack_git_source import GitSourceFields, StackGitSourceRepository
 from app.self_identity import SelfIdentity
 from app.services.activity import UserActor
 from app.services.export_manifest import ImageReference, open_manifest_secrets, parse_manifest
@@ -500,3 +501,32 @@ async def test_nothing_secret_reaches_the_archive_a_log_line_or_a_row_on_any_pat
 
 def _expanded(archive: bytes) -> bytes:
     return b"".join(data for _, data in unpack(archive).values()) + archive
+
+
+async def test_a_git_backed_stack_exports_as_a_plain_stack_with_no_source_or_token(
+    rig: ContainerRig, host: VolumeEngine
+) -> None:
+    token = "git-token-never-exported-4471"
+    stack = await seeded(rig)
+    await StackGitSourceRepository(rig.db, rig.engine.vault, rig.runtime.clock).insert(
+        stack.id,
+        GitSourceFields(
+            repository_url="https://git.example.test/team/shop.git",
+            ref_kind="branch",
+            ref="main",
+            compose_path="compose.yaml",
+            username="deploy",
+        ),
+        token=token,
+    )
+
+    members = unpack(await drain(await begin(exporter(rig), stack, volumes=())))
+
+    manifest = parse_manifest(members["manifest.json"][1])
+    exported = b"".join(data for _, data in members.values()).decode(errors="replace")
+    assert (
+        manifest.kind == "compose_stack"
+        and members["stack/compose.yaml"][1].decode() == COMPOSE_TEXT
+    )
+    assert not any(needle in exported for needle in (token, "git.example.test", "deploy"))
+    assert not any("git" in name for name in members)

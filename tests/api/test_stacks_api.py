@@ -8,6 +8,8 @@ import pytest
 from httpx import AsyncClient
 
 from app.api.refusals import MAX_BODY_BYTES
+from app.db.repositories.stack import StackRepository
+from app.db.repositories.stack_git_source import GitSourceFields, StackGitSourceRepository
 from app.services.stack_views import containers_digest
 from tests.auth_support import Browsers, csrf_headers
 from tests.docker_engine.container_engine import ContainerEngine
@@ -28,6 +30,17 @@ ZERO_DIGEST = "0" * 64
 HOST_PROJECT = "shop"
 LONE_SURROGATE = "\\ud800"
 LOWER_SURROGATE = "x\\udc80y"
+REPOSITORY = "https://git.example.test/team/app.git"
+GIT_USERNAME = "deploy-user"
+GIT_TOKEN = "GIT_TOKEN_SENTINEL_VALUE"
+GIT_KEYS = {
+    "repository",
+    "ref_kind",
+    "ref",
+    "compose_path",
+    "stored_commit",
+    "deployed_commit",
+}
 
 WEB_SERVICE = (
     "services:\n"
@@ -487,3 +500,56 @@ async def test_the_json_routes_list_and_return_compose_stacks_only_and_a_swarm_n
 
     assert [item["name"] for item in listing.json()["items"]] == ["alpha"]
     assert detail.status_code == NOT_FOUND
+
+
+async def test_the_detail_carries_a_git_source_without_credentials_and_edits_are_a_conflict(
+    admin_api: AsyncClient, world: World, stack_host: ContainerEngine
+) -> None:
+    url = base(world)
+    await admin_api.post(url, json=stack("plain"))
+    await admin_api.post(url, json=stack("sourced"))
+    async with world.app.state.database.session() as db:
+        clock = world.app.state.auth.clock
+        row = await StackRepository(db, world.app.state.vault, clock).get(
+            world.remote_id, "sourced"
+        )
+        assert row is not None
+        await StackGitSourceRepository(db, world.app.state.vault, clock).insert(
+            row.id,
+            GitSourceFields(
+                repository_url=REPOSITORY,
+                ref_kind="tag",
+                ref="v1",
+                compose_path="deploy/compose.yaml",
+                username=GIT_USERNAME,
+            ),
+            token=GIT_TOKEN,
+        )
+
+    plain = (await admin_api.get(f"{url}/plain")).json()
+    sourced_reply = await admin_api.get(f"{url}/sourced")
+    sourced = sourced_reply.json()
+    listed = (await admin_api.get(url)).json()["items"]
+    redeploy = await admin_api.post(
+        f"{url}/sourced/redeploy",
+        json={
+            "expected_file_digest": sourced["compose_file_digest"],
+            "expected_inputs_digest": sourced["inputs_digest"],
+            "compose_file": scripted(WEB_SERVICE + CACHE_SERVICE),
+        },
+    )
+
+    assert plain["git"] is None
+    assert set(sourced["git"]) == GIT_KEYS
+    assert sourced["git"] | {"stored_commit": None, "deployed_commit": None} == {
+        "repository": REPOSITORY,
+        "ref_kind": "tag",
+        "ref": "v1",
+        "compose_path": "deploy/compose.yaml",
+        "stored_commit": None,
+        "deployed_commit": None,
+    }
+    assert "git" not in listed[0]
+    assert GIT_TOKEN not in sourced_reply.text and GIT_USERNAME not in sourced_reply.text
+    assert redeploy.status_code == CONFLICT
+    assert redeploy.json()["error"]["reason"] == "git_managed"

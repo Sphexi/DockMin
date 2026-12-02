@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "partials/page_header.html" import page_header %}
+{% from "partials/form_field.html" import form_field %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/empty_state.html" import empty_state %}
+{% block title %}Files in {{ detail.name }} - dockmin{% endblock %}
+{% set crumb_object = detail.name %}
+{% set crumb_object_href = detail_href %}
+{% set crumb_page = "Files" %}
+{% set kind_labels = {"directory": "Directory", "regular": "File", "symlink": "Link", "hardlink": "Hard link", "device": "Device", "fifo": "Pipe", "other": "Other"} %}
+{% set truncation = {"entries": "The listing stopped at its limit of entries", "bytes": "The listing stopped at its size limit", "time": "The listing stopped at its time limit"} %}
+{% macro files_href(path) -%}
+{{ files_base }}?path={{ path|urlencode }}
+{%- endmacro %}
+{% block content %}
+{% call page_header("Files", "In " ~ detail.name ~ " on " ~ detail.environment_name) %}
+<a class="btn" href="{{ detail_href }}">Back to the container</a>
+{% endcall %}
+
+<section aria-labelledby="path-heading">
+  <h2 id="path-heading" class="visually-hidden">Directory</h2>
+  <nav aria-label="Directory path">
+    <p class="mono cell-wrap">
+      {% set trail = namespace(path="") %}
+      {% set parts = path.split("/")|reject("equalto", "")|list %}
+      {% if parts %}<a href="{{ files_href('/') }}">/</a>{% else %}<span aria-current="page">/</span>{% endif %}
+      {% for part in parts %}
+      {% set trail.path = trail.path ~ "/" ~ part %}
+      {% if loop.last %}<span aria-current="page">{{ part|visible_text }}</span>{% else %}<a href="{{ files_href(trail.path) }}">{{ part|visible_text }}</a> /{% endif %}
+      {% endfor %}
+    </p>
+  </nav>
+  <form method="get" action="{{ files_base }}" class="form">
+    {{ form_field("path", "Go to path", value=path, help="An absolute path inside the container.", required=true) }}
+    <div class="form__actions">
+      <button type="submit" class="btn">Open path</button>
+    </div>
+  </form>
+</section>
+
+{% if failure %}
+{{ error_state(failure.title, failure.message) }}
+{% else %}
+<section aria-labelledby="entries-heading">
+  <h2 id="entries-heading" class="visually-hidden">Contents of {{ path|visible_text }}</h2>
+  {% if listing.truncated %}
+  <p class="panel panel--notice" role="note">{{ truncation[listing.truncated] }} after {{ listing.entries|length }} entries. More may exist in this directory.</p>
+  {% endif %}
+  {% if listing.parent is not none %}
+  <p><a class="btn btn--compact" href="{{ files_href(listing.parent) }}">Up to {{ listing.parent|visible_text }}</a></p>
+  {% endif %}
+  {% if listing.entries %}
+  <div class="data-table__scroll" role="region" aria-label="Contents of the directory" tabindex="0">
+    <table class="table" data-optional="3 4 5">
+      <caption class="visually-hidden">Contents of {{ path|visible_text }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Type</th>
+          <th scope="col" class="is-numeric">Size</th>
+          <th scope="col" class="col-optional">Mode</th>
+          <th scope="col" class="col-optional">Owner</th>
+          <th scope="col" class="col-optional">Modified</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for entry in listing.entries %}
+        {% set child = (path.rstrip("/") ~ "/" ~ entry.name) %}
+        {% set plain = entry.name|visible_text|striptags %}
+        <tr>
+          <th scope="row" class="mono cell-wrap">
+            {% if entry.kind == "directory" %}<a href="{{ files_href(child) }}">{{ entry.name|visible_text }}</a>
+            {% else %}{{ entry.name|visible_text }}{% endif %}
+            {% if entry.kind == "symlink" %} <span class="cell-note">links to {{ entry.link_target|visible_text }}</span>{% endif %}
+          </th>
+          <td>{{ kind_labels.get(entry.kind, "Other") }}</td>
+          <td class="is-numeric">{% if entry.kind == "regular" %}{{ entry.size|filesize }}{% else %}<span class="cell-note">&mdash;</span>{% endif %}</td>
+          <td class="col-optional mono">{{ "%04o"|format(entry.mode) }}</td>
+          <td class="col-optional mono">{{ entry.uid }}:{{ entry.gid }}</td>
+          <td class="col-optional">{% if entry.mtime %}<time datetime="{{ entry.mtime|timestamp_iso }}">{{ entry.mtime|timestamp }}</time>{% else %}<span class="cell-note">&mdash;</span>{% endif %}</td>
+          <td>
+            {% if entry.kind in ("regular", "directory") %}
+            <a class="btn btn--compact" href="{{ download_base }}?path={{ child|urlencode }}" aria-label="Download {{ plain }}">Download</a>
+            {% else %}
+            <span class="cell-note">&mdash;</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  {{ empty_state("This directory is empty") }}
+  {% endif %}
+  {% if path != "/" %}
+  <p><a class="btn" href="{{ download_base }}?path={{ path|urlencode }}">Download this directory</a></p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

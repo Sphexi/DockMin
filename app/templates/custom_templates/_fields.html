@@ -1,0 +1,76 @@
+{% from "stacks/_validation.html" import goto_line %}
+
+{% macro text_field(id, name, label, value=none, error=none, type="text", help=none, required=false, maxlength=none, placeholder=none) %}
+{% set type = choice(type, ["text", "url", "password"]) %}
+{% set field_id = "field-" ~ id %}
+{% set described_by = (field_id ~ "-help " if help else "") ~ (field_id ~ "-error" if error else "") %}
+<div class="field"{% if error %} data-invalid{% endif %}>
+  <div class="field__head">
+    <label class="field__label" for="{{ field_id }}">{{ label }}{% if required %} <span class="field__required" aria-hidden="true">*</span>{% endif %}</label>
+    {% if help %}
+    <p class="field__help" id="{{ field_id }}-help">{{ help }}</p>
+    {% endif %}
+  </div>
+  <input class="field__input" id="{{ field_id }}" name="{{ name }}" type="{{ type }}"
+         {%- if value is not none and type != "password" %} value="{{ value }}"{% endif %}
+         {%- if required %} required{% endif %}
+         {%- if maxlength %} maxlength="{{ maxlength }}"{% endif %}
+         {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+         {%- if error %} aria-invalid="true"{% endif %}
+         {%- if described_by|trim %} aria-describedby="{{ described_by|trim }}"{% endif %}
+         autocomplete="off" spellcheck="false">
+  {% if error %}
+  <p class="field__error" id="{{ field_id }}-error">{{ error }}</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro description_field(id, value, error) %}
+{% set field_id = "field-" ~ id %}
+<div class="field"{% if error %} data-invalid{% endif %}>
+  <div class="field__head">
+    <label class="field__label" for="{{ field_id }}">Description</label>
+    <p class="field__help" id="{{ field_id }}-help">Optional. At most 2,000 characters.</p>
+  </div>
+  <textarea class="field__input" id="{{ field_id }}" name="description" rows="3" maxlength="2000"
+            {%- if error %} aria-invalid="true"{% endif %}
+            aria-describedby="{{ field_id }}-help{% if error %} {{ field_id }}-error{% endif %}">
+{{ value }}</textarea>
+  {% if error %}
+  <p class="field__error" id="{{ field_id }}-error">{{ error }}</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro kind_field(id, value, error, kinds) %}
+<fieldset class="choice-group"{% if error %} data-invalid{% endif %}>
+  <legend>Kind</legend>
+  {% for option in kinds %}
+  <div class="choice">
+    <input class="choice__input" type="radio" id="field-{{ id }}-{{ option }}" name="kind" value="{{ option }}"{% if value == option %} checked{% endif %}{% if error %} aria-invalid="true"{% endif %}>
+    <label class="choice__label" for="field-{{ id }}-{{ option }}">{{ "Compose stack" if option == "compose" else "Swarm stack" }}</label>
+  </div>
+  {% endfor %}
+  {% if error %}<p class="field__error">{{ error }}</p>{% endif %}
+  <p class="field__help">A Compose template fills the Compose stack form. A Swarm template fills the Swarm stack form. The kind cannot be changed later.</p>
+</fieldset>
+{% endmacro %}
+
+{% macro compose_field(id, text, error, line, readonly=false, help=none) %}
+{% set field_id = "field-" ~ id %}
+<div class="field field--wide"{% if error %} data-invalid{% endif %}>
+  <div class="field__head">
+    <label class="field__label" for="{{ field_id }}">Compose file{% if not readonly %} <span class="field__required" aria-hidden="true">*</span>{% endif %}</label>
+    {% if help %}<p class="field__help" id="{{ field_id }}-help">{{ help }}</p>{% endif %}
+  </div>
+  <textarea class="field__input field__input--code" id="{{ field_id }}" name="compose_file" rows="20"
+            spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" data-code-editor
+            {%- if readonly %} readonly{% endif %}
+            {%- if error %} aria-invalid="true"{% endif %}
+            {%- if help or error %} aria-describedby="{% if help %}{{ field_id }}-help{% endif %}{% if help and error %} {% endif %}{% if error %}{{ field_id }}-error{% endif %}"{% endif %}>
+{{ text }}</textarea>
+  {% if error %}
+  <p class="field__error" id="{{ field_id }}-error">{{ error }}{% if line %} {{ goto_line(field_id, line) }}{% endif %}</p>
+  {% endif %}
+</div>
+{% endmacro %}

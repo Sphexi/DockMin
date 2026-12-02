@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from app.docker_engine import EngineClient, EngineError
-from tests.docker_engine.fake_engine import FakeEngine, Reply, json_reply
+from tests.archive_support import END_OF_ARCHIVE, GO_MODE_DIR, raw_member, stat_header
+from tests.docker_engine.fake_engine import FakeEngine, Reply, Stream, json_reply
 from tests.docker_engine.helpers import CONTAINER_ID, CONTAINER_SUMMARY, ENV_ID
 
 SECRET_ENV = "DB_PASSWORD=hunter2"
@@ -266,3 +267,21 @@ async def test_an_unsafe_image_reference_is_rejected_before_any_request_is_sent(
         await engine_client.images.inspect(reference)
 
     assert engine.requests == []
+
+
+async def test_list_directory_reads_the_root_children_through_the_archive_endpoint(
+    engine: FakeEngine, engine_client: EngineClient
+) -> None:
+    full_id = "ab" * 32
+    archive_path = f"/containers/{full_id}/archive"
+    body = raw_member("/bin", typeflag=b"5") + raw_member("/hostname", b"x") + END_OF_ARCHIVE
+    engine.route(
+        "GET",
+        archive_path,
+        Stream([body], headers=stat_header("/", 4096, GO_MODE_DIR | 0o755)),
+    )
+
+    listing = await engine_client.containers.list_directory(full_id, "/")
+
+    assert sorted(entry.name for entry in listing.entries) == ["bin", "hostname"]
+    assert engine.calls("GET", archive_path)[0].query == {"path": "/"}

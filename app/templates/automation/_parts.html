@@ -114,6 +114,16 @@
 {% else %}
 <li>Each run compares the images of the target with their registries and reports the ones that have a newer version. It pulls nothing and changes no container.</li>
 {% endif %}
+{% elif view.rule.subsystem == "stack-git-syncer" or (view.rule.subsystem == "webhook-receiver" and values.get("action") == "sync") %}
+{% set webhook = view.rule.subsystem == "webhook-receiver" %}
+<li>{{ "Each call" if webhook else "Each run" }} compares the commit at the branch or tag of each Git-backed Compose stack the target names or matches with the commit deployed. When they differ, the stack's files are stored from the new commit and the stack is redeployed from them.</li>
+<li>A stack pinned to a commit or not Git-backed is skipped. So is a stack with edits not yet deployed, a stack that is not running and a stack that is only partly running. A redeploy that fails leaves the previous files stored.</li>
+{% if "_pattern" in view.rule.target_selector %}
+<li>Stacks that match the patterns later are included.</li>
+{% endif %}
+{% if webhook %}
+<li>Anyone holding the webhook URL can start this automation. Runs start at most once a minute.</li>
+{% endif %}
 {% elif view.rule.subsystem == "webhook-receiver" %}
 {% set redeploys = values.get("action", "update") == "redeploy" %}
 {% if redeploys and target_kind == "service" %}
@@ -178,7 +188,7 @@
 {% endmacro %}
 
 {% macro what_is(name) -%}
-{{ {"container-health-checker": "Restarts running containers that report unhealthy, a few times at most.", "stack-restarter": "Restarts containers and Compose stacks on a schedule, and force-updates Swarm services and Swarm stacks.", "webhook-receiver": "Updates or redeploys named containers, stacks and services each time a secret URL is called. Nothing runs on a schedule.", "container-updater": "Reports containers, Swarm services and stacks whose image has a newer version at its registry, or applies it: containers are recreated, services get a rolling update, stacks are redeployed.", "activity-log-exporter": "Copies the activity log to an object storage target as gzip-compressed CSV or NDJSON files.", "container-log-exporter": "Copies the new log lines of containers and Swarm service tasks to an object storage target as gzip-compressed NDJSON files. Administrators only.", "backup-syncer": "Makes a backup archive on a schedule, uploads it to an object storage target and deletes older archives beyond the target's retention."}.get(name, "") }}
+{{ {"container-health-checker": "Restarts running containers that report unhealthy, a few times at most.", "stack-restarter": "Restarts containers and Compose stacks on a schedule, and force-updates Swarm services and Swarm stacks.", "webhook-receiver": "Updates or redeploys named containers, stacks and services, or syncs Git-backed Compose stacks, each time a secret URL is called. Nothing runs on a schedule.", "stack-git-syncer": "Redeploys Git-backed Compose stacks when the branch or tag of their repository has moved to a new commit.", "container-updater": "Reports containers, Swarm services and stacks whose image has a newer version at its registry, or applies it: containers are recreated, services get a rolling update, stacks are redeployed.", "activity-log-exporter": "Copies the activity log to an object storage target as gzip-compressed CSV or NDJSON files.", "container-log-exporter": "Copies the new log lines of containers and Swarm service tasks to an object storage target as gzip-compressed NDJSON files. Administrators only.", "backup-syncer": "Makes a backup archive on a schedule, uploads it to an object storage target and deletes older archives beyond the target's retention."}.get(name, "") }}
 {%- endmacro %}
 
 {% macro detail_label(subsystem, key) -%}

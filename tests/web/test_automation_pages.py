@@ -40,6 +40,7 @@ CONFLICT = 409
 UNAVAILABLE = 503
 HEALTH = "container-health-checker"
 RESTARTER = "stack-restarter"
+GIT_SYNCER = "stack-git-syncer"
 RULE_NAME = "Watch db"
 HEALTH_INTERVAL = "300"
 RESTARTER_INTERVAL = "3600"
@@ -246,6 +247,12 @@ ENVIRONMENT_WITH_A_NAME = (
     "Target name is not used when the automation acts on every container in the environment. "
     "Clear it, or choose a target that takes names."
 )
+
+
+def select_options(html: str, name: str) -> list[tuple[str, str]]:
+    block = re.search(rf'<select[^>]*name="{name}".*?</select>', html, flags=re.S)
+    assert block is not None, name
+    return re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', block.group(0))
 
 
 def typed_names(html: str) -> list[str]:
@@ -1026,3 +1033,145 @@ async def test_a_finished_rule_run_stops_polling_and_asks_for_no_reload(
         assert not {"hx-get", "hx-trigger"} & set(region.attrs)
     assert refresh_metas_in(page.text) == []
     assert "data-nojs-only" not in page.text
+
+
+PATTERN_INPUT = "target_patterns"
+PATTERN_KINDS = ("container_pattern", "stack_pattern", "service_pattern")
+PREVIEW_ITEM = re.compile(r'<li class="mono cell-wrap">([^<]*)</li>')
+PATTERN_WITH_A_NAME = (
+    "Target name is not used when the automation acts on containers matching patterns. "
+    "Clear it, or choose a target that takes names."
+)
+NAME_KIND_WITH_PATTERNS = (
+    "Patterns is only used when the automation acts on objects matching patterns. "
+    "Clear it, or choose that target."
+)
+LABELS_WITH_PATTERNS = (
+    "Labels is only used when the automation acts on containers with labels. "
+    "Clear it, or choose that target."
+)
+STACK_PATTERN_CHARACTERS = (
+    "Use letters, digits, underscores, hyphens, * and ?, up to 128 characters."
+)
+TOO_MANY_PATTERNS = "Use 1 to 8 patterns."
+NOT_A_SWARM = "This environment is not a Swarm manager."
+
+
+async def test_a_pattern_target_is_typed_in_one_field_saved_sorted_and_shown_on_each_page(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    form_page = await admin_client.get(
+        f"/automation/rules/new?subsystem={HEALTH}&environment_id={world.remote_id}"
+    )
+    rule = await create(
+        admin_client,
+        world,
+        target_kind="container_pattern",
+        target_patterns="w*, db?  w*",
+        target_name=[],
+    )
+
+    detail = await admin_client.get(f"/automation/rules/{rule}")
+    edit = await admin_client.get(f"/automation/rules/{rule}/edit")
+    enable_page = await admin_client.get(f"/automation/rules/{rule}/enable")
+    await admin_client.post(
+        f"/automation/rules/{rule}/enable", data=await enable_data(admin_client, rule)
+    )
+    run_page = await admin_client.get(f"/automation/rules/{rule}/run")
+
+    [field] = inputs_named(form_page.text, PATTERN_INPUT)
+    assert field.attrs["type"] == "text"
+    assert "Up to 8 patterns" in form_page.text and 'data-target-section="container_pattern' in (
+        form_page.text
+    )
+    assert await rows(world.app, "SELECT target_selector FROM automation_rule") == [
+        {"target_selector": '{"kind":"container_pattern","patterns":["db?","w*"]}'}
+    ]
+    assert "Containers matching db?, w*" in detail.text
+    assert selected_option(edit.text, "target_kind") == "container_pattern"
+    assert [tag.attrs["value"] for tag in inputs_named(edit.text, PATTERN_INPUT)] == ["db? w*"]
+    for page in (enable_page, run_page):
+        assert PREVIEW_ITEM.findall(page.text) == ["warm", "web", "wrong-key"]
+
+
+async def test_a_pattern_in_the_wrong_field_or_not_valid_is_refused_naming_the_field(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    async def refusal(**changes: str | list[str]) -> tuple[int, str | None]:
+        response = await admin_client.post(
+            "/automation/rules", data=form_for(admin_client, world, **changes)
+        )
+        return response.status_code, field_error(response.text, TARGET_KIND_FIELD)
+
+    pattern_kind = {"target_kind": "container_pattern", "target_patterns": "web-*"}
+    name_with_pattern = await refusal(target_kind="container", target_patterns="web-*")
+    pattern_with_name = await refusal(**pattern_kind)
+    pattern_with_labels = await refusal(**pattern_kind, target_name=[], target_labels="app=web")
+    bad_character = await refusal(
+        target_kind="stack_pattern", target_patterns="a.b", target_name=[]
+    )
+    too_many = await refusal(
+        target_kind="container_pattern",
+        target_patterns=" ".join(f"web{n}*" for n in range(9)),
+        target_name=[],
+    )
+    not_swarm = await refusal(
+        subsystem=RESTARTER,
+        target_kind="service_pattern",
+        target_patterns="web*",
+        target_name=[],
+        schedule_expression=RESTARTER_INTERVAL,
+    )
+
+    assert name_with_pattern == (UNPROCESSABLE, NAME_KIND_WITH_PATTERNS)
+    assert pattern_with_name == (UNPROCESSABLE, PATTERN_WITH_A_NAME)
+    assert pattern_with_labels == (UNPROCESSABLE, LABELS_WITH_PATTERNS)
+    assert bad_character == (UNPROCESSABLE, STACK_PATTERN_CHARACTERS)
+    assert too_many == (UNPROCESSABLE, TOO_MANY_PATTERNS)
+    assert not_swarm == (UNPROCESSABLE, NOT_A_SWARM)
+    assert await rows(world.app, "SELECT id FROM automation_rule") == []
+
+
+async def test_the_syncer_offers_stack_and_pattern_targets_and_its_confirmations_state_what_it_does(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    form_page = await admin_client.get(
+        f"/automation/rules/new?subsystem={GIT_SYNCER}&environment_id={world.remote_id}"
+    )
+    rule = await create(
+        admin_client,
+        world,
+        subsystem=GIT_SYNCER,
+        target_kind="stack_pattern",
+        target_patterns="shop-*",
+        target_name=[],
+        schedule_expression="600",
+    )
+
+    enable_text = text_of(await admin_client.get(f"/automation/rules/{rule}/enable"))
+    await admin_client.post(
+        f"/automation/rules/{rule}/enable", data=await enable_data(admin_client, rule)
+    )
+    run_text = text_of(await admin_client.get(f"/automation/rules/{rule}/run"))
+
+    assert [value for value, _ in select_options(form_page.text, "target_kind")] == [
+        "stack",
+        "stack_pattern",
+    ]
+    assert "Git-backed Compose stack" in form_page.text
+    for text in (enable_text, run_text):
+        assert "compares the commit at the branch or tag" in text
+        assert "Stacks matching shop-*" in text
+        assert "Stacks that match the patterns later are included." in text
+    assert "A dry run reads the remote refs" in enable_text + run_text
+    assert "Each run performs the stack-git-syncer action" not in enable_text + run_text
+
+
+async def test_the_chooser_describes_the_syncer_and_the_webhook_covers_syncing(
+    admin_client: AsyncClient, world: World
+) -> None:
+    page = await admin_client.get("/automation/rules/new")
+
+    text = text_of(page)
+    assert "Redeploys Git-backed Compose stacks when the branch or tag" in text
+    assert "or syncs Git-backed Compose stacks, each time a secret URL is called" in text

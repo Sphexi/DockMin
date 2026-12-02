@@ -75,6 +75,7 @@ Create is always followed by a deployment. Two recorded operations run in sequen
 - `Check the file` runs the same checks as step 1, stores nothing and runs nothing on the host.
 - A template fills `Name` and `File contents` with a generated one-service file, with the note `The file below is generated from the template. Review it before you create the stack.` ([Templates](Operations-Templates#create-a-stack-from-a-template)).
 - On the local environment an administrator sees `This environment is the host dockmin runs on. A stack deployed here runs on that host.`
+- A Compose file kept in a Git repository is created with the second form, `From a repository` ([Stacks from a repository](Usage-Stacks-Git)).
 
 ### Compose file
 

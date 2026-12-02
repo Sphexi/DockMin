@@ -96,6 +96,32 @@ The limits apply to everyone. The field is the Compose path.
 |Download written|100,000 lines, 32 MiB, 120 seconds|Stack log download|The file ends `[output stopped at the 100000-line limit]`, `[output stopped at the 32 MiB limit]` or `[output stopped at the 120-second limit]`|
 |Read without JavaScript|1000 lines per container, 1 MiB of output, 30 seconds|Stack log page|`Without script this page shows at most 1000 lines from each container.`, `Older lines were left out: the output is cut at 1 MiB.`|
 
+## Git fetches
+
+Limits of a stack's Git source and of the fetches that read it. A custom template from a repository uses the same fetch limits ([Custom templates](Operations-Templates-Custom)).
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+|Repository address|400 characters|Git source form|`Use at most 400 characters.`|
+|Branch or tag name|255 characters|Git source form|The form is refused|
+|Compose file path|256 characters, at most 16 segments|Git source form|The form is refused|
+|User name|256 characters|Git source form|The form is refused|
+|Access token|8 to 1,024 printable characters|Git source form|`The token is 8 to 1024 printable characters without spaces.`|
+|Fetches at once|2 for each user and 4 across the instance, shared by create, Pull, template create and Refresh, `stack-git-syncer` and webhook `sync`|Git fetch|`git_busy`: `Too many repository fetches are running. Try again shortly.` A page answers `429`|
+|Discovery and `ls-refs` reply|1 MiB each|Git fetch|`git_too_large`|
+|Discovery and `ls-refs` time|20 seconds each|Git fetch|`git_timeout`|
+|One fetch|60 seconds for the whole of one fetch|Git fetch|`git_timeout`|
+|Pack on the wire|32 MiB|Git fetch|`git_too_large`|
+|Content after inflating|64 MiB in all|Git fetch|`git_too_large`|
+|One file|1 MiB inflated. A server that supports object filters holds back files over 256 KiB|Git fetch|`git_too_large`, or `git_file_too_large` for a held-back file|
+|One directory listing|4 MiB inflated|Git fetch|`git_too_large`|
+|Objects in a pack|50,000|Git fetch|`git_too_large`|
+|Delta chain|50 deep|Git fetch|`git_too_large`|
+|Redirects|3, on the first request only|Git fetch|`git_too_many_redirects`|
+|Compose file read|128 KiB|Git fetch|Refused as a pasted file is|
+|Companion files read|20 files, 64 KiB each, 128 KiB in all|Git fetch|Refused as pasted files are|
+|Stacks examined for a pattern|200 for each run|`stack-git-syncer`|The rest are counted `deferred`|
+
 ## Adopt
 
 |Limit|Value|Applies to|What happens at the limit|
@@ -122,6 +148,7 @@ The limits apply to everyone. The field is the Compose path.
 ## See also
 
 - [Limits](Reference-Limits)
+- [Git sources](Usage-Stacks-Git)
 - [Swarm](Reference-Limits-Swarm)
 - [Stacks](Usage-Stacks)
 - [Requests and Engine replies](Reference-Limits-Requests-and-Engine-Replies)

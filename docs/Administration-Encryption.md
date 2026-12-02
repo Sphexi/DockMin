@@ -59,6 +59,7 @@ Secret values are encrypted one field at a time before they are written to the d
 | Item | Value |
 |---|---|
 | Encrypted fields | Registry credential secret and derived secret. Environment TLS client key. Object storage secret access key. The value of a secret stack variable. The content of a secret stack file. The secret fields of a notification channel |
+| Git access token | The token of a stack's Git source and of a custom template's Git source. Never shown or logged ([Token rules](Usage-Stacks-Git#token-rules)) |
 | Notification channel secrets | The webhook signing key and secret header value, the ntfy and Gotify tokens, the Discord, Slack and Teams webhook addresses, and the email password |
 | Cipher | AES-256-GCM with a random 96-bit nonce per value |
 | Key | 32 bytes, base64 text, supplied or generated ([Key sources](#key-sources)) |

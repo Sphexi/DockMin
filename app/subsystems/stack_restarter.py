@@ -1,6 +1,7 @@
 """The stack-restarter subsystem: scheduled restarts of containers, Compose stacks and Swarm."""
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, ClassVar, Final, Literal
@@ -16,8 +17,10 @@ from app.scheduler.model import RunFailed, RunResult
 from app.self_identity import SelfIdentitySource, no_identity
 from app.services.access import SWARM_SERVICE_LABEL, is_canonical_id
 from app.services.acting import AutomationAuthority
+from app.services.activity import ActivityRecorder
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
+from app.services.containers import display_name
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectKey
 from app.services.stack_deploy import in_project
@@ -35,6 +38,7 @@ from app.subsystems.acting_run import (
     forecast_busy,
     permitted,
     rechecking,
+    record_unwritable,
     settle_joiners,
 )
 from app.subsystems.base import (
@@ -42,25 +46,40 @@ from app.subsystems.base import (
     RunContext,
     Subsystem,
     SubsystemDeps,
+    TargetPreview,
     environment_outcome,
+)
+from app.subsystems.pattern_targets import (
+    match_containers,
+    no_match,
+    readable_standings,
+    rotated,
+    visible_service_names,
+    visible_stack_names,
 )
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
+    ContainerPatternTarget,
     ContainerTarget,
+    Selector,
     SelectorKind,
+    ServicePatternTarget,
     ServiceTarget,
+    StackPatternTarget,
     StackTarget,
     canonical,
     find_container,
     find_service,
     parse_selector_text,
 )
+from app.subsystems.target_previews import preview_matches
 
 NAME: Final = "stack-restarter"
 TARGET_MISSING: Final = "The automation's target was not found."
 COMPOSE_UNAVAILABLE: Final = "Compose is not available."
 SWARM_UNAVAILABLE: Final = "Swarm services are not available."
 MAX_STACK_SERVICES: Final = 200
+MAX_EXAMINED: Final = 200
 
 type _Verdict = Literal[
     "act",
@@ -120,7 +139,16 @@ class StackRestarter(Subsystem):
     failure_threshold = 5
     requires_environment = True
     supports_dry_run = True
-    target_kinds: ClassVar[frozenset[SelectorKind]] = frozenset({"container", "stack", "service"})
+    target_kinds: ClassVar[frozenset[SelectorKind]] = frozenset(
+        {
+            "container",
+            "stack",
+            "service",
+            "container_pattern",
+            "stack_pattern",
+            "service_pattern",
+        }
+    )
     stack_kinds: ClassVar[frozenset[StackKind]] = frozenset({"compose", "swarm"})
 
     def __init__(
@@ -151,6 +179,27 @@ class StackRestarter(Subsystem):
             stack_kinds=self.stack_kinds,
         )
 
+    async def preview_targets(
+        self, principal: Principal, environment_id: int, selector: str
+    ) -> TargetPreview | None:
+        """List what the selector matches that the viewer can read; an unreachable host raises."""
+        try:
+            parsed = parse_selector_text(selector, self.target_kinds)
+        except ValidationFailed:
+            return None
+        deps = self._deps
+        async with deps.database.session() as db:
+            authoriser = self._authoriser(db, ActivityRecorder(db, deps.auth.clock))
+            return await preview_matches(
+                db,
+                deps,
+                authoriser,
+                principal,
+                environment_id,
+                parsed,
+                stack_kinds=self.stack_kinds,
+            )
+
     async def run(self, context: RunContext) -> RunResult:
         """Restart or force-update the rule's target if it runs; a dry run reports only."""
         rule, environment_id = context.rule_scope()
@@ -158,24 +207,50 @@ class StackRestarter(Subsystem):
             selector = parse_selector_text(rule.target_selector, self.target_kinds)
         except ValidationFailed:
             raise RunFailed("selector_invalid", "The automation's target is not valid.") from None
-        if not isinstance(selector, ContainerTarget | StackTarget | ServiceTarget):
+        if not isinstance(
+            selector,
+            ContainerTarget
+            | StackTarget
+            | ServiceTarget
+            | ContainerPatternTarget
+            | StackPatternTarget
+            | ServicePatternTarget,
+        ):
             raise RunFailed("selector_invalid", "The automation's target is not valid.")
+        dynamic = isinstance(
+            selector, ContainerPatternTarget | StackPatternTarget | ServicePatternTarget
+        )
         services = run_services(
             context,
             self._deps,
-            stacks=isinstance(selector, StackTarget) and not context.dry_run,
-            swarm_services=not isinstance(selector, ContainerTarget),
+            stacks=isinstance(selector, StackTarget | StackPatternTarget) and not context.dry_run,
+            swarm_services=not isinstance(selector, ContainerTarget | ContainerPatternTarget),
             self_identity=self._self_identity,
         )
-        single = len(selector.names) == 1
         tally = ObjectTally(done_name="restarted", plan_name="would_restart")
         tally.track_targets()
+        matched = 0
+        if isinstance(selector, ContainerTarget | StackTarget | ServiceTarget):
+            names: Sequence[str] = selector.names
+        else:
+            try:
+                found = await self._resolve(context, services, environment_id, selector)
+            except EnvironmentUnavailable as error:
+                raise environment_outcome(error) from None
+            if not found:
+                raise no_match()
+            matched = len(found)
+            names = rotated(found, context.dispatch.run.id)[:MAX_EXAMINED]
+            for _ in range(matched - len(names)):
+                tally.begin(None)
+                tally.record("deferred", attempted=False)
+        single = not dynamic and len(names) == 1
         joiners: Counter[str] = Counter()
         wait = services.container_actions.wait_budget(JOINER_RUN_WAIT_SECONDS)
         stack_services = 0
         jobs_left = 0
         scaled_to_zero_left = 0
-        for name in selector.names:
+        for name in names:
             tally.begin(name)
             try:
                 planned = await self._plan(
@@ -192,10 +267,13 @@ class StackRestarter(Subsystem):
             except RunFailed as failed:
                 if single or failed.reason != "target_missing":
                     raise
-                tally.missing(name)
+                if not dynamic:
+                    tally.missing(name)
                 continue
             tally.resolved(name)
             match planned.verdict:
+                case "permission_denied" if dynamic:
+                    record_unwritable(tally, explicit=False, name=planned.label)
                 case "permission_denied":
                     tally.record("failed", attempted=False, reason=PERMISSION_DENIED)
                 case "suppressed":
@@ -206,7 +284,15 @@ class StackRestarter(Subsystem):
                     jobs_left += planned.jobs_left
                     scaled_to_zero_left += planned.scaled_to_zero_left
                     forced = await self._act(
-                        context, services, environment_id, planned, tally, single, joiners, wait
+                        context,
+                        services,
+                        environment_id,
+                        planned,
+                        tally,
+                        single,
+                        joiners,
+                        wait,
+                        explicit=not dynamic,
                     )
                     if forced is not None:
                         stack_services += forced
@@ -215,9 +301,15 @@ class StackRestarter(Subsystem):
                     tally.record("skipped", attempted=False, reason=reason)
             stack_services += planned.services
         if tally.targets_found == 0:
+            if dynamic:
+                raise no_match()
             raise RunFailed("target_missing", TARGET_MISSING)
         extra: dict[str, DetailValue] = {"target_kind": selector.kind}
-        if isinstance(selector, StackTarget | ServiceTarget):
+        if dynamic:
+            extra["matched"] = matched
+        if isinstance(
+            selector, StackTarget | ServiceTarget | StackPatternTarget | ServicePatternTarget
+        ):
             extra["services"] = stack_services
         if jobs_left:
             extra["jobs_left"] = jobs_left
@@ -231,15 +323,52 @@ class StackRestarter(Subsystem):
         context: RunContext,
         services: RunServices,
         environment_id: int,
-        selector: ContainerTarget | StackTarget | ServiceTarget,
+        selector: Selector,
         name: str,
         single: bool,
     ) -> _Planned:
-        if isinstance(selector, ContainerTarget):
+        if isinstance(selector, ContainerTarget | ContainerPatternTarget):
             return await self._plan_container(context, services, environment_id, name, single)
-        if isinstance(selector, ServiceTarget):
+        if isinstance(selector, ServiceTarget | ServicePatternTarget):
             return await self._plan_service(context, services, environment_id, name, single)
         return await self._plan_stack(context, services, environment_id, name, single)
+
+    async def _resolve(
+        self,
+        context: RunContext,
+        services: RunServices,
+        environment_id: int,
+        selector: ContainerPatternTarget | StackPatternTarget | ServicePatternTarget,
+    ) -> list[str]:
+        """Return the names the patterns match that the rule's owner can see, sorted."""
+        match selector:
+            case ContainerPatternTarget():
+                rows = await match_containers(await services.hosts.client(environment_id), selector)
+                seen = await readable_standings(
+                    context,
+                    [
+                        (
+                            display_name(row.names, row.id),
+                            ObjectKey(environment_id, "container", row.id),
+                        )
+                        for row in rows
+                        if is_canonical_id("container", row.id)
+                    ],
+                )
+                return [name for name, _ in seen]
+            case StackPatternTarget():
+                stacks = StackRepository(context.db, self._deps.engine.vault, context.clock)
+                return await visible_stack_names(
+                    context, stacks, environment_id, selector, self.stack_kinds
+                )
+            case ServicePatternTarget():
+                return await visible_service_names(
+                    context,
+                    services.hosts,
+                    environment_id,
+                    selector,
+                    self._deps.engine.refresher.poke,
+                )
 
     async def _plan_container(
         self,
@@ -486,6 +615,8 @@ class StackRestarter(Subsystem):
         single: bool,
         joiners: Counter[str],
         wait: WaitBudget,
+        *,
+        explicit: bool = True,
     ) -> int | None:
         """Act on one target; return the Swarm services force-updated, None for other kinds."""
         stack_needs_compose = planned.kind == "stack" and self._deps.engine.compose is None
@@ -549,7 +680,7 @@ class StackRestarter(Subsystem):
         status = await act_on(
             context,
             planned.key,
-            explicit=True,
+            explicit=explicit,
             single=single,
             work=restart,
             tally=tally,

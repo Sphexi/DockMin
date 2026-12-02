@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/error_summary.html" import error_summary %}
+{% from "partials/page_header.html" import page_header %}
+{% from "stacks/_git.html" import source_fields with context %}
+{% from "stacks/_validation.html" import validation_result with context %}
+{% block title %}Edit source of {{ stack_name }} - dockmin{% endblock %}
+{% set crumb_object = stack_name %}
+{% set crumb_object_href = cancel_href %}
+{% set crumb_page = "Edit source" %}
+{% block content %}
+{% call page_header("Edit source", stack_name ~ " on " ~ environment_name) %}
+<a class="btn" href="{{ cancel_href }}">Cancel</a>
+{% endcall %}
+
+{% if form.failure %}
+{{ error_state(form.failure.title, form.failure.message) }}
+{% endif %}
+{% if form.errors %}
+{{ error_summary(form.errors) }}
+{% endif %}
+{% if rejection %}
+{{ validation_result(none, rejection, none, none) }}
+{% endif %}
+<div class="panel panel--notice" role="note">
+  <p>Saving changes where the files come from and fetches nothing. The stored files change when you pull, and reach the host when you redeploy.{% if pinned %} The stack is pinned to a commit; to move the pin, save the new commit here, pull, then redeploy.{% endif %}</p>
+</div>
+<form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_updated_at" value="{{ form.expected_updated_at }}">
+  <section class="panel create-section" aria-labelledby="git-source-title">
+    <h2 class="create-section__title" id="git-source-title">Repository</h2>
+    <div class="create-section__body">
+      {{ source_fields(form, ("A token is stored. Leave this empty to keep it. " if form.has_token else "Optional, for a private repository. ") ~ "Stored encrypted and never shown again. Moving the stack to another host removes the stored token unless you enter a new one here.") }}
+    </div>
+  </section>
+  <div class="form__actions">
+    <button type="submit" class="btn btn--primary">Save source</button>
+    <a class="btn" href="{{ cancel_href }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

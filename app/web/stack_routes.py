@@ -47,6 +47,7 @@ from app.services.stack_deploy import (
 from app.services.stack_document import FILE_NAME, STACK_NAME
 from app.services.stack_jobs import TooManyStackJobs
 from app.services.stack_views import (
+    GitSourceView,
     RedeployConfirmation,
     StackPage,
     StackRow,
@@ -92,6 +93,7 @@ from app.web.pagination import Column, PageView
 from app.web.problems import unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.sorting import DirectionParam, SortParam, view_sort
+from app.web.stack_git_pages import create_panel, presented
 from app.web.stack_log_routes import LOGS_TAB, logs_status, logs_tab_context
 from app.web.stack_pages import (
     CREDENTIAL_REASONS,
@@ -119,6 +121,7 @@ from app.web.stack_pages import (
     state_from,
 )
 from app.web.stack_read_pages import TOKEN, HostReads, prefilled_state
+from app.web.stack_template_forms import custom_panel, custom_state, usable_ref
 from app.web.template_forms import RequestTemplate, bound_entry, bound_ref, stack_panel
 from app.web.templating import is_htmx_request
 
@@ -306,7 +309,7 @@ def compose_notice(status: ComposeStatus) -> ComposeNotice | None:
     return ComposeNotice(message, status.installed, status.required)
 
 
-def _compose(stacks: StackServices) -> ComposeNotice | None:
+def compose_for(stacks: StackServices) -> ComposeNotice | None:
     return compose_notice(stacks.queries.compose_status())
 
 
@@ -342,17 +345,17 @@ async def _busy_refusal(
     return failure_of(await _refused(stacks, actor, environment_id, stack_name, operation, busy))
 
 
-def _list_path(request: Request, environment_id: int) -> str:
+def list_path(request: Request, environment_id: int) -> str:
     return route(request, "environment_stack_list", environment_id=environment_id)
 
 
-def _detail_path(request: Request, environment_id: int, stack_name: str) -> str:
+def detail_path(request: Request, environment_id: int, stack_name: str) -> str:
     return route(
         request, "environment_stack_detail", environment_id=environment_id, stack_name=stack_name
     )
 
 
-def _stack_route(request: Request, name: str, environment_id: int, stack_name: str) -> str:
+def stack_route(request: Request, name: str, environment_id: int, stack_name: str) -> str:
     return route(request, name, environment_id=environment_id, stack_name=stack_name)
 
 
@@ -414,7 +417,7 @@ async def list_response(
         params.append((DISMISSED_PARAM, DISMISSED_PAGE))
     view_key, view_direction = view_sort(sort, direction, refused)
     pager = PageView(
-        base_path=_list_path(request, environment_id),
+        base_path=list_path(request, environment_id),
         limit=limit,
         item_count=len(rows),
         cursor=None if errors or failure else cursor,
@@ -459,7 +462,7 @@ async def list_response(
             "environment": environment,
             "q": needle or "",
             "can_create": page.can_create if page else False,
-            "compose": compose_notice(page.compose) if page else _compose(stacks),
+            "compose": compose_notice(page.compose) if page else compose_for(stacks),
         },
         status_code,
     )
@@ -505,7 +508,7 @@ def _form_context(
     project: str = "",
 ) -> dict[str, Any]:
     """Return the links and labels of a form page; the caller adds the environment."""
-    list_href = _list_path(request, environment_id)
+    list_href = list_path(request, environment_id)
     if kind == "new":
         links = {
             "post_href": route(request, "environment_stack_create", environment_id=environment_id),
@@ -516,13 +519,11 @@ def _form_context(
         }
     elif kind == "edit":
         links = {
-            "post_href": _stack_route(
-                request, "environment_stack_save", environment_id, stack_name
-            ),
-            "validate_href": _stack_route(
+            "post_href": stack_route(request, "environment_stack_save", environment_id, stack_name),
+            "validate_href": stack_route(
                 request, "environment_stack_validate", environment_id, stack_name
             ),
-            "cancel_href": _detail_path(request, environment_id, stack_name),
+            "cancel_href": detail_path(request, environment_id, stack_name),
         }
     else:
         links = {
@@ -567,10 +568,12 @@ async def _new_page(
         {
             **_form_context(request, "new", environment_id, state),
             "environment": environment,
-            "compose": _compose(stacks),
+            "compose": compose_for(stacks),
             "is_administrator": actor.is_administrator,
-            "template_panel": stack_panel(request, is_administrator=actor.is_administrator),
-            "template_ref": bound_ref(request),
+            "template_panel": custom_panel(request, "compose")
+            or stack_panel(request, is_administrator=actor.is_administrator),
+            "template_ref": bound_ref(request) or usable_ref(request, "compose"),
+            "git_create": create_panel(request, stacks, environment_id),
         },
         status_code,
     )
@@ -593,7 +596,9 @@ async def new_stack(
     await stacks.queries.create_context(actor, environment_id)
     state = FormState(rows=padded([]), file_rows=padded_files([]))
     entry = bound_entry(request)
-    if entry is not None:
+    if (filled := custom_state(request, "compose")) is not None:
+        state = filled
+    elif entry is not None:
         prefill = stack_prefill(entry.template, is_administrator=actor.is_administrator)
         state = FormState(
             name=prefill.name,
@@ -687,7 +692,7 @@ async def validate_new(
     )
 
 
-def _deploy_job(
+def deploy_job(
     request: Request,
     actor: Principal,
     environment_id: int,
@@ -710,7 +715,7 @@ def _deploy_job(
                 "Too many operations are running",
                 f"{busy} The stack exists but was not deployed; redeploy it from its page.",
             ),
-            back_href=_detail_path(request, environment_id, stack_name),
+            back_href=detail_path(request, environment_id, stack_name),
             back_label="Open the stack",
             region=None,
         )
@@ -754,12 +759,12 @@ async def create_stack(
                 resolve_pulls=True,
                 check_collisions=True,
                 files=files,
-                template=bound_ref(request),
+                template=bound_ref(request) or usable_ref(request, "compose"),
             )
     except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
     else:
-        return _deploy_job(
+        return deploy_job(
             request,
             actor,
             environment_id,
@@ -799,8 +804,10 @@ async def _detail_response(
     if tab not in TABS:
         raise ResourceNotFound("not found")
     try:
-        detail = await stacks.queries.detail(
-            actor, environment_id, stack_name, open_masks=tab == "variables"
+        detail = presented(
+            await stacks.queries.detail(
+                actor, environment_id, stack_name, open_masks=tab == "variables"
+            )
         )
         panel = None
         logs: dict[str, Any] | None = None
@@ -816,7 +823,7 @@ async def _detail_response(
                 actor,
                 environment_id,
                 detail.row.name,
-                _detail_path(request, environment_id, detail.row.name),
+                detail_path(request, environment_id, detail.row.name),
             )
             status_code = logs_status(logs, status_code)
     except UNAVAILABLE as unavailable:
@@ -824,7 +831,7 @@ async def _detail_response(
             request,
             "Stack",
             unavailable,
-            _list_path(request, environment_id),
+            list_path(request, environment_id),
             "Back to stacks",
             region=TABS_REGION,
         )
@@ -878,7 +885,7 @@ async def _detail_response(
         {
             **arguments,
             **additions,
-            "list_href": _list_path(request, environment_id),
+            "list_href": list_path(request, environment_id),
             "busy_text": busy_message(detail.busy, "this stack") if detail.busy else None,
             "compose": compose_notice(detail.compose),
             "own_stack": source_of(request.app)().protects_stack(environment_id, detail.row.name),
@@ -927,6 +934,7 @@ async def _edit_page(
     status_code: int = 200,
     *,
     file_digest: str = "",
+    git: GitSourceView | None = None,
 ) -> Response:
     return page_response(
         request,
@@ -935,7 +943,8 @@ async def _edit_page(
             **_form_context(request, "edit", environment_id, state, stack_name=stack_name),
             "environment_name": environment_name,
             "expected_file_digest": file_digest,
-            "compose": _compose(stacks),
+            "compose": compose_for(stacks),
+            "git": git,
         },
         status_code,
     )
@@ -965,6 +974,7 @@ async def edit_form(
         edit.environment_name,
         state,
         file_digest=edit.compose_file_digest,
+        git=await stacks.queries.git_source(actor, environment_id, stack_name),
     )
 
 
@@ -981,6 +991,9 @@ async def validate_existing(
     """Check a changed file and variable set of an existing stack; nothing is stored or run."""
     edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
     form = await read_stack_form(request)
+    git = await stacks.queries.git_source(actor, environment_id, stack_name)
+    if git is not None:
+        form.scalars["compose_file"] = edit.compose_file
     report, problem = await _check(
         stacks, actor, environment_id, form, name=stack_name, existing=True
     )
@@ -1005,6 +1018,7 @@ async def validate_existing(
         state,
         problem.status if problem else 200,
         file_digest=form.get("expected_file_digest"),
+        git=git,
     )
 
 
@@ -1019,6 +1033,9 @@ async def save_stack(
     """Save the file and variables without deploying; optionally go on to the redeploy review."""
     edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
     form = await read_stack_form(request)
+    git = await stacks.queries.git_source(actor, environment_id, stack_name)
+    if git is not None:
+        form.scalars["compose_file"] = edit.compose_file
     stored = rows_from_stored(edit.variables)
     posted_digest = form.get("expected_file_digest")
     if form.adding_rows():
@@ -1031,6 +1048,7 @@ async def save_stack(
             edit.environment_name,
             state_from(form, name=stack_name, stored_rows=stored),
             file_digest=posted_digest,
+            git=git,
         )
     try:
         updated = await stacks.actions.update(
@@ -1038,7 +1056,7 @@ async def save_stack(
             environment_id,
             stack_name,
             expected_file_digest=posted_digest,
-            compose_text=form.text(),
+            compose_text=None if git is not None else form.text(),
             variables=form.variable_inputs(),
         )
     except STACK_ERRORS as error:
@@ -1053,15 +1071,14 @@ async def save_stack(
             state_from(form, problem=problem, name=stack_name, stored_rows=stored),
             problem.status,
             file_digest=posted_digest,
+            git=git,
         )
     if form.get("next") == "redeploy":
         return redirect(
-            request, _stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
+            request, stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
         )
     level, text = DETAIL_NOTICES["saved" if updated.changed else "unchanged"]
-    return redirect(
-        request, _detail_path(request, environment_id, stack_name), [Flash(level, text)]
-    )
+    return redirect(request, detail_path(request, environment_id, stack_name), [Flash(level, text)])
 
 
 def _redeploy_page(
@@ -1076,7 +1093,7 @@ def _redeploy_page(
     status_code: int = 200,
     with_orphans: bool = False,
 ) -> Response:
-    here = _stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
+    here = stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
     return page_response(
         request,
         "stacks/redeploy_orphans_confirm.html" if with_orphans else "stacks/redeploy_confirm.html",
@@ -1092,11 +1109,9 @@ def _redeploy_page(
             "plain_href": here,
             "catalogue": CATALOGUE,
             "compose": compose_notice(confirmation.compose),
-            "detail_href": _detail_path(request, environment_id, stack_name),
-            "edit_href": _stack_route(
-                request, "environment_stack_edit", environment_id, stack_name
-            ),
-            "run_href": _stack_route(
+            "detail_href": detail_path(request, environment_id, stack_name),
+            "edit_href": stack_route(request, "environment_stack_edit", environment_id, stack_name),
+            "run_href": stack_route(
                 request, "environment_stack_redeploy_run", environment_id, stack_name
             ),
         },
@@ -1151,7 +1166,7 @@ async def redeploy_confirm(
             request,
             "Redeploy stack",
             unavailable,
-            _detail_path(request, environment_id, stack_name),
+            detail_path(request, environment_id, stack_name),
             "Back to the stack",
             region=None,
         )
@@ -1177,7 +1192,7 @@ async def redeploy_run(
 ) -> Response:
     """Redeploy the reviewed stack as a job."""
     form = await read_stack_form(request)
-    detail_href = _detail_path(request, environment_id, stack_name)
+    detail_href = detail_path(request, environment_id, stack_name)
     pull, orphans = form.flag("pull"), form.flag("remove_orphans")
     rebuild = form.flag("rebuild")
     if orphans and form.get("confirm_force") != CONFIRMED:
@@ -1189,7 +1204,7 @@ async def redeploy_run(
             back_label="Back to the stack",
             region=None,
         )
-    review = _stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
+    review = stack_route(request, "environment_stack_redeploy", environment_id, stack_name)
     if orphans:
         review = f"{review}?{query_of('orphans', ORPHANS_PAGE)}"
     try:
@@ -1324,7 +1339,7 @@ async def _start_lifecycle(
     kind: Literal["start", "stop"],
 ) -> Response:
     await stacks.queries.require_stack(actor, environment_id, stack_name, "write")
-    detail_href = _detail_path(request, environment_id, stack_name)
+    detail_href = detail_path(request, environment_id, stack_name)
     busy = await _busy_refusal(stacks, actor, environment_id, stack_name, kind)
     if busy is not None:
         return problem_page(
@@ -1364,7 +1379,7 @@ async def _start_lifecycle(
             request,
             heading=f"{kind.capitalize()} stack",
             failure=Failure(429, "Too many operations are running", str(busy)),
-            back_href=_detail_path(request, environment_id, stack_name),
+            back_href=detail_path(request, environment_id, stack_name),
             back_label="Back to the stack",
             region=None,
         )
@@ -1412,7 +1427,7 @@ async def remove_confirm(
     """
     with_volumes = volumes == VOLUMES_PAGE
     with_orphans = orphans == ORPHANS_PAGE
-    detail_href = _detail_path(request, environment_id, stack_name)
+    detail_href = detail_path(request, environment_id, stack_name)
     try:
         confirmation = await stacks.queries.remove_confirmation(
             actor, environment_id, stack_name, volumes=with_volumes
@@ -1426,7 +1441,7 @@ async def remove_confirm(
             back_label="Back to the stack",
             region=None,
         )
-    here = _stack_route(request, "environment_stack_remove", environment_id, stack_name)
+    here = stack_route(request, "environment_stack_remove", environment_id, stack_name)
     if with_orphans:
         template = "stacks/remove_orphans_confirm.html"
     elif with_volumes:
@@ -1445,7 +1460,7 @@ async def remove_confirm(
             "volumes_href": f"{here}?{query_of('volumes', VOLUMES_PAGE)}",
             "orphans_href": f"{here}?{_remove_query(with_volumes, True)}",
             "plain_href": here,
-            "run_href": _stack_route(
+            "run_href": stack_route(
                 request, "environment_stack_remove_run", environment_id, stack_name
             ),
         },
@@ -1474,9 +1489,9 @@ async def remove_run(
     """Remove the reviewed stack as a job."""
     form = await read_stack_form(request)
     with_volumes = form.get("remove_volumes") == CONFIRMED
-    detail_href = _detail_path(request, environment_id, stack_name)
+    detail_href = detail_path(request, environment_id, stack_name)
     orphans = form.flag("remove_orphans")
-    here = _stack_route(request, "environment_stack_remove", environment_id, stack_name)
+    here = stack_route(request, "environment_stack_remove", environment_id, stack_name)
     review = f"{here}?{_remove_query(with_volumes, orphans)}" if with_volumes or orphans else here
 
     def refuse(failure: Failure, environment_name: str = "") -> Response:
@@ -1556,8 +1571,8 @@ async def forget_confirm(
         "stacks/forget_confirm.html",
         {
             "confirmation": confirmation,
-            "detail_href": _detail_path(request, environment_id, stack_name),
-            "run_href": _stack_route(
+            "detail_href": detail_path(request, environment_id, stack_name),
+            "run_href": stack_route(
                 request, "environment_stack_forget_run", environment_id, stack_name
             ),
         },
@@ -1588,15 +1603,15 @@ async def forget_run(
             request,
             heading="Forget stack",
             failure=failure_of(problem_of(error, stacks, actor)),
-            back_href=_detail_path(request, environment_id, stack_name),
+            back_href=detail_path(request, environment_id, stack_name),
             back_label="Back to the stack",
-            review_href=_stack_route(
+            review_href=stack_route(
                 request, "environment_stack_forget", environment_id, stack_name
             ),
             region=None,
         )
     return redirect(
-        request, _list_path(request, environment_id), [Flash("ok", LIST_NOTICES["forgotten"])]
+        request, list_path(request, environment_id), [Flash("ok", LIST_NOTICES["forgotten"])]
     )
 
 
@@ -1605,7 +1620,7 @@ def _adopt_unavailable(request: Request, error: Exception, environment_id: int) 
         request,
         "Adopt stack",
         error,
-        _list_path(request, environment_id),
+        list_path(request, environment_id),
         "Back to stacks",
         region=None,
     )
@@ -1633,7 +1648,7 @@ async def _adopt_page(
             **_form_context(request, "adopt", environment_id, state, project=project),
             "environment": environment,
             "project": found,
-            "compose": _compose(stacks),
+            "compose": compose_for(stacks),
             "read_href": route(
                 request,
                 "environment_stack_read_host",
@@ -1770,7 +1785,7 @@ async def adopt_run(
         problem = problem_of(error, stacks, actor)
     else:
         if deploy:
-            return _deploy_job(
+            return deploy_job(
                 request,
                 actor,
                 environment_id,
@@ -1783,7 +1798,7 @@ async def adopt_run(
             )
         return redirect(
             request,
-            _detail_path(request, environment_id, project),
+            detail_path(request, environment_id, project),
             [Flash(*DETAIL_NOTICES["adopted"])],
         )
     return await _adopt_page(
@@ -1874,7 +1889,7 @@ async def delete_access(
 
 
 def _access_path(request: Request, environment_id: int, stack_name: str) -> str:
-    return f"{_detail_path(request, environment_id, stack_name)}?{query_of('tab', 'access')}"
+    return f"{detail_path(request, environment_id, stack_name)}?{query_of('tab', 'access')}"
 
 
 def _access_unavailable(request: Request, environment_id: int, unavailable: Exception) -> Response:
@@ -1882,7 +1897,7 @@ def _access_unavailable(request: Request, environment_id: int, unavailable: Exce
         request,
         "Stack",
         unavailable,
-        _list_path(request, environment_id),
+        list_path(request, environment_id),
         "Back to stacks",
         region=None,
     )
@@ -1915,7 +1930,7 @@ async def job_page(
         "stacks/job.html",
         {
             "job": job,
-            "list_href": _list_path(request, environment_id),
+            "list_href": list_path(request, environment_id),
             "job_href": self_href(request),
             "stream_href": route(
                 request,

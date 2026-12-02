@@ -5,6 +5,7 @@
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/page_header.html" import page_header %}
 {% from "stacks/_form.html" import stack_form with context %}
+{% from "stacks/_git.html" import git_create_form with context %}
 {% from "stacks/_parts.html" import compose_banner with context %}
 {% block title %}Create stack on {{ environment.name }} - dockmin{% endblock %}
 {% set crumb_page = "Create stack" %}
@@ -27,7 +28,17 @@
 </div>
 {% endif %}
 {% if template_panel %}
-{{ render_template_panel(template_panel, "The file below is generated from the template. Review it before you create the stack.") }}
+{{ render_template_panel(template_panel, ("The file below is the template's text, unchanged. Review it before you create the stack." if template_panel.custom else "The file below is generated from the template. Review it before you create the stack.")) }}
 {% endif %}
 {{ stack_form(form, kind, stack_name, post_href, validate_href, cancel_href, compose, variable_cap, catalogue, file_cap=file_cap, template_ref=template_ref) }}
+
+<h2 id="git-create-heading">From a repository</h2>
+{% if git_create.available %}
+<p class="field__help">Create the stack from a Compose file kept in an HTTPS Git repository, at a branch, a tag or a pinned commit. This is a separate form: nothing typed above is used.</p>
+{{ git_create_form(git_create.state, git_create.post_href, cancel_href, variable_cap, compose is not none) }}
+{% else %}
+<div class="panel panel--notice" role="note">
+  <p>Git sources are not available on this server.</p>
+</div>
+{% endif %}
 {% endblock %}

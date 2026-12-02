@@ -48,6 +48,14 @@ Entry point for stack messages and reasons. Each group lists symptoms and links 
 | A network or volume is unavailable or differs | [Networks and volumes](Troubleshooting-Stacks-Swarm-File#networks-and-volumes) |
 | An object already exists, or a published port collides | [Existing objects and port collisions](Troubleshooting-Stacks-Swarm-File#existing-objects-and-port-collisions) |
 
+## Git sources
+
+| Symptom | Page |
+|---|---|
+| `The repository could not be used` with an address, TLS, authentication, redirect or protocol message; a `git_*` code in a source's `Last check result` | [Reaching the repository](Troubleshooting-Stacks-Git#reaching-the-repository) |
+| A reference, path, file, size, busy or pinned-commit message; `git_commit_not_fetchable` | [Reading the content](Troubleshooting-Stacks-Git#reading-the-content) |
+| `git_managed`, `git_file_conflict`, `commit_pinned`, `not_git_backed`, `credential_unreadable` | [Stack and template rules](Troubleshooting-Stacks-Git#stack-and-template-rules) |
+
 ## Compose invocation
 
 | Symptom | Page |
@@ -70,5 +78,7 @@ Entry point for stack messages and reasons. Each group lists symptoms and links 
 - [Deploy](Usage-Stacks-Deploy)
 - [Adopt](Usage-Stacks-Adopt)
 - [Swarm stack lifecycle](Usage-Stacks-Swarm-Lifecycle)
+- [Stacks from a repository](Usage-Stacks-Git)
+- [Git sources](Troubleshooting-Stacks-Git)
 - [Troubleshooting](Troubleshooting)
 - [Configuration](Reference-Configuration)

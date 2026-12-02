@@ -16,7 +16,7 @@ from app.services.activity import ActivityRecorder
 from app.services.template_catalogues import CatalogueInput, TemplateCatalogueService
 from tests.auth_support import csrf_form
 from tests.docker_engine.container_engine import ContainerEngine
-from tests.job_support import ADMIN
+from tests.job_support import ADMIN, STANDARD
 from tests.stack_support import (  # noqa: F401
     job_id_of,
     settle_stack_job,
@@ -39,6 +39,8 @@ from tests.web.helpers import (
     links_named,
     value_of,
 )
+from tests.web.test_custom_template_pages import seed as seed_custom
+from tests.web.test_custom_template_pages import variable
 
 OK, SEE_OTHER, BAD_REQUEST, FORBIDDEN, NOT_FOUND = 200, 303, 400, 403, 404
 UNPROCESSABLE = 422
@@ -498,7 +500,9 @@ async def test_a_stack_form_is_filled_with_a_generated_file_that_creates_a_stack
     base = f"/environments/{world.remote_id}/stacks/-"
     page = await standard_client.get(stack_new(world.remote_id, ref))
     compose = compose_of(page.text)
-    data = form_values(page.text) | {"compose_file": yaml.safe_dump(compose)}
+    data = form_values(page.text.split('id="git-create-heading"')[0]) | {
+        "compose_file": yaml.safe_dump(compose)
+    }
 
     checked = await standard_client.post(f"{base}/validate", data=data)
     created = await standard_client.post(f"{base}/new", data=data)
@@ -591,3 +595,39 @@ async def test_a_template_page_states_that_a_swarm_stack_may_run_on_other_archit
 
     assert NOT_PUBLISHED_FOR_ARM in page.text
     assert SWARM_STATEMENT in page.text
+
+
+@pytest.mark.usefixtures("stopped_stack_jobs")
+async def test_a_custom_template_fills_the_compose_form_verbatim_and_is_recorded_on_the_stack(
+    standard_client: AsyncClient, world: World, stack_host: ContainerEngine
+) -> None:
+    text = "services:\n  web:\n    image: nginx:1\n    environment:\n      - MODE=${MODE}\n"
+    template_id = await seed_custom(
+        world.app,
+        STANDARD,
+        "My Blog",
+        text=text,
+        variables=(variable("MODE", "fast"), variable("KEY", secret=True)),
+    )
+    swarm_id = await seed_custom(world.app, STANDARD, "Fleet", kind="swarm", text=text)
+    ref = f"custom:{template_id}"
+    base = f"/environments/{world.remote_id}/stacks/-"
+
+    page = await standard_client.get(stack_new(world.remote_id, ref))
+    wrong_kind = await standard_client.get(stack_new(world.remote_id, f"custom:{swarm_id}"))
+    unknown = await standard_client.get(stack_new(world.remote_id, "custom:99999"))
+    data = form_values(page.text.split('id="git-create-heading"')[0]) | {"compose_file": text}
+    created = await standard_client.post(
+        f"{base}/new", data=data | {"variable-1-value": "typed-secret"}
+    )
+    await settle_stack_job(world.app, job_id_of(created))
+
+    shown = re.search(r'<textarea[^>]*name="compose_file"[^>]*>(.*?)</textarea>', page.text, re.S)
+    assert shown is not None and unescape(shown.group(1)).strip() == text.strip()
+    assert data["name"] == "my-blog" and data["template_ref"] == ref
+    assert (data["variable-0-name"], data["variable-0-value"]) == ("MODE", "fast")
+    assert data["variable-1-name"] == "KEY" and data["variable-1-value"] == ""
+    assert f"/templates/-/custom/{template_id}/edit" in page.text
+    assert [UNAVAILABLE in each.text for each in (wrong_kind, unknown)] == [True, True]
+    assert created.status_code == SEE_OTHER
+    assert (await audited_detail(world.app, "stack_created"))["template"] == ref

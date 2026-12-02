@@ -1,0 +1,22 @@
+{% from "custom_templates/_fields.html" import text_field %}
+
+{% macro git_source_fields(id, state, errors, ref_kinds, token_help) %}
+{{ text_field(id ~ "-repository_url", "repository_url", "Repository address", value=state.repository_url, error=errors.get("repository_url"), type="url", required=true, maxlength=400, help="An https address, such as https://git.example.com/team/app.git. The repository is read-only: nothing is ever pushed.") }}
+
+<fieldset class="choice-group"{% if errors.get("ref_kind") %} data-invalid{% endif %}>
+  <legend>Read from</legend>
+  {% for option, label in [("branch", "Branch"), ("tag", "Tag"), ("commit", "Full 40-character commit id")] %}
+  <div class="choice">
+    <input class="choice__input" type="radio" id="field-{{ id }}-ref_kind-{{ option }}" name="ref_kind" value="{{ option }}"{% if state.ref_kind == option %} checked{% endif %}{% if errors.get("ref_kind") %} aria-invalid="true"{% endif %}>
+    <label class="choice__label" for="field-{{ id }}-ref_kind-{{ option }}">{{ label }}</label>
+  </div>
+  {% endfor %}
+  {% if errors.get("ref_kind") %}<p class="field__error">{{ errors.get("ref_kind") }}</p>{% endif %}
+  <p class="field__help">A commit id never moves, so a pinned template changes only when you edit the source.</p>
+</fieldset>
+
+{{ text_field(id ~ "-ref", "ref", "Branch, tag or commit id", value=state.ref, error=errors.get("ref"), required=true, maxlength=255) }}
+{{ text_field(id ~ "-compose_path", "compose_path", "Compose file path", value=state.compose_path, error=errors.get("compose_path"), required=true, maxlength=256, help="The path of the file in the repository, for example deploy/compose.yaml.") }}
+{{ text_field(id ~ "-username", "username", "User name", value=state.username, error=errors.get("username"), maxlength=256, help="Optional. Used with the token; leave empty to send the user name git.") }}
+{{ text_field(id ~ "-token", "token", "Token", error=errors.get("token"), type="password", maxlength=1024, help=token_help) }}
+{% endmacro %}

@@ -1,0 +1,230 @@
+{# Import with context. #}
+{% from "environments/_parts.html" import when with context %}
+{% from "partials/badge.html" import badge %}
+{% from "partials/form_field.html" import form_field %}
+{% from "partials/radio_field.html" import radio_field %}
+{% from "stacks/_form.html" import variables_block with context %}
+{% from "stacks/_validation.html" import validation_result with context %}
+
+{% macro commit_text(commit) -%}
+{% if commit %}<span class="mono" title="{{ commit }}">{{ commit[:12] }}</span>{% else %}<span class="cell-note">None</span>{% endif %}
+{%- endmacro %}
+
+{% macro ref_text(git) -%}
+{{ {"branch": "Branch", "tag": "Tag", "commit": "Commit"}[git.ref_kind] }} <span class="mono cell-wrap">{{ git.ref }}</span>
+{%- endmacro %}
+
+{% macro managed_note(git, subject) %}
+<div class="panel panel--notice" role="note">
+  <p>{{ subject }} comes from the repository <span class="mono cell-wrap">{{ git.repository }}</span> ({{ ref_text(git) }}, stored commit {{ commit_text(git.stored_commit) }}) and is read-only here. Change it in the repository, then pull.</p>
+</div>
+{% endmacro %}
+
+{% macro source_fields(form, token_help) %}
+{{ form_field("repository_url", "Repository address", value=form.repository_url, error=form.errors.get("repository_url"), type="url", required=true, help="An https:// address such as https://git.example.org/team/app.git, without a user name, token, query or fragment.") }}
+<fieldset class="choice-group"{% if form.errors.get("ref_kind") %} data-invalid{% endif %}>
+  <legend class="field__label">Reference kind <span class="field__required" aria-hidden="true">*</span></legend>
+  {{ radio_field("ref_kind", "Branch", "branch", checked=form.ref_kind == "branch", help="Follows the branch. Pull and automation move to its tip.", group_error=form.errors.get("ref_kind")) }}
+  {{ radio_field("ref_kind", "Tag", "tag", checked=form.ref_kind == "tag", help="Follows the tag.", group_error=form.errors.get("ref_kind")) }}
+  {{ radio_field("ref_kind", "Commit", "commit", checked=form.ref_kind == "commit", help="Pins the stack to one commit. Automation skips it; it changes only when you edit the pin, pull and redeploy.", group_error=form.errors.get("ref_kind")) }}
+  {% if form.errors.get("ref_kind") %}
+  <p class="field__error">{{ form.errors.get("ref_kind") }}</p>
+  {% endif %}
+</fieldset>
+{{ form_field("ref", "Reference", value=form.ref, error=form.errors.get("ref"), required=true, help="Branch: the branch name. Tag: the tag name. Commit: Full 40-character commit id.") }}
+{{ form_field("compose_path", "Compose file path", value=form.compose_path, error=form.errors.get("compose_path"), required=true, help="The file's path in the repository, such as compose.yaml or deploy/compose.yaml.") }}
+{{ form_field("username", "User name", value=form.username, error=form.errors.get("username"), help="Optional. Sent with the token to the repository's own address only.") }}
+{{ form_field("token", "Access token", type="password", error=form.errors.get("token"), help=token_help, autocomplete="new-password") }}
+{% endmacro %}
+
+{% macro git_variable_row(row, index, number) %}
+{% set base = "variable-" ~ index %}
+<div class="repeat__row" data-repeat-row="{{ index }}">
+  <div class="field repeat__cell"{% if row and row.name_error %} data-invalid{% endif %}>
+    <div class="field__head">
+      <label class="field__label repeat__label" for="git-{{ base }}-name"><span class="visually-hidden">Variable {{ number }}: </span>Name</label>
+    </div>
+    <input class="field__input mono" id="git-{{ base }}-name" name="{{ base }}-name" type="text" value="{{ row.name if row else '' }}"
+           {%- if row and row.name_error %} aria-invalid="true" aria-describedby="git-{{ base }}-name-error"{% endif %}
+           autocomplete="off" spellcheck="false">
+    {% if row and row.name_error %}
+    <p class="field__error" id="git-{{ base }}-name-error">{{ row.name_error }}</p>
+    {% endif %}
+  </div>
+  <div class="field repeat__cell"{% if row and row.value_error %} data-invalid{% endif %}>
+    <div class="field__head">
+      <label class="field__label repeat__label" for="git-{{ base }}-value"><span class="visually-hidden">Variable {{ number }}: </span>Value</label>
+    </div>
+    <input class="field__input mono" id="git-{{ base }}-value" name="{{ base }}-value" type="text"
+           {%- if row and row.value is not none %} value="{{ row.value }}"{% endif %}
+           {%- if row and row.value_error %} aria-invalid="true" aria-describedby="git-{{ base }}-value-error"{% endif %}
+           autocomplete="off" spellcheck="false">
+    {% if row and row.value_error %}
+    <p class="field__error" id="git-{{ base }}-value-error">{{ row.value_error }}</p>
+    {% endif %}
+  </div>
+  <div class="repeat__cell repeat__cell--check">
+    <input class="choice__input" type="checkbox" id="git-{{ base }}-secret" name="{{ base }}-secret" value="on"{% if row and row.secret %} checked{% endif %}>
+    <label class="repeat__label" for="git-{{ base }}-secret"><span class="visually-hidden">Variable {{ number }}: </span>Secret</label>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro git_variables(form, cap, post_href) %}
+{% set group_error = form.errors.get("variables") %}
+<fieldset class="choice-group repeat" id="group-git-variable" data-group="git-stack-variables" data-repeat data-repeat-cap="{{ cap }}"{% if group_error %} data-invalid{% endif %}>
+  <legend class="visually-hidden">Variables</legend>
+  <p class="field__help">Compose fills ${NAME} in the repository's file from these. A secret is stored encrypted and is never shown again. Secret values are not put back in the form if it is shown again, so enter them again when a row asks.</p>
+  {% if group_error %}
+  <p class="field__error">{{ group_error }}</p>
+  {% endif %}
+  <div class="repeat__head" aria-hidden="true">
+    <span>Name</span><span>Value</span><span>Secret</span>
+  </div>
+  <div class="repeat__rows" data-repeat-rows>
+    {% for row in form.rows %}
+    {{ git_variable_row(row, row.index, loop.index) }}
+    {% endfor %}
+  </div>
+  <template data-repeat-template>{{ git_variable_row(none, "__INDEX__", "__NUMBER__") }}</template>
+  <div class="form__actions">
+    <button type="submit" class="btn btn--compact" name="rows" value="variable" formaction="{{ post_href }}#group-git-variable" formnovalidate data-repeat-more>Add rows</button>
+    <button type="button" class="btn btn--compact" data-repeat-add hidden>Add row</button>
+  </div>
+</fieldset>
+{% endmacro %}
+
+{% macro git_create_form(form, post_href, cancel_href, cap, blocked) %}
+<form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <section class="panel create-section" aria-labelledby="git-stack-title">
+    <h2 class="create-section__title" id="git-stack-title">Stack</h2>
+    <div class="create-section__body">
+      {% set name_error = form.errors.get("name") %}
+      <div class="field"{% if name_error %} data-invalid{% endif %}>
+        <div class="field__head">
+          <label class="field__label" for="field-git-name">Name <span class="field__required" aria-hidden="true">*</span></label>
+          <p class="field__help" id="field-git-name-help">1 to 63 lower-case letters, digits, '-' and '_', starting with a letter or digit. It cannot be changed later.</p>
+        </div>
+        <input class="field__input" id="field-git-name" name="name" type="text" value="{{ form.name }}" required autocomplete="off"
+               aria-describedby="field-git-name-help{% if name_error %} field-git-name-error{% endif %}"
+               {%- if name_error %} aria-invalid="true"{% endif %}>
+        {% if name_error %}
+        <p class="field__error" id="field-git-name-error">{{ name_error }}</p>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="panel create-section" aria-labelledby="git-source-title">
+    <h2 class="create-section__title" id="git-source-title">Repository</h2>
+    <div class="create-section__body">
+      {{ source_fields(form, "Optional, for a private repository. Stored encrypted and never shown again.") }}
+    </div>
+  </section>
+
+  <section class="panel create-section" aria-labelledby="git-variables-title">
+    <h2 class="create-section__title" id="git-variables-title">Variables</h2>
+    <div class="create-section__body">
+      {{ git_variables(form, cap, post_href) }}
+    </div>
+  </section>
+
+  <div class="form__actions">
+    <button type="submit" class="btn btn--primary"{% if blocked %} disabled{% endif %}>Create from repository</button>
+    <a class="btn" href="{{ cancel_href }}">Cancel</a>
+  </div>
+</form>
+{% endmacro %}
+
+{% macro source_panel(detail) %}
+{% set git = detail.git %}
+{% set row = detail.row %}
+{% set args = {"environment_id": row.environment_id, "stack_name": row.name} %}
+<section class="panel" aria-labelledby="git-source-heading">
+  <h3 id="git-source-heading">Source</h3>
+  {% if git.pinned %}
+  <p><strong>Pinned to commit <span class="mono cell-wrap">{{ git.ref }}</span>.</strong> The pin never moves, so automation skips this stack.{% if git.stored_commit != git.ref %} The stored files are not those of the pinned commit. Pull stores the pinned commit's files.{% endif %}</p>
+  {% endif %}
+  <dl class="facts">
+    <dt>Repository</dt>
+    <dd class="mono cell-wrap">{{ git.repository }}</dd>
+    <dt>Reference</dt>
+    <dd>{{ ref_text(git) }}</dd>
+    <dt>Compose file path</dt>
+    <dd class="mono cell-wrap">{{ git.compose_path }}</dd>
+    <dt>Stored commit</dt>
+    <dd>{{ commit_text(git.stored_commit) }}</dd>
+    <dt>Deployed commit</dt>
+    <dd>{{ commit_text(git.deployed_commit) }}</dd>
+    {% if not git.pinned %}
+    <dt>Commit at the last check</dt>
+    <dd>{{ commit_text(git.remote_commit) }}</dd>
+    {% endif %}
+    <dt>Last checked</dt>
+    <dd>{{ when(git.last_checked_at, "Never") }}</dd>
+    <dt>Last check result</dt>
+    <dd>{% if git.last_check_code %}{{ badge("Failed", "warn") }} <span class="mono">{{ git.last_check_code }}</span>{% if git.last_check_message %} <span class="cell-note">{{ git.last_check_message }}</span>{% endif %}{% elif git.last_checked_at %}{{ badge("Read", "ok") }}{% else %}<span class="cell-note">None</span>{% endif %}</dd>
+    {% if detail.can_write %}
+    <dt>Credentials</dt>
+    <dd>{% if git.has_token %}Token stored{% if git.username %} for <span class="mono">{{ git.username }}</span>{% endif %}{% else %}None{% endif %}</dd>
+    {% endif %}
+  </dl>
+  {% if detail.can_write %}
+  <div class="row-actions">
+    <form method="post" action="{{ route_path('environment_stack_git_pull', **args) }}" data-submit-once>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_commit" value="{{ git.stored_commit or '' }}">
+      <button type="submit" class="btn btn--compact btn--primary">Pull from repository</button>
+    </form>
+    <a class="btn btn--compact" href="{{ route_path('environment_stack_git_source', **args) }}">Edit source</a>
+    <a class="btn btn--compact btn--danger-quiet" href="{{ route_path('environment_stack_git_detach', **args) }}">Detach</a>
+  </div>
+  <p class="field__help">Pull stores the repository's file and plain files and deploys nothing. Review the changes, then redeploy.</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{% macro git_edit_form(form, git, stack_name, post_href, validate_href, cancel_href, compose, variable_cap, catalogue) %}
+{% set blocked = compose is not none %}
+<form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_file_digest" value="{{ expected_file_digest }}">
+
+  <section class="panel create-section" aria-labelledby="stack-title">
+    <h2 class="create-section__title" id="stack-title">Stack</h2>
+    <div class="create-section__body">
+      <dl class="facts">
+        <dt>Name</dt>
+        <dd class="mono cell-wrap">{{ stack_name }}</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel create-section" aria-labelledby="file-title">
+    <h2 class="create-section__title" id="file-title">Compose file</h2>
+    <div class="create-section__body">
+      {{ managed_note(git, "The Compose file") }}
+      <pre class="code-block" tabindex="0">{{ form.compose_text }}</pre>
+    </div>
+  </section>
+
+  <section class="panel create-section" aria-labelledby="variables-title">
+    <h2 class="create-section__title" id="variables-title">Variables</h2>
+    <div class="create-section__body">
+      {{ variables_block(form, variable_cap, post_href) }}
+    </div>
+  </section>
+
+  {{ validation_result(form.report, form.rejection, none, none, form.offers, catalogue, form.lines) }}
+
+  <div class="form__actions">
+    <button type="submit" class="btn" formaction="{{ validate_href }}" formnovalidate
+            hx-post="{{ validate_href }}" hx-target="#validation" hx-swap="outerHTML"
+            hx-sync="this:replace" hx-disabled-elt="this"{% if blocked %} disabled{% endif %}>Check the variables</button>
+    <button type="submit" class="btn btn--primary" name="next" value="save"{% if blocked %} disabled{% endif %}>Save changes</button>
+    <button type="submit" class="btn" name="next" value="redeploy"{% if blocked %} disabled{% endif %}>Save and review redeploy</button>
+    <a class="btn" href="{{ cancel_href }}">Cancel</a>
+  </div>
+</form>
+{% endmacro %}

@@ -9,6 +9,7 @@
 {% from "partials/stack_variable_row.html" import stack_variable_row with context %}
 {% from "stacks/_contexts.html" import contexts_section with context %}
 {% from "stacks/_files.html" import files_tab with context %}
+{% from "stacks/_git.html" import managed_note, source_panel with context %}
 {% from "stacks/_parts.html" import changed_chip, container_link, last_operation, lifecycle_form, origin_text, status_badge with context %}
 
 {% macro stack_summary(detail) %}
@@ -76,6 +77,10 @@
   <dd>{{ digest(detail.resolved_digest) }}</dd>
 </dl>
 
+{% if detail.git %}
+{{ source_panel(detail) }}
+{% endif %}
+
 <h3>Services</h3>
 {% if not detail.containers_available %}
 <p class="field__help">The host could not be read, so containers are not shown. The services below are the ones the file declares.</p>
@@ -126,8 +131,12 @@
 
 {% macro file_tab(detail) %}
 <h2 id="tab-heading">Compose file</h2>
+{% if detail.git %}
+{{ managed_note(detail.git, "The Compose file") }}
+{% endif %}
 <p class="field__help">Digest {{ digest(detail.compose_file_digest) }}.
-  {% if detail.can_write %}<a href="{{ route_path('environment_stack_edit', environment_id=detail.row.environment_id, stack_name=detail.row.name) }}">Edit the file</a>.{% endif %}</p>
+  {% if detail.can_write and not detail.git %}<a href="{{ route_path('environment_stack_edit', environment_id=detail.row.environment_id, stack_name=detail.row.name) }}">Edit the file</a>.{% endif %}
+  <a href="{{ route_path('custom_template_new') }}?{{ {'environment_id': detail.row.environment_id, 'stack': detail.row.name, 'kind': 'compose'}|urlencode }}">Save as template</a></p>
 <pre class="code-block" tabindex="0">{{ detail.compose_file }}</pre>
 {% endmacro %}
 
@@ -162,7 +171,7 @@
 {% endmacro %}
 
 {% macro files_panel(detail) %}
-{{ files_tab(detail.files, detail.can_write, "environment_stack_file", {"environment_id": detail.row.environment_id, "stack_name": detail.row.name}) }}
+{{ files_tab(detail.files, detail.can_write, "environment_stack_file", {"environment_id": detail.row.environment_id, "stack_name": detail.row.name}, detail.git) }}
 {% if detail.can_manage %}{{ contexts_section(detail) }}{% endif %}
 {% endmacro %}
 

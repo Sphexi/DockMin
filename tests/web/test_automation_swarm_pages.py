@@ -101,9 +101,12 @@ async def test_the_updater_and_restarter_offer_swarm_kinds_and_the_health_checke
 
     assert options_of(updater, "target_kind") == [
         ("container", "Container"),
+        ("container_pattern", "Containers matching patterns"),
         ("stack", "Stack"),
+        ("stack_pattern", "Stacks matching patterns"),
         ("labels", "Containers with labels"),
         ("service", "Swarm service"),
+        ("service_pattern", "Swarm services matching patterns"),
     ]
     for page in (updater, health, restarter):
         assert len(inputs_named(page, "target_name")) == 1
@@ -111,6 +114,10 @@ async def test_the_updater_and_restarter_offer_swarm_kinds_and_the_health_checke
             f"target_{kind}" in names_of(page) for kind in ("container", "stack", "service")
         )
     assert ("stack", "Compose stack") in options_of(health, "target_kind")
+    assert ("stack_pattern", "Compose stacks matching patterns") in options_of(
+        health, "target_kind"
+    )
+    assert "service_pattern" not in [kind for kind, _ in options_of(health, "target_kind")]
     assert ("stack", "Stack") in options_of(restarter, "target_kind")
     assert ("service", "Swarm service") in options_of(restarter, "target_kind")
     assert NAME not in datalist(updater) and NAME not in datalist(health)

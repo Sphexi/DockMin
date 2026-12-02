@@ -25,7 +25,7 @@
     {% else %}
     <li>From the next due time the automation runs on its schedule, <strong>{{ view.schedule }}</strong>, and acts on <strong>{{ view.target }}</strong>{% if view.environment_name %} in <strong>{{ view.environment_name }}</strong>{% endif %}.</li>
     {% endif %}
-    {{ what_runs_do(view, parameters, target_kind, stack_kind) }}
+    {{ what_runs_do(view, parameters, effect_kind, stack_kind) }}
     {% if not view.job.is_enabled %}
     <li>The automation's job was disabled after {{ view.job.consecutive_failures }} failed {{ "run" if view.job.consecutive_failures == 1 else "runs" }} in a row. Enabling the automation enables the job again and clears that count.</li>
     {% elif view.job.consecutive_failures %}

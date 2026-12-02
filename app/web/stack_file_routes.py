@@ -43,14 +43,14 @@ from app.web.stack_routes import (
     FileName,
     StackName,
     _busy_refusal,
-    _compose,
-    _detail_path,
     _job_path,
     _refused,
-    _stack_route,
+    compose_for,
     compose_notice,
+    detail_path,
     problem_of,
     refusal_failure,
+    stack_route,
 )
 
 router = APIRouter(
@@ -84,7 +84,7 @@ async def restart_confirm(
             request,
             "Restart stack",
             unavailable,
-            _detail_path(request, environment_id, stack_name),
+            detail_path(request, environment_id, stack_name),
             "Back to the stack",
             region=None,
         )
@@ -94,8 +94,8 @@ async def restart_confirm(
         {
             "confirmation": confirmation,
             "compose": compose_notice(confirmation.compose),
-            "detail_href": _detail_path(request, environment_id, stack_name),
-            "run_href": _stack_route(
+            "detail_href": detail_path(request, environment_id, stack_name),
+            "run_href": stack_route(
                 request, "environment_stack_restart_run", environment_id, stack_name
             ),
         },
@@ -114,8 +114,8 @@ async def restart_run(
 ) -> Response:
     """Restart the reviewed stack's running services as a job."""
     form = await read_stack_form(request)
-    detail_href = _detail_path(request, environment_id, stack_name)
-    review = _stack_route(request, "environment_stack_restart", environment_id, stack_name)
+    detail_href = detail_path(request, environment_id, stack_name)
+    review = stack_route(request, "environment_stack_restart", environment_id, stack_name)
 
     def refuse(failure: Failure, environment_name: str = "") -> Response:
         return problem_page(
@@ -170,7 +170,7 @@ async def restart_run(
 
 
 def _files_path(request: Request, environment_id: int, stack_name: str) -> str:
-    return f"{_detail_path(request, environment_id, stack_name)}?{query_of('tab', FILES_TAB)}"
+    return f"{detail_path(request, environment_id, stack_name)}?{query_of('tab', FILES_TAB)}"
 
 
 def _file_page(
@@ -188,7 +188,7 @@ def _file_page(
         {
             "stack_name": stack_name,
             "swarm": False,
-            "compose": _compose(stacks),
+            "compose": compose_for(stacks),
             "detail_href": _files_path(request, environment_id, stack_name),
             **context,
         },
@@ -210,7 +210,7 @@ def _file_form_page(
     stored_secret: bool = False,
 ) -> Response:
     if file is None:
-        post_href = _stack_route(
+        post_href = stack_route(
             request, "environment_stack_file_create", environment_id, stack_name
         )
     else:
@@ -459,7 +459,7 @@ async def remove_file_confirm(
                 stack_name=stack_name,
                 file=file,
             ),
-            "stack_edit_href": _stack_route(
+            "stack_edit_href": stack_route(
                 request, "environment_stack_edit", environment_id, stack_name
             ),
         },
@@ -610,7 +610,7 @@ async def remove_context_confirm(
                 stack_name=stack_name,
                 file=file,
             ),
-            "stack_edit_href": _stack_route(
+            "stack_edit_href": stack_route(
                 request, "environment_stack_edit", environment_id, stack_name
             ),
         },

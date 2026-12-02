@@ -1482,7 +1482,7 @@
             }
           },
           "409": {
-            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `container_name_in_use`, `credential_choice_required`, `credential_unavailable`, `file_missing`, `object_busy`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`, `self_protected`.",
+            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `container_name_in_use`, `credential_choice_required`, `credential_unavailable`, `file_missing`, `git_managed`, `object_busy`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`, `self_protected`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2064,7 +2064,7 @@
             }
           },
           "409": {
-            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `object_busy`.",
+            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `git_managed`, `object_busy`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2232,7 +2232,7 @@
             }
           },
           "409": {
-            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `file_in_use`, `object_busy`.",
+            "description": "A conflict: the object is busy, the stack changed since it was reviewed, a credential choice is needed, or the stack contains the container dockmin runs in. Reasons: `changed_since_review`, `file_in_use`, `git_managed`, `object_busy`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9590,6 +9590,7 @@
           "engine_rejected",
           "file_in_use",
           "file_missing",
+          "git_managed",
           "host_unresolved",
           "image_missing",
           "invalid",
@@ -11227,6 +11228,17 @@
             "type": "array",
             "title": "Files",
             "description": "The companion files, by name."
+          },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StackGitModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Git source of a stack deployed from a repository; null otherwise. Its Compose file and companion files cannot be changed through this API."
           }
         },
         "type": "object",
@@ -11250,7 +11262,8 @@
           "hidden_containers",
           "containers_available",
           "can_write",
-          "files"
+          "files",
+          "git"
         ],
         "title": "StackDetailModel",
         "description": "A stack with its file, variables and services.\n\nThe services list only what the file declares when containers_available is false."
@@ -11427,6 +11440,70 @@
         ],
         "title": "StackFileUseModel",
         "description": "A place a stack's documents name a file: the Compose path and how the file is read."
+      },
+      "StackGitModel": {
+        "properties": {
+          "repository": {
+            "type": "string",
+            "title": "Repository",
+            "description": "The repository address."
+          },
+          "ref_kind": {
+            "type": "string",
+            "enum": [
+              "branch",
+              "tag",
+              "commit"
+            ],
+            "title": "Ref Kind",
+            "description": "`branch`, `tag` or `commit`."
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref",
+            "description": "The branch or tag name, or the pinned commit."
+          },
+          "compose_path": {
+            "type": "string",
+            "title": "Compose Path",
+            "description": "The path of the Compose file in the repository."
+          },
+          "stored_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Commit",
+            "description": "The commit the stored files were read from; null while none is recorded."
+          },
+          "deployed_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed Commit",
+            "description": "The commit the stack was last deployed from; null while none is recorded."
+          }
+        },
+        "type": "object",
+        "required": [
+          "repository",
+          "ref_kind",
+          "ref",
+          "compose_path",
+          "stored_commit",
+          "deployed_commit"
+        ],
+        "title": "StackGitModel",
+        "description": "Where a Git-backed stack's files come from; no credential is carried."
       },
       "StackModel": {
         "properties": {

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "environments/_parts.html" import environment_badge with context %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/error_summary.html" import error_summary %}
+{% from "partials/page_header.html" import page_header %}
+{% from "stacks/_git.html" import git_create_form with context %}
+{% from "stacks/_parts.html" import compose_banner with context %}
+{% from "stacks/_validation.html" import validation_result with context %}
+{% block title %}Create stack from a repository on {{ environment.name }} - dockmin{% endblock %}
+{% set crumb_page = "Create stack from a repository" %}
+{% block content %}
+{% call page_header("Create stack from a repository", environment.name) %}
+{{ environment_badge(environment) }}
+<a class="btn" href="{{ cancel_href }}">Cancel</a>
+{% endcall %}
+
+{{ compose_banner(compose) }}
+{% if form.failure %}
+{{ error_state(form.failure.title, form.failure.message) }}
+{% endif %}
+{% if form.errors %}
+{{ error_summary(form.errors) }}
+{% endif %}
+{% if rejection %}
+{{ validation_result(none, rejection, none, none) }}
+{% endif %}
+<div class="panel panel--notice" role="note">
+  <p>dockmin reads the Compose file and the plain files it names from the repository once, now. It stores them, then deploys the stack. The stack's file and plain files are read-only afterwards; use Pull to read the repository again.</p>
+</div>
+{{ git_create_form(form, post_href, cancel_href, variable_cap, compose is not none) }}
+{% endblock %}

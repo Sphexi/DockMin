@@ -48,7 +48,9 @@ from tests.crypto.helpers import FIRST_KEY, SECOND_KEY, THIRD_KEY
 STAGED = "dockmin.db"
 NEWER_SCHEMA = 99
 OLD_SCHEMA = 14
-TABLES_AFTER_OLD_SCHEMA = frozenset({"notification_channel", "stack_file"})
+TABLES_AFTER_OLD_SCHEMA = frozenset(
+    {"notification_channel", "stack_file", "stack_git_source", "custom_template_git_source"}
+)
 GAP = restore_steps.ACTIVITY_ID_GAP
 LIVE_FLOOR = 7_000
 RESTORE_ID = "e" * 32

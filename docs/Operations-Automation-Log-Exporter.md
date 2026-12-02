@@ -6,7 +6,7 @@
 |---|---|
 | Who | Administrators only. Step 1 does not offer the type to a standard user |
 | Environment | One, chosen in step 1 and fixed |
-| Acts on | `Container`, `Stack`, `Swarm service`, `Containers with labels`, `Services with labels` or `Every container in the environment` ([Targets](Operations-Automation-Targets#targets)). `Swarm service` and `Services with labels` need a Swarm manager environment |
+| Acts on | `Container`, `Stack`, `Swarm service`, `Containers with labels`, `Services with labels`, `Every container in the environment`, or name patterns of containers, stacks or Swarm services ([Targets](Operations-Automation-Targets#targets), [Name patterns](Operations-Automation-Targets#name-patterns)). `Swarm service` and `Services with labels` need a Swarm manager environment |
 | Settings | `Object storage target` (required, [Object storage](Administration-Object-Storage)), then the common settings ([Fields](Operations-Automation#fields)). The format is always NDJSON |
 | Schedule | `Fixed interval` of 900 s or more, or `Cron expression`. Time limit 30 minutes |
 | Containers matched | Running and stopped. Swarm task containers on the host and containers Compose manages are exported like any other |

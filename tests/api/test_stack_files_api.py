@@ -6,6 +6,8 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
+from app.db.repositories.stack import StackRepository
+from app.db.repositories.stack_git_source import GitSourceFields, StackGitSourceRepository
 from tests.api.test_stacks_api import (
     BAD_REQUEST,
     CONFLICT,
@@ -404,3 +406,39 @@ async def test_a_reader_gets_the_files_but_cannot_write_and_a_stranger_finds_not
     assert [r.status_code for r in stranger] == [NOT_FOUND] * 3
     assert PLAIN_BODY in [row["content"] for row in rows]
     assert EDITED_BODY not in str(rows)
+
+
+async def test_a_git_backed_stack_refuses_plain_file_writes_and_keeps_secret_files_editable(
+    admin_api: AsyncClient, world: World, stack_host: ContainerEngine
+) -> None:
+    await admin_api.post(base(world), json=stack(NAME, WEB_SERVICE, files=[PLAIN, SECRET]))
+    async with world.app.state.database.session() as db:
+        clock = world.app.state.auth.clock
+        row = await StackRepository(db, world.app.state.vault, clock).get(world.remote_id, NAME)
+        assert row is not None
+        await StackGitSourceRepository(db, world.app.state.vault, clock).insert(
+            row.id,
+            GitSourceFields(
+                repository_url="https://git.example.test/team/app.git",
+                ref_kind="branch",
+                ref="main",
+                compose_path="compose.yaml",
+                username=None,
+            ),
+            token=None,
+        )
+
+    edited = await admin_api.put(
+        file_url(world, NAME, PLAIN_NAME), json={"content": EDITED_BODY, "secret": False}
+    )
+    removed = await admin_api.delete(file_url(world, NAME, PLAIN_NAME))
+    rotated = await admin_api.put(
+        file_url(world, NAME, SECRET_NAME), json={"content": NEW_SECRET_BODY, "secret": True}
+    )
+    secret_removed = await admin_api.delete(file_url(world, NAME, SECRET_NAME))
+    after = await detail_of(admin_api, world)
+
+    assert edited.status_code == removed.status_code == CONFLICT
+    assert error_of(edited)["reason"] == error_of(removed)["reason"] == "git_managed"
+    assert rotated.status_code == OK and secret_removed.status_code == NO_CONTENT
+    assert [(f["name"], f["content"]) for f in after["files"]] == [(PLAIN_NAME, PLAIN_BODY)]

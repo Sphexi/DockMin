@@ -17,7 +17,9 @@ from app.crypto.registry import (
     REGISTRY_CREDENTIAL_SECRET,
     SECRET_FIELDS,
     STACK_FILE_CONTENT,
+    STACK_GIT_SOURCE_SECRET,
     STACK_VARIABLE_VALUE,
+    TEMPLATE_GIT_SOURCE_SECRET,
     SecretField,
 )
 from app.crypto.startup import establish_vault
@@ -230,6 +232,37 @@ async def _seed_stack_file(session: Session) -> int:
     return _row_id(file)
 
 
+GIT_REPOSITORY_URL = "https://git.example.test/team/app.git"
+GIT_SOURCE_COLUMNS = (
+    "repository_url, ref_kind, ref_name, compose_path, username, secret_kind, secret_ciphertext, "
+    "derived_secret_ciphertext, derived_secret_expires_at, created_at, updated_at"
+)
+GIT_SOURCE_VALUES = "?, 'branch', 'main', 'compose.yaml', ?, 'derived', '', '', ?, ?, ?"
+
+
+async def _seed_stack_git_source(session: Session) -> int:
+    source = await session.execute(
+        f"INSERT INTO stack_git_source (stack_id, {GIT_SOURCE_COLUMNS}) "
+        f"VALUES (?, {GIT_SOURCE_VALUES})",
+        (await _seed_stack(session), GIT_REPOSITORY_URL, REGISTRY_USERNAME, STAMP, STAMP, STAMP),
+    )
+    return _row_id(source)
+
+
+async def _seed_custom_template_git_source(session: Session) -> int:
+    template = await session.execute(
+        "INSERT INTO custom_template (title, kind, compose_file, created_at, updated_at) "
+        "VALUES ('template-one', 'compose', 'services: {}', ?, ?)",
+        (STAMP, STAMP),
+    )
+    source = await session.execute(
+        f"INSERT INTO custom_template_git_source (template_id, {GIT_SOURCE_COLUMNS}) "
+        f"VALUES (?, {GIT_SOURCE_VALUES})",
+        (_row_id(template), GIT_REPOSITORY_URL, REGISTRY_USERNAME, STAMP, STAMP, STAMP),
+    )
+    return _row_id(source)
+
+
 SEED_RECIPES: dict[str, Callable[[Session], Awaitable[int]]] = {
     REGISTRY_CREDENTIAL_SECRET.table: _seed_registry_credential,
     ENVIRONMENT_TLS_CLIENT_KEY.table: _seed_environment_tls_material,
@@ -237,6 +270,8 @@ SEED_RECIPES: dict[str, Callable[[Session], Awaitable[int]]] = {
     STACK_VARIABLE_VALUE.table: _seed_stack_variable,
     STACK_FILE_CONTENT.table: _seed_stack_file,
     NOTIFICATION_CHANNEL_SECRETS.table: _seed_notification_channel,
+    STACK_GIT_SOURCE_SECRET.table: _seed_stack_git_source,
+    TEMPLATE_GIT_SOURCE_SECRET.table: _seed_custom_template_git_source,
 }
 
 

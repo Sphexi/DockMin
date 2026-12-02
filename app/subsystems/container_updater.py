@@ -31,7 +31,6 @@ from app.services.access import (
     COMPOSE_PROJECT_LABEL,
     SWARM_SERVICE_LABEL,
     ResourceKey,
-    ResourceRef,
     canonical_stack_key,
     is_canonical_id,
 )
@@ -95,22 +94,39 @@ from app.subsystems.base import (
     TargetPreview,
     environment_outcome,
 )
+from app.subsystems.pattern_targets import (
+    match_services,
+    match_stacks,
+    no_match,
+    rotated,
+    visible_service_names,
+    visible_stack_names,
+)
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
+    ContainerPatternTarget,
     ContainerTarget,
-    LabelsTarget,
     NamedSelector,
     Selector,
     SelectorKind,
+    ServicePatternTarget,
     ServiceTarget,
+    StackPatternTarget,
     StackTarget,
     canonical,
     compose_managed,
-    find_containers,
     matches,
     only_name,
     parse_selector_text,
-    term_text,
+)
+from app.subsystems.updater_targets import (
+    TARGET_MISSING,
+    Verdict,
+    containers_of,
+    engine_image_id,
+    may_read,
+    readable_ids,
+    verdict_of,
 )
 
 if TYPE_CHECKING:
@@ -124,13 +140,13 @@ ROLLED_BACK_ACTION: Final = "container_update_rolled_back"
 RECREATED_ACTION: Final = "container_recreated"
 REDEPLOYED_ACTION: Final = "stack_redeployed"
 TRIGGER: Final = "update"
-TARGET_MISSING: Final = "The automation's target was not found."
 COMPOSE_UNAVAILABLE: Final = "Compose is not available."
 MAX_EXAMINED: Final = 200
 MAX_REFERENCES: Final = 100
 MAX_REDEPLOYS: Final = 25
 MAX_PULLS: Final = 25
 MAX_PREVIEW_NAMES: Final = 20
+ALL_STACK_KINDS: Final[frozenset[StackKind]] = frozenset({"compose", "swarm"})
 START_BUDGET: Final = timedelta(minutes=30)
 SIGNATURE_LIMIT: Final = 400
 STACK_SKIPS: Final = frozenset({"pending_changes", "partly_stopped", "not_running", "not_deployed"})
@@ -150,7 +166,6 @@ RETIRED_REFUSALS: Final = frozenset({"not_bound", "credential_missing"})
 COMPOSE_REFUSED_FOR_GOOD: Final = frozenset({"restricted", "refused_construct", "invalid"})
 CREDENTIAL_REJECTIONS: Final = {"credential_unavailable": "credential_unavailable"}
 
-type Verdict = Literal["update_available", "local_newer"]
 type PlanReason = Verdict | Literal["redeploy"]
 
 
@@ -455,6 +470,8 @@ class _Pass:
     available: list[str] = field(default_factory=list)
     would_pull: list[str] = field(default_factory=list)
     matched: int = 0
+    dynamic: bool = False
+    stack_kinds: frozenset[StackKind] = ALL_STACK_KINDS
     swarm: "SwarmPass | None" = None
     self_identity: SelfIdentity = NOT_CONTAINERISED
     name_count: int = 0
@@ -468,7 +485,16 @@ class _Pass:
 
     @property
     def explicit(self) -> bool:
-        return isinstance(self.selector, ContainerTarget | StackTarget | ServiceTarget)
+        return not self.dynamic and isinstance(
+            self.selector, ContainerTarget | StackTarget | ServiceTarget
+        )
+
+    def unpermitted(self) -> None:
+        """Count an object the owner may not write to: a failure if the rule names it."""
+        if self.explicit:
+            self.tally.count("failed", reason=PERMISSION_DENIED)
+        else:
+            self.tally.count("not_permitted")
 
     def note(self, **more: DetailValue) -> dict[str, DetailValue]:
         """Return the note for a row this pass writes: its trigger, its extras and `more`."""
@@ -481,11 +507,59 @@ class _Pass:
 
     async def plan_named(self, whole: NamedSelector) -> None:
         """Plan each named target in turn; with several, one that is not found is only reported."""
+        await self._plan_each(whole.names, lambda name: only_name(whole, name))
+        if self.tally.targets_found == 0:
+            raise RunFailed("target_missing", TARGET_MISSING)
+
+    async def plan_patterned(self, whole: StackPatternTarget | ServicePatternTarget) -> None:
+        """Plan each stack or service the patterns match that the owner can see.
+
+        Objects past the examined cap, taken from a point that moves with each run, are deferred.
+        """
+        environment_id = self.environment_id
+        context = self.context
+        names: list[str]
+        if isinstance(whole, StackPatternTarget):
+            names = await visible_stack_names(
+                context,
+                StackRepository(context.db, self.deps.engine.vault, context.clock),
+                environment_id,
+                whole,
+                self.stack_kinds,
+            )
+
+            def make(name: str) -> NamedSelector:
+                return StackTarget(names=(name,))
+        else:
+            names = await visible_service_names(
+                context,
+                self.services.hosts,
+                environment_id,
+                whole,
+                self.deps.engine.refresher.poke,
+            )
+
+            def make(name: str) -> NamedSelector:
+                return ServiceTarget(names=(name,))
+
+        if not names:
+            raise no_match()
+        ordered = rotated(names, self.rotation)
+        kept = ordered[:MAX_EXAMINED]
+        for _ in ordered[MAX_EXAMINED:]:
+            self.tally.count("deferred")
+            self.matched += 1
+        await self._plan_each(kept, make)
+        if self.tally.targets_found == 0 and not self.matched:
+            raise no_match()
+
+    async def _plan_each(self, names: Sequence[str], make: Callable[[str], NamedSelector]) -> None:
         tally = self.tally
+        whole = self.selector
         tally.track_targets()
-        self.name_count = len(whole.names)
-        for name in whole.names:
-            self.selector = only_name(whole, name)
+        self.name_count = len(names)
+        for name in names:
+            self.selector = make(name)
             tally.begin(name)
             plans = len(self.plans)
             updates = refreshes = 0
@@ -496,7 +570,8 @@ class _Pass:
             except RunFailed as failed:
                 if self.single or failed.reason != "target_missing":
                     raise
-                tally.missing(name)
+                if not self.dynamic:
+                    tally.missing(name)
                 continue
             tally.resolved(name)
             for plan in self.plans[plans:]:
@@ -507,8 +582,6 @@ class _Pass:
                 for refresh in self.swarm.refreshes[refreshes:]:
                     self.origin[refresh.key] = name
         self.selector = whole
-        if tally.targets_found == 0:
-            raise RunFailed("target_missing", TARGET_MISSING)
 
     async def _plan_one(self) -> None:
         if isinstance(self.selector, ServiceTarget):
@@ -555,6 +628,8 @@ class _Pass:
         candidates = await self._visible(rows)
         if rows and not candidates and self.explicit:
             raise RunFailed("target_missing", TARGET_MISSING)
+        if not candidates and self.dynamic:
+            raise no_match()
         self.matched += len(candidates)
         await self._examine(candidates)
         await self._decide()
@@ -599,7 +674,7 @@ class _Pass:
             tally.count("failed", reason=failure_reason(error))
             return
         if not allowed:
-            tally.count("failed", reason=PERMISSION_DENIED)
+            self.unpermitted()
             return
         identity = self.self_identity
         if identity.protects_stack(environment_id, row.name) or any(
@@ -696,7 +771,7 @@ class _Pass:
         return (
             self.params.prune_replaced
             and self.params.action == "update"
-            and not isinstance(self.selector, ServiceTarget)
+            and not isinstance(self.selector, ServiceTarget | ServicePatternTarget)
         )
 
     async def prune(self) -> None:
@@ -817,7 +892,7 @@ class _Pass:
     async def _matched(self) -> list[ContainerSummary]:
         try:
             client = await self.services.hosts.client(self.environment_id)
-            return await _containers_of(client, self.selector)
+            return await containers_of(client, self.selector)
         except EngineError as error:
             raise unavailable_from(error) from None
 
@@ -1025,7 +1100,7 @@ class _Pass:
         if failure is not None:
             tally.count("failed", reason=failure)
             return
-        verdict = _verdict_of(status, item.image_id)
+        verdict = verdict_of(status, item.image_id)
         if verdict is None:
             match status.state:
                 case "up_to_date":
@@ -1122,7 +1197,7 @@ class _Pass:
             if failure is not None:
                 failures.setdefault(item.reference, failure)
                 continue
-            verdict = _verdict_of(status, item.image_id)
+            verdict = verdict_of(status, item.image_id)
             if verdict is None:
                 match status.state:
                     case "up_to_date":
@@ -1353,8 +1428,8 @@ class _Pass:
                 return {
                     "name": plan.name,
                     "reference": plan.reference,
-                    "image_before": _engine_image_id(plan.image_before),
-                    "image_after": _engine_image_id(image_after),
+                    "image_before": engine_image_id(plan.image_before),
+                    "image_after": engine_image_id(image_after),
                     "digest_after": digest,
                     "failed_container_id": failure.failed_container_id,
                     "stage": failure.stage,
@@ -1364,8 +1439,8 @@ class _Pass:
             images: dict[str, DetailValue] = {
                 key: value
                 for key, value in (
-                    ("image_before", _engine_image_id(plan.image_before)),
-                    ("image_after", _engine_image_id(image_after)),
+                    ("image_before", engine_image_id(plan.image_before)),
+                    ("image_after", engine_image_id(image_after)),
                     ("digest_after", digest),
                 )
                 if value is not None
@@ -1580,76 +1655,6 @@ class _Pass:
         return known
 
 
-def _engine_image_id(bare: str | None) -> str | None:
-    return f"sha256:{bare}" if bare else None
-
-
-def _verdict_of(status: UpdateStatus, image_id: str | None) -> Verdict | None:
-    if status.state == "update_available":
-        return "update_available"
-    if (
-        status.state == "up_to_date"
-        and status.local_image_id is not None
-        and image_id is not None
-        and image_id != status.local_image_id
-    ):
-        return "local_newer"
-    return None
-
-
-async def _containers_of(client: EngineClient, selector: Selector) -> list[ContainerSummary]:
-    """List the containers the selector names, in any state, sorted by name.
-
-    The Engine's filters only narrow the list; each row is matched again.
-    """
-    match selector:
-        case ContainerTarget(names=names):
-            rows = [row for _, row in await find_containers(client, names) if row is not None]
-            if not rows:
-                raise RunFailed("target_missing", TARGET_MISSING)
-        case LabelsTarget(labels=terms):
-            listed = await client.containers.list(
-                all=True, filters={"label": [term_text(term) for term in terms]}
-            )
-            rows = [
-                row
-                for row in listed
-                if row.labels_truncated
-                or matches(selector, name=display_name(row.names, row.id), labels=row.labels)
-            ]
-        case _:
-            raise RunFailed("selector_invalid", "The automation's target is not valid.")
-    return sorted(rows, key=lambda row: display_name(row.names, row.id))
-
-
-async def _readable(
-    principal: Principal,
-    environment_id: int,
-    rows: Sequence[ContainerSummary],
-    authoriser: Authoriser,
-) -> set[str]:
-    """Return the ids of the rows the viewer can read.
-
-    A row whose listing labels were cut is judged on the labels of its own inspection, since
-    the cut ones may be the labels that decide.
-    """
-    whole = [row for row in rows if not row.labels_truncated]
-    visible = await authoriser.filter_visible(
-        principal, [ResourceRef(environment_id, "container", row.id, row.labels) for row in whole]
-    )
-    found = {ref.resource_id for ref in visible}
-    for row in rows:
-        if row.labels_truncated:
-            try:
-                await authoriser.require_access(
-                    principal, ResourceKey(environment_id, "container", row.id), "read"
-                )
-            except (PermissionDenied, ResourceNotFound, ObjectTooLarge):
-                continue
-            found.add(row.id)
-    return found
-
-
 class ContainerUpdater(Subsystem):
     """Reports newer images at bound references, or applies them to what runs them."""
 
@@ -1669,7 +1674,15 @@ class ContainerUpdater(Subsystem):
     requires_environment = True
     supports_dry_run = True
     target_kinds: ClassVar[frozenset[SelectorKind]] = frozenset(
-        {"container", "labels", "stack", "service"}
+        {
+            "container",
+            "labels",
+            "stack",
+            "service",
+            "container_pattern",
+            "stack_pattern",
+            "service_pattern",
+        }
     )
     stack_kinds: ClassVar[frozenset[StackKind]] = frozenset({"compose", "swarm"})
     refuses_compose_managed: ClassVar[bool] = True
@@ -1682,7 +1695,7 @@ class ContainerUpdater(Subsystem):
         self._cursors = FallbackCursors()
 
     def parse_selector(self, text: str) -> str:
-        """Validate a container, label, stack or Swarm service target; return its canonical form."""
+        """Validate a container, label, pattern, stack or Swarm service target; canonicalise it."""
         return canonical(parse_selector_text(text, self.target_kinds))
 
     async def authorise_target(
@@ -1727,17 +1740,21 @@ class ContainerUpdater(Subsystem):
             stacks = StackRepository(db, deps.engine.vault, deps.auth.clock)
             try:
                 client = await hosts.client(environment_id)
+                if isinstance(parsed, StackPatternTarget | ServicePatternTarget):
+                    return await self._preview_patterned(
+                        parsed, principal, environment_id, authoriser, hosts, client, stacks
+                    )
                 if isinstance(parsed, ServiceTarget | StackTarget):
                     return await self._preview_named(
                         parsed, principal, environment_id, authoriser, hosts, client, stacks
                     )
-                listed = await _containers_of(client, parsed)
+                listed = await containers_of(client, parsed)
             except EngineError as error:
                 raise unavailable_from(error) from None
             except RunFailed:
                 return TargetPreview((), 0)
             rows = [row for row in listed if row.state == "running"]
-            readable = await _readable(principal, environment_id, rows, authoriser)
+            readable = await readable_ids(principal, environment_id, rows, authoriser)
         acted = [
             row
             for row in rows
@@ -1757,6 +1774,36 @@ class ContainerUpdater(Subsystem):
             tuple(names[:MAX_PREVIEW_NAMES]),
             max(0, len(names) - MAX_PREVIEW_NAMES),
             f"Not acted on: {'; '.join(unmanaged)}" if unmanaged else None,
+        )
+
+    async def _preview_patterned(
+        self,
+        parsed: StackPatternTarget | ServicePatternTarget,
+        principal: Principal,
+        environment_id: int,
+        authoriser: Authoriser,
+        hosts: HostClients,
+        client: EngineClient,
+        stacks: StackRepository,
+    ) -> TargetPreview:
+        """List the stacks or services the patterns match that the viewer can read."""
+        names: list[str] = []
+        if isinstance(parsed, StackPatternTarget):
+            for name in await match_stacks(stacks, environment_id, parsed, self.stack_kinds):
+                if await may_read(
+                    authoriser, principal, ResourceKey(environment_id, "stack", name)
+                ):
+                    names.append(name)
+        elif (await hosts.environment(environment_id)).type == "swarm":
+            for service in await match_services(
+                client, parsed, environment_id, self._deps.engine.refresher.poke
+            ):
+                if await may_read(
+                    authoriser, principal, ResourceKey(environment_id, "service", service.id)
+                ):
+                    names.append(service.spec.name)
+        return TargetPreview(
+            tuple(names[:MAX_PREVIEW_NAMES]), max(0, len(names) - MAX_PREVIEW_NAMES)
         )
 
     async def _preview_named(
@@ -1835,6 +1882,7 @@ class ContainerUpdater(Subsystem):
             target_kinds=self.target_kinds,
             cursors=self._cursors,
             self_identity=self._self_identity,
+            stack_kinds=self.stack_kinds,
         )
 
 
@@ -1847,6 +1895,7 @@ async def run_pass(
     cursors: FallbackCursors,
     self_identity: SelfIdentitySource,
     settings: PassSettings | None = None,
+    stack_kinds: frozenset[StackKind] = ALL_STACK_KINDS,
 ) -> RunResult:
     """Plan and carry out one pass over the rule's target as `settings` says."""
     settings = settings or PassSettings()
@@ -1855,13 +1904,14 @@ async def run_pass(
         selector = parse_selector_text(rule.target_selector, target_kinds)
     except ValidationFailed:
         raise RunFailed("selector_invalid", "The automation's target is not valid.") from None
-    stacked = isinstance(selector, StackTarget)
+    stacked = isinstance(selector, StackTarget | StackPatternTarget)
+    swarmed = stacked or isinstance(selector, ServiceTarget | ServicePatternTarget)
     services = run_services(
         context,
         deps,
         stacks=stacked and not context.dry_run,
         images=True,
-        swarm=stacked or isinstance(selector, ServiceTarget),
+        swarm=swarmed,
         self_identity=self_identity,
     )
     updates, recreation = services.updates, services.recreation
@@ -1885,14 +1935,20 @@ async def run_pass(
         if settings.redeploy
         else _Tally(),
         self_identity=self_identity(),
+        dynamic=isinstance(
+            selector, ContainerPatternTarget | StackPatternTarget | ServicePatternTarget
+        ),
+        stack_kinds=stack_kinds,
     )
-    if stacked or isinstance(selector, ServiceTarget):
+    if swarmed:
         from app.subsystems.container_updater_swarm import SwarmPass
 
         run.swarm = SwarmPass(run)
     try:
         if isinstance(selector, ContainerTarget | StackTarget | ServiceTarget):
             await run.plan_named(selector)
+        elif isinstance(selector, StackPatternTarget | ServicePatternTarget):
+            await run.plan_patterned(selector)
         else:
             await run.plan_containers()
     except EnvironmentUnavailable as error:

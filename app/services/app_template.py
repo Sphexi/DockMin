@@ -152,3 +152,34 @@ def parse_template_ref(text: str) -> TemplateRef | None:
     ):
         return None
     return TemplateRef(int(identifier), key)
+
+
+CUSTOM_REF_SCHEME: Final = "custom"
+
+
+@dataclass(frozen=True, slots=True)
+class CustomTemplateRef:
+    """A custom template named by its id."""
+
+    id: int
+
+    @property
+    def text(self) -> str:
+        """Return the reference as `custom:<id>`."""
+        return f"{CUSTOM_REF_SCHEME}:{self.id}"
+
+
+def parse_custom_template_ref(text: str) -> CustomTemplateRef | None:
+    """Parse `custom:<id>` with a canonical decimal id; anything else is None."""
+    prefix, separator, identifier = text.partition(":")
+    if (
+        prefix != CUSTOM_REF_SCHEME
+        or not separator
+        or not identifier.isascii()
+        or not identifier.isdigit()
+        or identifier[0] == "0"
+        or len(identifier) > len(str(MAX_ROW_ID))
+        or int(identifier) > MAX_ROW_ID
+    ):
+        return None
+    return CustomTemplateRef(int(identifier))

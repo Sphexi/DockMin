@@ -165,6 +165,27 @@ A session writes two rows: one when it starts and one when it ends. The target i
 - Reading logs and stats records no row.
 - The server log carries one line for each ended session with the session id, environment, container, mode, end reason, exit code and `process_running`. It carries no input or output.
 
+## File downloads
+
+A download writes two rows: one when it is ready to send and one when it ends. The target is the full container id, in the environment. The `download` value in both rows is the same 16-character hexadecimal id. Listing a directory writes no row. A request by a standard user and an access that cannot be decided leave no row.
+
+| Action | Written |
+|---|---|
+| `container_file_download_started` | After every check that can refuse the download has passed, before the first byte is sent. A refusal after authorisation writes a failure row instead |
+| `container_file_downloaded` | When the download ends. A download that did not complete writes a failure row |
+
+| Detail key | Action | Present when |
+|---|---|---|
+| `download` | Both | The caller was authorised |
+| `path` | Both | The caller was authorised: the requested path, at most 500 characters |
+| `kind` | Both | The path was opened: `file` or `directory` |
+| `size` | Both | `kind` is `file`: the size in bytes |
+| `bytes` | `container_file_downloaded` | Always: bytes sent. A directory counts the compressed bytes |
+| `completed` | `container_file_downloaded` | Always: `false` when the client left or the stream failed |
+
+- `container_file_download_started` reasons: `self_protected` (the container dockmin runs in, a container that mounts a volume or path dockmin's container mounts, or any container while dockmin's own mounts are unknown), `download_busy`, `missing`, `not_regular_file`, `symlink`, `invalid_path`, `malformed`, `not_found`, `unreachable`, `engine_error`.
+- `container_file_downloaded` reasons: `interrupted` (the client left or the request was cancelled), `unreachable` (no byte arrived for 60 seconds, or the host closed the connection), `malformed`, `not_found`, `conflict`, `engine_error`.
+
 ## See also
 
 - [Activity events](Reference-Activity-Events)

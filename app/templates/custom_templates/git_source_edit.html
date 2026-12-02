@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "custom_templates/_git_fields.html" import git_source_fields %}
+{% from "partials/error_state.html" import error_state %}
+{% from "partials/page_header.html" import page_header %}
+{% block title %}Edit repository of {{ view.title }} - dockmin{% endblock %}
+{% set crumb_object = view.title %}
+{% set crumb_object_href = route_path('custom_template_edit', template_id=view.id) %}
+{% set crumb_page = "Repository" %}
+{% block content %}
+{% call page_header("Edit repository", view.title) %}
+<a class="btn" href="{{ route_path('custom_template_edit', template_id=view.id) }}">Cancel</a>
+{% endcall %}
+
+{% if not git_available %}
+<div class="panel panel--notice" role="note"><p>{{ git_unavailable }}</p></div>
+{% else %}
+{% for key, message in errors.items() if key not in ["repository_url", "ref_kind", "ref", "compose_path", "username", "token"] %}
+{{ error_state("The repository was not saved", message) }}
+{% endfor %}
+<div class="panel panel--notice" role="note">
+  <p>Saving changes the settings only. The repository is not contacted until you press Refresh on the template. If the repository moves to another host, the stored token is removed unless you enter a new one.</p>
+</div>
+<form class="form form--wide" method="post" action="{{ route_path('custom_template_git_source', template_id=view.id) }}" data-submit-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_updated_at" value="{{ source.updated_at }}">
+  {{ git_source_fields("source", state, errors, ref_kinds, "Leave empty to keep the stored token. " ~ ("A token is stored." if source.has_token else "No token is stored.")) }}
+  <div class="form__actions">
+    <button type="submit" class="btn btn--primary">Save repository</button>
+    <a class="btn" href="{{ route_path('custom_template_edit', template_id=view.id) }}">Cancel</a>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

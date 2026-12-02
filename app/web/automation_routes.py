@@ -38,7 +38,12 @@ from app.services.stack_views import ManagedStackName
 from app.services.webhooks import WEBHOOK_SUBSYSTEM
 from app.subsystems.base import Subsystem
 from app.subsystems.container_updater import NAME as UPDATER
-from app.subsystems.selectors import MAX_LABEL_TERMS, MAX_TARGET_NAMES
+from app.subsystems.selectors import (
+    MAX_LABEL_TERMS,
+    MAX_PATTERN_LENGTH,
+    MAX_PATTERNS,
+    MAX_TARGET_NAMES,
+)
 from app.web.automation_webhook_routes import Pages as Webhooks
 from app.web.flash import Flash
 from app.web.job_routes import (
@@ -84,10 +89,20 @@ ROW_REMOVE: Final = "remove-"
 TARGETS_FRAGMENT: Final = "automation/_target_rows.html"
 NAME_KINDS: Final = ("container", "stack", "service")
 LABEL_KINDS: Final = ("labels", "service_labels")
+PATTERN_KINDS: Final = ("container_pattern", "stack_pattern", "service_pattern")
+NAMED_KIND_OF: Final = {
+    "container_pattern": "container",
+    "stack_pattern": "stack",
+    "service_pattern": "service",
+}
+PATTERNS_MAX: Final = MAX_PATTERNS * (MAX_PATTERN_LENGTH + 1)
 UNUSED_TARGET_FIELDS: Final = {
     "labels": "containers with labels",
     "service_labels": "Swarm services with labels",
     "environment": "every container in the environment",
+    "container_pattern": "containers matching patterns",
+    "stack_pattern": "stacks matching patterns",
+    "service_pattern": "Swarm services matching patterns",
 }
 DEFAULT_INTERVAL_SECONDS: Final = 300
 DEFAULT_TIME_ZONE: Final = "UTC"
@@ -99,14 +114,18 @@ KIND_LABELS: Final = {
 }
 TARGET_LABELS: Final = {
     "container": "Container",
+    "container_pattern": "Containers matching patterns",
     "stack": "Compose stack",
+    "stack_pattern": "Compose stacks matching patterns",
     "labels": "Containers with labels",
     "service": "Swarm service",
+    "service_pattern": "Swarm services matching patterns",
     "service_labels": "Services with labels",
     "environment": "Every container in the environment",
 }
 BOTH_STACK_KINDS: Final = frozenset({"compose", "swarm"})
 STACK_LABEL: Final = "Stack"
+STACK_PATTERN_LABEL: Final = "Stacks matching patterns"
 FORM_FIELD_NAMES: Final = {
     "name": "name",
     "target_selector": "target",
@@ -189,8 +208,11 @@ class SubsystemInfo:
 
     def target_label(self, kind: str) -> str:
         """Name a target kind; a stack is a Compose stack unless both stack kinds are acted on."""
-        if kind == "stack" and set(self.stack_kinds) >= BOTH_STACK_KINDS:
-            return STACK_LABEL
+        if set(self.stack_kinds) >= BOTH_STACK_KINDS:
+            if kind == "stack":
+                return STACK_LABEL
+            if kind == "stack_pattern":
+                return STACK_PATTERN_LABEL
         return TARGET_LABELS[kind]
 
 
@@ -222,6 +244,7 @@ class RuleInput:
     target_kind: str
     target_names: list[str]
     target_labels: str
+    target_patterns: str
     target_rows: str
     schedule_kind: str
     schedule_expression: str
@@ -238,6 +261,7 @@ class FormState:
     target_kind: str = "container"
     target_names: list[str] = field(default_factory=lambda: [""])
     target_labels: str = ""
+    target_patterns: str = ""
     schedule_kind: str = "interval"
     schedule_expression: str = ""
     time_zone: str = DEFAULT_TIME_ZONE
@@ -253,6 +277,7 @@ async def read_rule_form(
     name: Text = "",
     target_kind: Text = "",
     target_labels: Annotated[str, Form(max_length=LABELS_MAX)] = "",
+    target_patterns: Annotated[str, Form(max_length=PATTERNS_MAX)] = "",
     target_rows: Annotated[str, Form(max_length=ROW_ACTION_MAX)] = "",
     schedule_kind: Text = "",
     schedule_expression: Annotated[str, Form(max_length=EXPRESSION_MAX)] = "",
@@ -287,6 +312,7 @@ async def read_rule_form(
         target_kind=target_kind.strip(),
         target_names=names,
         target_labels=target_labels,
+        target_patterns=target_patterns,
         target_rows=target_rows.strip(),
         schedule_kind=schedule_kind.strip(),
         schedule_expression=schedule_expression,
@@ -449,7 +475,16 @@ def _typed_names(form: RuleInput) -> list[str]:
 def _refuse_unused_fields(form: RuleInput) -> None:
     """Refuse a value in a target field the chosen kind does not use, naming the field."""
     kind = form.target_kind
-    if form.target_labels.strip() and (kind in NAME_KINDS or kind == "environment"):
+    if form.target_patterns.strip() and kind not in PATTERN_KINDS:
+        raise ValidationFailed(
+            {
+                "target_selector": "Patterns is only used when the automation acts on objects "
+                "matching patterns. Clear it, or choose that target."
+            }
+        )
+    if form.target_labels.strip() and (
+        kind in NAME_KINDS or kind in PATTERN_KINDS or kind == "environment"
+    ):
         raise ValidationFailed(
             {
                 "target_selector": "Labels is only used when the automation acts on containers "
@@ -466,6 +501,10 @@ def _refuse_unused_fields(form: RuleInput) -> None:
         )
 
 
+def _typed_patterns(text: str) -> list[str]:
+    return text.replace(",", " ").split()
+
+
 def _selector_text(form: RuleInput) -> str:
     _refuse_unused_fields(form)
     data: dict[str, object]
@@ -474,6 +513,8 @@ def _selector_text(form: RuleInput) -> str:
             data = {"kind": form.target_kind, "names": _typed_names(form)}
         case "labels" | "service_labels":
             data = {"kind": form.target_kind, "labels": _labels_text(form.target_labels)}
+        case "container_pattern" | "stack_pattern" | "service_pattern":
+            data = {"kind": form.target_kind, "patterns": _typed_patterns(form.target_patterns)}
         case "environment":
             data = {"kind": "environment"}
         case _:
@@ -516,6 +557,7 @@ def _state_of(form: RuleInput) -> FormState:
         target_kind=form.target_kind or "container",
         target_names=_rows_after(form.target_names, form.target_rows),
         target_labels=form.target_labels,
+        target_patterns=form.target_patterns,
         schedule_kind=form.schedule_kind or "interval",
         schedule_expression=form.schedule_expression,
         time_zone=form.time_zone or DEFAULT_TIME_ZONE,
@@ -546,6 +588,12 @@ def _target_kind(rule: AutomationRule) -> str | None:
     return kind if isinstance(kind, str) else None
 
 
+def _effect_kind(rule: AutomationRule) -> str | None:
+    """Return the kind of named target a rule's effects read as; a pattern acts like one name."""
+    kind = _target_kind(rule)
+    return NAMED_KIND_OF.get(kind, kind) if kind is not None else None
+
+
 def _state_from_rule(view: RuleView, info: SubsystemInfo) -> FormState:
     rule, job = view.rule, view.job
     selector = _stored_object(rule.target_selector)
@@ -562,6 +610,10 @@ def _state_from_rule(view: RuleView, info: SubsystemInfo) -> FormState:
     names = _names_of(selector)
     if kind in NAME_KINDS:
         state.target_names = names or [""]
+    elif kind in PATTERN_KINDS:
+        patterns = selector.get("patterns")
+        if isinstance(patterns, list):
+            state.target_patterns = " ".join(text for text in patterns if isinstance(text, str))
     elif kind in LABEL_KINDS:
         terms = selector.get("labels")
         if isinstance(terms, list):
@@ -678,6 +730,8 @@ async def _form_page(
             "banner": banner,
             "target_options": [(kind, info.target_label(kind)) for kind in kinds],
             "offers_service_labels": "service_labels" in kinds,
+            "max_patterns": MAX_PATTERNS,
+            "max_pattern_length": MAX_PATTERN_LENGTH,
             "stack_label": (
                 "Stack name" if info.target_label("stack") == STACK_LABEL else "Compose stack name"
             ),
@@ -1189,6 +1243,7 @@ async def confirm_enable(
             "parameters": parameter_rows(view.rule),
             "target": preview.target,
             "target_kind": _target_kind(view.rule),
+            "effect_kind": _effect_kind(view.rule),
             "stack_kind": await _stack_kind(
                 stacks, actor, view, _info_of(scheduling.handlers.get(view.rule.subsystem))
             ),
@@ -1365,6 +1420,7 @@ async def confirm_run(
             "blocked": blocked_reason(view.state),
             "target": preview.target,
             "target_kind": _target_kind(view.rule),
+            "effect_kind": _effect_kind(view.rule),
             "stack_kind": await _stack_kind(stacks, actor, view, info),
             "digest": preview.digest,
             "environment_text": INSTANCE_TARGET if instance_wide else None,

@@ -154,6 +154,8 @@ class Scrubber:
 
     def __init__(self, extra_names: Collection[str] = ()) -> None:
         self._names = EXTRA_SENSITIVE_NAMES | {self._normalise(n) for n in extra_names}
+        self._permanent_values: tuple[str, ...] = ()
+        self._scoped_counts: dict[str, int] = {}
         self._secret_values: tuple[str, ...] = ()
         self._secret_lock = threading.Lock()
 
@@ -166,12 +168,38 @@ class Scrubber:
         if not value:
             return
         with self._secret_lock:
-            if value in self._secret_values:
+            if value in self._permanent_values:
                 return
-            # Longest first, so a secret that contains another is replaced whole.
-            self._secret_values = tuple(
-                sorted((*self._secret_values, value), key=len, reverse=True)
-            )
+            self._permanent_values = (*self._permanent_values, value)
+            self._rebuild_secret_values()
+
+    @contextmanager
+    def scoped_secret(self, *values: str) -> Iterator[None]:
+        """Redact the values like register_secret, until the block ends.
+
+        Concurrent blocks naming the same value each keep it redacted until the last one ends.
+        """
+        held = tuple(dict.fromkeys(value for value in values if value))
+        with self._secret_lock:
+            for value in held:
+                self._scoped_counts[value] = self._scoped_counts.get(value, 0) + 1
+            self._rebuild_secret_values()
+        try:
+            yield
+        finally:
+            with self._secret_lock:
+                for value in held:
+                    if self._scoped_counts[value] == 1:
+                        del self._scoped_counts[value]
+                    else:
+                        self._scoped_counts[value] -= 1
+                self._rebuild_secret_values()
+
+    def _rebuild_secret_values(self) -> None:
+        # Longest first, so a secret that contains another is replaced whole.
+        self._secret_values = tuple(
+            sorted({*self._permanent_values, *self._scoped_counts}, key=len, reverse=True)
+        )
 
     def _redact_values(self, text: str) -> str:
         for secret in self._secret_values:

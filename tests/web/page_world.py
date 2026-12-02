@@ -13,14 +13,17 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.config import ENV_PREFIX, SECRET_KEY_VAR, TLS_SELF_SIGNED_VAR, Settings, load_settings
+from app.db.repositories.clocked import format_timestamp, utc_now
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.logging import configure_logging
 from app.main import AppOptions, attach_state
 from app.self_identity import HomeEnvironment, SelfIdentity
 from app.services.activity import ActivityRecorder
+from app.services.custom_templates import CustomTemplateService
 from app.services.template_catalogues import CatalogueInput, TemplateCatalogueService
 from tests.access_support import container_id
+from tests.archive_support import END_OF_ARCHIVE, GO_MODE_DIR, raw_member, stat_header
 from tests.auth_support import (
     ADMIN_SESSION_TOKEN,
     STANDARD_ID,
@@ -30,6 +33,7 @@ from tests.auth_support import (
 )
 from tests.conftest import COMPOSE_STUB, SharedApp, serving_app
 from tests.container_support import DB, JOB, STACK, SWARM_LABEL, WEB, stock
+from tests.docker_engine.fake_engine import Stream
 from tests.docker_engine.swarm_engine import MANAGER, SwarmEngine, plain_spec
 from tests.image_support import image_id
 from tests.job_support import ADMIN
@@ -58,6 +62,18 @@ DOCKMIN_NAME = "dockmin"
 HEALTH_CHECKER = "container-health-checker"
 EXECUTABLE_FILE = 0o755
 COMPOSE_STACK_NAME = "tracker"
+CUSTOM_TEMPLATE_TITLE = "Team service"
+CUSTOM_GIT_TEMPLATE_TITLE = "Repository service"
+CUSTOM_COMPOSE = "services:\n  web:\n    image: nginx:1\n"
+GIT_REPOSITORY = "https://git.example.test/team/app.git"
+GIT_COMPOSE_PATH = "deploy/compose.yaml"
+FILES_ENTRIES = (
+    raw_member("", typeflag=b"5")
+    + raw_member("srv", typeflag=b"5")
+    + raw_member("motd", b"hello")
+    + raw_member("lib", typeflag=b"2", linkname="/usr/lib")
+    + END_OF_ARCHIVE
+)
 SWARM_STACK_NAME = "Lumen"
 UPDATED_REFERENCE = "docker.io/library/nginx:1"
 UPDATE_DIGEST = "sha256:" + "a" * 64
@@ -95,6 +111,7 @@ PAGES: dict[str, str] = {
     "container-automation": f"{CONTAINER_BASE}/{WEB}?tab=automation",
     "container-access": f"{CONTAINER_BASE}/{WEB}?tab=access",
     "container-terminal": f"{CONTAINER_BASE}/{WEB}/terminal",
+    "container-files": f"{CONTAINER_BASE}/{WEB}/files",
     "image-list": IMAGE_BASE,
     "image-detail": f"{IMAGE_BASE}/{image_id(NGINX)}",
     "image-pull": f"{IMAGE_BASE}/pull",
@@ -118,6 +135,9 @@ PAGES: dict[str, str] = {
     "stack-new": f"{STACK_BASE}/-/new",
     "stack-new-template": f"{STACK_BASE}/-/new?template={{catalogue}}:heimdall",
     "stack-adopt": f"{STACK_BASE}/-/adopt/{STACK}",
+    "stack-git-new": "/environments/{remote}/stacks/-/git/new",
+    "stack-git-source": f"/environments/{{remote}}/stacks/{COMPOSE_STACK_NAME}/git/source",
+    "stack-git-detach": f"/environments/{{remote}}/stacks/{COMPOSE_STACK_NAME}/git/detach",
     "swarm-overview": SWARM_BASE,
     "swarm-service-list": f"{SWARM_BASE}/services",
     "swarm-service-detail": f"{SWARM_BASE}/services/{{service}}",
@@ -135,6 +155,13 @@ PAGES: dict[str, str] = {
     "swarm-task-detail": "/environments/{remote}/swarm/tasks/{task}",
     "template-list": "/templates",
     "template-detail": "/templates/{catalogue}/heimdall",
+    "custom-template-list": "/templates/-/custom",
+    "custom-template-new": "/templates/-/custom/new",
+    "custom-template-git-new": "/templates/-/custom/git/new",
+    "custom-template-edit": "/templates/-/custom/{custom}/edit",
+    "custom-template-delete": "/templates/-/custom/{custom}/delete",
+    "custom-template-git-source": "/templates/-/custom/{custom_git}/git/source",
+    "custom-template-git-detach": "/templates/-/custom/{custom_git}/git/detach",
     "registry-list": "/registries",
     "registry-new": "/registries/new",
     "registry-detail": "/registries/{registry}",
@@ -220,6 +247,37 @@ async def _seed_catalogue(app: FastAPI) -> int:
     return catalogue_id
 
 
+async def _seed_custom_templates(app: FastAPI) -> tuple[int, int]:
+    """Add one template written here and one read from a repository, as an administrator would."""
+    clock = app.state.auth.clock
+    async with app.state.database.session() as db:
+        service = CustomTemplateService(db, clock, ActivityRecorder(db, clock))
+        plain = await service.create(
+            ADMIN,
+            title=CUSTOM_TEMPLATE_TITLE,
+            description="",
+            kind="compose",
+            compose_file=CUSTOM_COMPOSE,
+            variables=(),
+        )
+        from_git = await service.create(
+            ADMIN,
+            title=CUSTOM_GIT_TEMPLATE_TITLE,
+            description="",
+            kind="compose",
+            compose_file=CUSTOM_COMPOSE,
+            variables=(),
+        )
+        now = format_timestamp(utc_now())
+        await db.execute(
+            "INSERT INTO custom_template_git_source (template_id, repository_url, ref_kind, "
+            "ref_name, compose_path, secret_kind, created_at, updated_at) "
+            "VALUES (?, ?, 'branch', 'main', ?, 'none', ?, ?)",
+            (from_git, GIT_REPOSITORY, GIT_COMPOSE_PATH, now, now),
+        )
+    return plain, from_git
+
+
 async def _create_rule(admin: AsyncClient, environment_id: int) -> int:
     response = await admin.post(
         "/automation/rules",
@@ -297,6 +355,11 @@ async def _render(
         )
         config = host.add_config("app-conf", b"line one")
         host.add_secret("db-pass")
+        host.route(
+            "GET",
+            f"/containers/{WEB}/archive",
+            Stream([FILES_ENTRIES], headers=stat_header("/", 0, GO_MODE_DIR | 0o755)),
+        )
         engine = app.state.engine
         registry = EngineClientRegistry(lambda settings: host.bundle())
         engine.registry = registry
@@ -345,6 +408,14 @@ async def _render(
                 "remote_digest, checked_at) VALUES (?, ?, 'update_available', ?, ?)",
                 (world.remote_id, UPDATED_REFERENCE, UPDATE_DIGEST, UPDATE_CHECKED_AT),
             )
+            await db.execute(
+                "INSERT INTO stack_git_source (stack_id, repository_url, ref_kind, ref_name, "
+                "compose_path, secret_kind, created_at, updated_at) "
+                "SELECT id, ?, 'branch', 'main', ?, 'none', created_at, updated_at "
+                "FROM stack WHERE environment_id = ? AND name = ?",
+                (GIT_REPOSITORY, GIT_COMPOSE_PATH, world.remote_id, COMPOSE_STACK_NAME),
+            )
+        custom = await _seed_custom_templates(app)
         ids = {
             "local": world.local_id,
             "remote": world.remote_id,
@@ -359,6 +430,8 @@ async def _render(
             "team": await _first_id(app, "SELECT MIN(id) FROM team"),
             "registry": registry_id,
             "catalogue": await _seed_catalogue(app),
+            "custom": custom[0],
+            "custom_git": custom[1],
             "rule": rule_id,
             "run": await _first_id(app, "SELECT MAX(id) FROM job_run"),
         }

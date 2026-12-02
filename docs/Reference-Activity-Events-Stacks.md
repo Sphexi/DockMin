@@ -27,7 +27,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 | `compose_version` | Create, update, deploy, redeploy, start, stop, restart, adopt |
 | `services` | Create, deploy, redeploy, adopt: the number of services. `stack_restarted`: the names of the services stopped and started |
 | `variables`, `secret_variables` | `stack_created`: counts |
-| `template` | `stack_created`: `{catalogue id}:{template key}`, when the form was filled from a template the user could still use |
+| `template` | `stack_created`: `{catalogue id}:{template key}`, or `custom:{template id}` for a [custom template](Operations-Templates-Custom), when the form was filled from a template the user could still use |
 | `restricted` | Create, deploy, redeploy, adopt by an administrator: the options the file uses that a standard user would be refused |
 | `control_created` | `stack_created`, `stack_adopted`: `true` when the stack's access control was created. `false` on adopt when a control on the name was kept |
 | `stale_control_replaced` | `stack_created`: `true` when a control left by a stack that no longer exists was replaced |
@@ -53,6 +53,35 @@ Every operation writes one row for success and for failure, with the stack's nam
 - A refusal on access leaves no row, and so does a non-administrator's forget, adopt or read. Every other failure leaves a row.
 - A row never holds a variable value, the content of a file, Compose output, Docker's text, a path beneath the data directory or a certificate.
 - Failure reasons: those of [Troubleshooting stacks](Troubleshooting-Stacks) and `interrupted`.
+
+## Git-backed stacks
+
+| Action | Written when |
+|---|---|
+| `stack_git_source_updated` | Edit source. None when nothing changed |
+| `stack_git_source_removed` | Detach from the repository |
+
+| Written by | When | Detail keys |
+|---|---|---|
+| `stack_created` | Create from a repository | `source` `git`, `repository`, `ref_kind`, `ref`, `compose_path`, `commit`: the commit read |
+| `stack_updated` | Pull. None when the stored files and commit already match | `trigger` `git`, `ref_kind`, `ref`, `commit_before` (when a commit was stored), `commit_after`, `compose_digest`, `file_changed`, `files_written`, `files_removed`, `compose_version`, `stack_id` |
+| `stack_redeployed` | A sync by `stack-git-syncer` or by `webhook-receiver` with action `sync` | `trigger` `git`, `commit_before` (when a commit was stored), `commit_after`, and the keys of a redeploy |
+
+| Failure `reason` | Cause |
+|---|---|
+| The `git_*` codes of [Git sources](Troubleshooting-Stacks-Git) | A create or Pull could not read the repository. A sync records them on the run, not as a stack row |
+| `not_git_backed` | A Pull, edit of the source or detach on a stack with no source |
+| `changed_since_review` | A Pull, source edit or detach whose page was out of date: the stored commit or the source changed after it loaded |
+| `git_managed` | A change to the Compose file or a plain file of a Git-backed stack |
+| `git_file_conflict` | A file in the repository is named like a local secret file |
+
+| Detail key | Present on |
+|---|---|
+| `changed` | `stack_git_source_updated`: the names of the changed fields (`repository`, `ref_kind`, `ref`, `compose_path`), comma-separated |
+| `repository`, `ref_kind`, `ref`, `compose_path` | `stack_git_source_updated`: the values after the edit. `stack_git_source_removed`: `repository` |
+| `ref_kind_before`, `ref_before` | `stack_git_source_updated`: the previous values, when the ref kind or the ref changed |
+| `credential_changed`, `credential_cleared` | `stack_git_source_updated`: whether a token or user name was set, and whether the stored token was dropped because the repository host changed. Never the token |
+| `stored_commit` | `stack_git_source_removed`: the commit whose files the stack keeps |
 
 ## Files, contexts and builds
 

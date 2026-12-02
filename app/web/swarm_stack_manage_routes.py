@@ -74,8 +74,10 @@ from app.web.stack_routes import (
     problem_of,
     refusal_failure,
 )
+from app.web.stack_template_forms import custom_panel, custom_state, usable_ref
 from app.web.swarm_routes import UNAVAILABLE, Namespace, swarm_path, swarm_router
 from app.web.swarm_stack_routes import DETAIL_NOTICES, LIST_NOTICES
+from app.web.template_forms import RequestTemplate, unavailable_panel
 from app.web.templating import is_htmx_request, render_partial
 
 router = swarm_router()
@@ -269,12 +271,19 @@ async def _new_page(
             "environment": environment,
             "compose": _compose(stacks),
             "is_administrator": actor.is_administrator,
+            "template_panel": custom_panel(request, "swarm") or unavailable_panel(request),
+            "template_ref": usable_ref(request, "swarm"),
         },
         status_code,
     )
 
 
-@router.get("/stacks/-/new", response_class=HTMLResponse, name="environment_swarm_stack_new")
+@router.get(
+    "/stacks/-/new",
+    response_class=HTMLResponse,
+    name="environment_swarm_stack_new",
+    dependencies=[RequestTemplate],
+)
 async def new_stack(
     request: Request,
     swarm: Swarm,
@@ -285,20 +294,15 @@ async def new_stack(
 ) -> Response:
     """Show the create form; create access is needed."""
     await swarm.stacks.create_context(actor, environment_id)
-    return await _new_page(
-        request,
-        stacks,
-        environments,
-        actor,
-        environment_id,
-        FormState(rows=padded([]), file_rows=padded_files([])),
-    )
+    state = custom_state(request, "swarm") or FormState(rows=padded([]), file_rows=padded_files([]))
+    return await _new_page(request, stacks, environments, actor, environment_id, state)
 
 
 @router.post(
     "/stacks/-/validate",
     response_class=HTMLResponse,
     name="environment_swarm_stack_validate_new",
+    dependencies=[RequestTemplate],
 )
 async def validate_new(
     request: Request,
@@ -326,7 +330,12 @@ async def validate_new(
     )
 
 
-@router.post("/stacks/-/new", response_class=HTMLResponse, name="environment_swarm_stack_create")
+@router.post(
+    "/stacks/-/new",
+    response_class=HTMLResponse,
+    name="environment_swarm_stack_create",
+    dependencies=[RequestTemplate],
+)
 async def create_stack(
     request: Request,
     swarm: Swarm,
@@ -357,6 +366,7 @@ async def create_stack(
                 choices=choices,
                 files=files,
                 check_collisions=True,
+                template=usable_ref(request, "swarm"),
             )
     except SWARM_ERRORS as error:
         problem = problem_of(error, stacks, actor)

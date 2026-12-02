@@ -64,6 +64,7 @@ class Ending(StrEnum):
     COMPLETE = "complete"
     CUT = "cut"
     HOLD = "hold"
+    STALL = "stall"
 
 
 class Stream:
@@ -276,6 +277,8 @@ class _ChunkStream(httpx.AsyncByteStream):
         match self._stream.ending:
             case Ending.CUT:
                 raise httpx.RemoteProtocolError("incomplete chunked read")
+            case Ending.STALL:
+                raise httpx.ReadTimeout("read timed out")
             case Ending.HOLD:
                 await self._closing.wait()
                 raise httpx.ReadError("connection closed")

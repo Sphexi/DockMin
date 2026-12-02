@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+import ssl
 from collections.abc import Callable
 from typing import Any
 
@@ -10,6 +11,9 @@ import pytest
 
 from app import netpolicy
 from app.config import ConfigError, load_settings
+from app.git_remote.client import GitRemote
+from app.git_remote.errors import GitFailure
+from app.git_remote.spec import GitSourceSpec
 from app.net_transport import policy_transport
 from app.netpolicy import AddressPolicy, AddressRefused
 
@@ -302,3 +306,30 @@ async def test_a_name_with_no_usable_address_is_a_connect_error_not_a_refusal() 
 
     with pytest.raises(httpx.ConnectError):
         await fetch(transport, f"http://nothing.example.test:{UNUSED_PORT}/")
+
+
+GIT_PATH = "/team/project.git"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "[::1]"])
+async def test_a_git_remote_refuses_an_internal_literal_address_at_dial_time(host: str) -> None:
+    remote = GitRemote(trust=ssl.create_default_context())
+    source = GitSourceSpec(f"https://{host}{GIT_PATH}", "branch", "main")
+
+    with pytest.raises(GitFailure) as refused:
+        await remote.resolve_ref(source)
+
+    assert refused.value.code == "git_address_refused"
+
+
+async def test_a_git_remote_refuses_a_name_that_resolves_to_an_internal_address() -> None:
+    def factory() -> httpx.AsyncBaseTransport:
+        return policy_transport(verify=False, resolver=resolving_to("127.0.0.1"))
+
+    remote = GitRemote(trust=ssl.create_default_context(), transport_factory=factory)
+    source = GitSourceSpec(f"https://git.example.test{GIT_PATH}", "branch", "main")
+
+    with pytest.raises(GitFailure) as refused:
+        await remote.read_files(source, "1" * 40, ["compose.yaml"])
+
+    assert refused.value.code == "git_address_refused"

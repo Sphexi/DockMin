@@ -382,3 +382,87 @@ def test_the_archive_library_never_reaches_the_web_api_engine_or_compose_layers(
 
     assert paths
     assert offenders == []
+
+
+GIT_REMOTE = "app.git_remote"
+GIT_REMOTE_ALLOWED = (APP_DIR / "services", APP_DIR / "git_remote")
+GIT_REMOTE_FORBIDDEN_DEPENDENCIES = (
+    "app.services",
+    "app.web",
+    "app.db",
+    "app.docker_engine",
+    "app.registry_client",
+)
+
+
+def _is_git_remote(module: str) -> bool:
+    return module == GIT_REMOTE or module.startswith(f"{GIT_REMOTE}.")
+
+
+def _is_forbidden_for_git_remote(module: str) -> bool:
+    return any(
+        module == name or module.startswith(f"{name}.")
+        for name in GIT_REMOTE_FORBIDDEN_DEPENDENCIES
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import app.git_remote",
+        "import app.git_remote.client as c",
+        "from app.git_remote import GitRemote",
+        "from app.git_remote.errors import GitFailure",
+        "from app import git_remote",
+    ],
+)
+def test_git_remote_imports_flags_every_way_of_reaching_the_git_client(source: str) -> None:
+    assert len(module_imports(source, _is_git_remote)) == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import app.services.git_source", "from app import services", "import app.git_remote_x"],
+)
+def test_git_remote_imports_ignores_everything_else(source: str) -> None:
+    assert module_imports(source, _is_git_remote) == []
+
+
+def test_app_git_remote_is_imported_only_from_services_and_itself() -> None:
+    offenders = [
+        f"{path.relative_to(APP_DIR.parent)}: {name}"
+        for path in sorted(APP_DIR.rglob("*.py"))
+        if not any(allowed in path.parents for allowed in GIT_REMOTE_ALLOWED)
+        for name in module_imports(path.read_text(encoding="utf-8"), _is_git_remote)
+    ]
+
+    assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import app.services",
+        "from app.services.stacks import StackService",
+        "from app.web import routes",
+        "from app.db.engine import Database",
+        "from app.docker_engine import client",
+        "from app import registry_client",
+        "import app.registry_client.tls",
+    ],
+)
+def test_git_remote_forbidden_dependencies_are_flagged_in_every_form(source: str) -> None:
+    assert len(module_imports(source, _is_forbidden_for_git_remote)) == 1
+
+
+def test_the_git_client_imports_none_of_the_service_web_database_or_registry_layers() -> None:
+    paths = sorted((APP_DIR / "git_remote").rglob("*.py"))
+
+    offenders = [
+        f"{path.relative_to(APP_DIR.parent)}: {name}"
+        for path in paths
+        for name in module_imports(path.read_text(encoding="utf-8"), _is_forbidden_for_git_remote)
+    ]
+
+    assert paths
+    assert offenders == []

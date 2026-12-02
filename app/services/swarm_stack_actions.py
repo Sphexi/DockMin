@@ -408,6 +408,7 @@ class SwarmStackActions(SwarmStackFiles):
         choices: Mapping[str, CredentialChoice] | None = None,
         files: Sequence[CompanionFile] = (),
         check_collisions: bool = False,
+        template: str | None = None,
     ) -> StackCreated:
         """Validate and store a new Swarm stack under the creator's control; nothing is deployed.
 
@@ -422,6 +423,7 @@ class SwarmStackActions(SwarmStackFiles):
             choices=choices,
             files=files,
             check_collisions=check_collisions,
+            template=template,
         )
 
     async def create_in_scope(
@@ -437,6 +439,7 @@ class SwarmStackActions(SwarmStackFiles):
         contexts: Mapping[str, ContextWrite] | None = None,
         before_store: Callable[[], Awaitable[None]] | None = None,
         check_collisions: bool = False,
+        template: str | None = None,
     ) -> StackCreated:
         """Validate and store a new Swarm stack under the creator's control; nothing is deployed.
 
@@ -446,9 +449,12 @@ class SwarmStackActions(SwarmStackFiles):
         validated with the file and stored with it; `contexts` are stored with it as given.
         `before_store` runs after every check and before the row is written; whatever it creates
         is its caller's to remove when this raises. With `check_collisions` a published port
-        another service holds is refused and the rest are the result's `warnings`.
+        another service holds is refused and the rest are the result's `warnings`. `template`, a
+        reference the caller has already resolved, is recorded as given.
         """
         audit = current_audit()
+        if template is not None:
+            audit.detail["template"] = template
         with named_reasons():
             await require_swarm(self._authoriser, self._hosts, actor, environment_id)
             await self._authoriser.require_create(actor, environment_id)

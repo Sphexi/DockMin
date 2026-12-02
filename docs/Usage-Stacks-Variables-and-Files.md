@@ -114,6 +114,7 @@ A companion file is a text file stored with the stack that the stack's Compose f
 | Added | On the create and adopt forms, on the Files tab, and through the JSON API |
 | Plain or secret | A file is plain, or secret when added with the secret box ticked |
 | Not supported | Binary files, subdirectories. A [build context](Usage-Stacks-Builds#build-contexts) is stored apart |
+| Git-backed stack | Plain files come from the repository and are read-only. Secret files stay local ([Read-only](Usage-Stacks-Git#read-only-while-git-backed)) |
 
 ### Names and limits
 

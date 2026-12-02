@@ -437,6 +437,7 @@ async def test_the_built_in_subsystems_are_registered_and_the_watchers_run_only_
         "container-updater": "ContainerUpdater",
         "environment-snapshot-refresher": "EnvironmentSnapshotRefresher",
         "notification-sender": "NotificationSender",
+        "stack-git-syncer": "StackGitSyncer",
         "stack-restarter": "StackRestarter",
         "webhook-receiver": "WebhookReceiver",
     }
@@ -753,7 +754,13 @@ RUNTIME_ATTRIBUTES = (
     "served_certificate",
     STARTUP_FAILURE_ATTRIBUTE,
 )
-REPLACED_OBJECTS = ("auth", "restore_gate", "restore")
+REPLACED_OBJECTS = (
+    "auth",
+    "restore_gate",
+    "restore",
+    "git_fetch_slots",
+    "container_file_slots",
+)
 CHANGED_INTERVAL_SECONDS = 120
 
 

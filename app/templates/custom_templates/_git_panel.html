@@ -1,0 +1,41 @@
+{% from "environments/_parts.html" import when with context %}
+{% from "partials/badge.html" import badge %}
+
+{% macro git_panel(view, source, source_check, available, unavailable) %}
+<section class="section" aria-labelledby="source-heading">
+  <h2 id="source-heading">Repository</h2>
+  {% if not available or source is none %}
+  <div class="panel panel--notice" role="note"><p>{{ unavailable }}</p></div>
+  {% else %}
+  {% if source.last_check_code %}
+  <div class="panel panel--alert" role="note">
+    <p><strong>The last refresh failed.</strong> {{ source_check }}</p>
+  </div>
+  {% endif %}
+  <dl class="facts">
+    <dt>Address</dt>
+    <dd class="mono cell-wrap">{{ source.repository_url }}</dd>
+    <dt>{{ {"branch": "Branch", "tag": "Tag", "commit": "Commit"}[source.ref_kind] }}</dt>
+    <dd class="mono cell-wrap">{{ source.ref }}</dd>
+    <dt>Compose file path</dt>
+    <dd class="mono cell-wrap">{{ source.compose_path }}</dd>
+    <dt>Credentials</dt>
+    <dd>{% if source.has_token %}A token is stored{% if source.username %} for {{ source.username }}{% endif %}{% else %}None{% endif %}</dd>
+    <dt>Stored commit</dt>
+    <dd class="mono cell-wrap">{{ source.stored_commit if source.stored_commit else "None yet" }}</dd>
+    <dt>Last refresh</dt>
+    <dd>{{ when(source.last_checked_at, "Never") }}</dd>
+  </dl>
+  <p class="field__help">Refresh contacts the repository once and replaces the Compose file with the one it holds. Nothing else about the template changes.</p>
+  <div class="row-actions">
+    <form class="inline-form" method="post" action="{{ route_path('custom_template_refresh', template_id=view.id) }}" data-submit-once>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_commit" value="{{ source.stored_commit or '' }}">
+      <button type="submit" class="btn btn--primary">Refresh from the repository</button>
+    </form>
+    <a class="btn" href="{{ route_path('custom_template_git_source', template_id=view.id) }}">Edit source</a>
+    <a class="btn btn--danger-quiet" href="{{ route_path('custom_template_git_detach', template_id=view.id) }}">Detach</a>
+  </div>
+  {% endif %}
+</section>
+{% endmacro %}

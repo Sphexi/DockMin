@@ -83,8 +83,9 @@ The run page shows the outcome and, where there is one, the reason.
 | `skipped` | `suppressed` | A user acted on the single object inside the window; for `container-health-checker`, also another automation. Detail `acted_at` |
 | `skipped` | `object_busy` | The single object stayed locked for the lock wait. Detail: `holder_type`, `holder_label`, `holder_action`, `holder_age_seconds` |
 | `skipped` | `token_revoked` | `webhook-receiver`: the URL was revoked after the call armed the run ([Rotate, revoke and delete](Operations-Webhooks#rotate-revoke-and-delete)) |
+| `skipped` | `no_match` | A name pattern target matched nothing the owner can read. Detail `matched` `0`. Not a failure ([Name patterns](Operations-Automation-Targets#name-patterns)) |
 | `failure` | `owner_access_lost` | See [Owner authority](#owner-authority) |
-| `failure` | `target_missing` | No named target exists or is visible to the owner. Also a service, `Services with labels` or Swarm stack target in an environment that is not Swarm |
+| `failure` | `target_missing` | No named target exists or is visible to the owner. `stack-git-syncer`: a named stack that is not a Compose stack. Also a service, `Services with labels` or Swarm stack target in an environment that is not Swarm |
 | `failure` | `target_invalid`, `selector_invalid` | The stored target cannot be read |
 | `failure` | `permission_denied` | The owner may not change the one named target. With several names the run fails that name and carries on |
 | `failure` | `restart_budget_exhausted` | The one failed object used its restart budget |

@@ -26,6 +26,7 @@ from app.db.repositories.stack import (
 from app.db.repositories.stack_build_context import ContextWrite
 from app.db.repositories.stack_dismissal import StackDismissalRepository
 from app.db.repositories.stack_file import StackFileError, StoredFile
+from app.db.repositories.stack_git_source import StackGitSourceRepository
 from app.docker_engine.client import EngineClient
 from app.logging import get_logger
 from app.scheduler.model import RunSkipped
@@ -43,6 +44,7 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, StackFiles, build_target
 from app.services.container_actions import BusyView
+from app.services.git_source import Snapshot
 from app.services.guards import require_administrator
 from app.services.host_objects import audited_client, hold_all, in_transaction
 from app.services.image_bindings import ImageBindingService
@@ -94,6 +96,7 @@ from app.services.stack_runs import (
     StackPlan,
     StackRun,
     StackRunner,
+    git_managed,
     member_refs,
     named_reasons,
 )
@@ -223,6 +226,7 @@ class StackService:
         self._queries = queries
         self._stacks = stacks
         self._dismissals = StackDismissalRepository(db, clock)
+        self._git = StackGitSourceRepository(db, vault, clock)
         self._environments = environments
         self._controls = controls
         self._validator = validator
@@ -504,6 +508,12 @@ class StackService:
                 row = await self._runner.reread(environment_id, row.name)
                 if row.compose_file_digest != expected_file_digest:
                     raise ChangedSinceReview
+                if (
+                    compose_text is not None
+                    and compose_text != row.compose_file
+                    and await self._git.get(row.id) is not None
+                ):
+                    raise git_managed("compose_file")
                 text = row.compose_file if compose_text is None else compose_text
                 values = await self._queries.variable_set(row, variables)
                 companions = await self._queries.stored_files(row)
@@ -590,6 +600,10 @@ class StackService:
                 row = await self._runner.reread(environment_id, row.name)
                 self._require_inputs(row, expected_inputs_digest)
                 await self._require_writable_project(actor, row, client)
+                if await self._git.get(row.id) is not None and not await self._is_secret_file(
+                    row, checked, secret
+                ):
+                    raise git_managed("files")
                 candidate = candidate_with(
                     await self._queries.stored_files(row), checked, text, secret
                 )
@@ -678,6 +692,8 @@ class StackService:
                 found = next((item for item in items if item.name == file), None)
                 if found is None:
                     raise ResourceNotFound("not found")
+                if not found.is_secret and await self._git.get(row.id) is not None:
+                    raise git_managed("files")
                 audit.detail.update(file_removed=file, file_kind=file_kind(found.is_secret))
                 uses = await uses_of(row.compose_file, stored_placeholders(items), row.kind)
                 if uses.get(file):
@@ -718,6 +734,13 @@ class StackService:
             raise ResourceNotFound("not found")
         await self._environments.record_compose_version(environment.id, self._runner.version_text())
         current_audit().detail["compose_version"] = self._runner.version_text()
+
+    async def _is_secret_file(self, row: StoredStack, name: str, writing_secret: bool) -> bool:
+        """Report whether a write on a Git-backed stack touches only a local secret file."""
+        if not writing_secret:
+            return False
+        held = next((f for f in await self._stacks.files.files(row.id) if f.name == name), None)
+        return held is None or held.is_secret
 
     def _require_inputs(self, row: StoredStack, expected: str | None) -> None:
         if expected is not None and (row.inputs_digest or "") != expected:
@@ -872,6 +895,46 @@ class StackService:
             rebuild=rebuild,
             expected_builds=expected_builds,
             allow_builds=allow_builds,
+        )
+
+    @audited(
+        action="stack_redeployed",
+        target_type="stack",
+        target_id=_stack_name_of,
+        environment_id=environment_argument,
+    )
+    async def sync_from_git(
+        self,
+        actor: AutomationAuthority,
+        environment_id: int,
+        name: str,
+        snapshot: Snapshot,
+        note: Mapping[str, DetailValue],
+    ) -> StackOutcome:
+        """Redeploy a Git-backed stack from a snapshot of its repository, on a rule's behalf.
+
+        The snapshot replaces the stored file and plain companion files for the run and is
+        stored only if `up` succeeds. `note` carries `trigger` `git`. StackRejected keyed
+        `not_git_backed`, `commit_pinned`, `git_file_conflict` or `pending_changes`; NotRunning
+        and PartlyStopped as for any automated redeploy.
+        """
+        return await self._runner.run_up(
+            actor,
+            environment_id,
+            name,
+            operation="redeploy",
+            action="stack_redeployed",
+            choices={},
+            pull=False,
+            remove_orphans=False,
+            expected_digest=None,
+            expected_inputs_digest=None,
+            expected_containers=None,
+            compose_text=None,
+            variables=None,
+            progress=None,
+            note=note,
+            snapshot=snapshot,
         )
 
     @audited(

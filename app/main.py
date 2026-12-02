@@ -89,8 +89,10 @@ from app.services.activity import (
 )
 from app.services.backups import BackupProduction
 from app.services.compose_setup import ComposeBinaryInvalid, ComposeRuntime
+from app.services.container_files import ContainerFileSlots
 from app.services.encryption import EncryptionService
 from app.services.engine_setup import build_engine_runtime, prepare_engine_workdir
+from app.services.git_sync import new_git_fetch_slots
 from app.services.instance import ProcessBoot, RestartDispatcher
 from app.services.registry_setup import build_registry_runtime
 from app.services.restore import (
@@ -118,6 +120,7 @@ from app.subsystems.engine_event_snapshots import SnapshotEventConsumer
 from app.subsystems.engine_events import EngineEventWatchers, EventConsumer, database_client_for
 from app.subsystems.environment_snapshot_refresher import EnvironmentSnapshotRefresher
 from app.subsystems.notification_sender import INTERVAL_SECONDS, NotificationSender
+from app.subsystems.stack_git_syncer import StackGitSyncer
 from app.subsystems.stack_restarter import StackRestarter
 from app.subsystems.webhook_receiver import WebhookReceiver
 from app.version import build_revision, product_version
@@ -131,6 +134,7 @@ from app.web import (
     bulk_binding_routes,
     container_create_routes,
     container_export_routes,
+    container_file_routes,
     container_import_routes,
     container_job_routes,
     container_routes,
@@ -154,6 +158,7 @@ from app.web import (
     stack_dismissal_routes,
     stack_export_routes,
     stack_file_routes,
+    stack_git_routes,
     stack_import_routes,
     stack_log_routes,
     stack_read_routes,
@@ -410,6 +415,7 @@ async def _start_scheduler(app: FastAPI) -> None:
         suppressions=runtime.suppressions,
         registries=getattr(app.state, "registries", None),
         backup_production=getattr(app.state, "backup_production", None),
+        git_slots=app.state.git_fetch_slots,
     )
     refresher = EnvironmentSnapshotRefresher(deps)
     runtime.handlers.register(refresher)
@@ -417,6 +423,7 @@ async def _start_scheduler(app: FastAPI) -> None:
     runtime.handlers.register(ContainerHealthChecker(deps, self_identity=self_identity))
     runtime.handlers.register(StackRestarter(deps, self_identity=self_identity))
     runtime.handlers.register(ContainerUpdater(deps, self_identity=self_identity))
+    runtime.handlers.register(StackGitSyncer(deps, self_identity=self_identity))
     runtime.handlers.register(WebhookReceiver(deps, self_identity=self_identity))
     runtime.handlers.register(ActivityLogExporter(deps))
     runtime.handlers.register(ContainerLogExporter(deps))
@@ -790,6 +797,8 @@ def attach_state(
     app.state.results = results.ResultStore()
     app.state.rate_limiter = AddressRateLimiter()
     app.state.webhook_limiter = WebhookCallLimiter()
+    app.state.git_fetch_slots = new_git_fetch_slots()
+    app.state.container_file_slots = ContainerFileSlots()
     app.state.readiness_checks = {"data_dir": health.data_dir_check(settings)}
     app.state.backup_production = BackupProduction(settings.data_dir)
     app.state.restore_gate = RestoreGate()
@@ -876,6 +885,7 @@ def build_app(options: AppOptions) -> FastAPI:
     app.include_router(token_routes.router)
     app.include_router(container_create_routes.router)
     app.include_router(container_export_routes.router)
+    app.include_router(container_file_routes.router)
     app.include_router(container_import_routes.router)
     app.include_router(container_job_routes.router)
     app.include_router(container_stream_routes.router)
@@ -897,6 +907,7 @@ def build_app(options: AppOptions) -> FastAPI:
     app.include_router(stack_export_routes.swarm)
     app.include_router(stack_import_routes.router)
     app.include_router(stack_import_routes.swarm)
+    app.include_router(stack_git_routes.router)
     app.include_router(stack_routes.router)
     app.include_router(stack_file_routes.router)
     app.include_router(swarm_stream_routes.router)

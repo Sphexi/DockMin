@@ -1,4 +1,4 @@
-Security properties of connections dockmin makes to registries, remote Docker hosts and object storage, and of the credentials it holds for them. Which destinations are contacted and which addresses are refused: [Security](Reference-Security#outbound-contacts).
+Security properties of connections dockmin makes to registries, Git repositories, remote Docker hosts and object storage, and of the credentials it holds for them. Which destinations are contacted and which addresses are refused: [Security](Reference-Security#outbound-contacts).
 
 ## Registry connections
 
@@ -31,6 +31,37 @@ Swarm services:
 - Swarm keeps a registry credential with the service and hands it to the nodes that pull the image. Docker does not return it, and dockmin never shows it, stores it in a row, or writes it to a log.
 - Deleting a registry credential set does not remove the credential Swarm holds for a service.
 - A credential stored with a service is renewed only by `container-updater`, and only for a service bound to an Amazon ECR set. Without a renewal the credential can expire. A service bound to any other provider is never renewed.
+
+## Git repositories
+
+dockmin reads Git repositories for stacks and custom templates ([Stacks from a repository](Usage-Stacks-Git), [Custom templates](Operations-Templates-Custom)).
+
+| Item | Fact |
+|---|---|
+| Scheme | HTTPS only. Any other scheme is refused (`git_not_https`), at save and on a redirect |
+| Address | No user name, password, query or fragment. A credential is never part of an address (`git_userinfo_refused`) |
+| Address policy | Applied to every connection when it is made, on every request and every redirect, after the name is resolved. An internal address is refused (`git_address_refused`) unless `DOCKMIN_PERMITTED_INTERNAL_NETWORKS` permits it ([Address policy](Reference-Security#address-policy)) |
+| At save | A literal internal address and an internal name are refused |
+| Redirects | Followed only on the first request, at most 3. Each target is checked like the first address, and its path must end in `/info/refs`. Later requests are not redirected. Refusals: `git_redirect_refused`, `git_too_many_redirects` |
+| Credential | HTTP Basic, with the stored user name or `git`, and the stored token. Sent only to the origin the source names. A redirect to another origin is refused while a token is set |
+| Trust | The operating system's root certificates. No CA bundle can be added and verification cannot be switched off. A certificate that is not accepted is `git_tls` |
+| Proxies | The proxy variables are not read |
+| Responses | Content encodings are refused. Sizes and times are capped ([Git fetches](Reference-Limits-Stacks#git-fetches)) |
+| Remote text | Never stored, shown or logged. Server messages are discarded and every refusal has fixed wording |
+| Logs | A failed fetch logs `git_fetch_failed` with the code only. The token is scrubbed from every log line while a fetch runs |
+| Token at rest | Encrypted, never shown ([Encryption](Administration-Encryption#encryption-at-rest)) |
+| Request identity | The user agent is `git/dockmin` |
+
+When a repository is contacted:
+
+| Action | Contact |
+|---|---|
+| Create a stack from a repository, `Pull from repository` | One fetch by the signed-in user |
+| `stack-git-syncer` run | A ref lookup for each Git-backed target of the rule's owner, and a fetch only for a stack that is to be redeployed. A dry run looks up refs only. A pinned stack is not contacted |
+| Webhook `sync` call | As a `stack-git-syncer` run, for the named stacks |
+| Create a custom template from a repository, `Refresh from the repository` | One fetch by the signed-in user |
+
+Nothing contacts a repository at start, when a page loads, when a template is opened, listed or used, or for `Edit source` and `Detach`. Fetches are limited to 2 at once for a user and 4 for the instance.
 
 ## Remote Docker hosts
 
@@ -71,6 +102,7 @@ Compose invocations against a remote environment:
 ## See also
 
 - [Security](Reference-Security)
+- [Stacks from a repository](Usage-Stacks-Git)
 - [Registries](Administration-Registries)
 - [Object storage](Administration-Object-Storage)
 - [Environments](Usage-Environments)

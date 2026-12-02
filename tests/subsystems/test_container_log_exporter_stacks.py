@@ -408,3 +408,93 @@ def test_every_other_subsystem_refuses_services_with_labels_as_not_offered(
         parse_selector_text(json.dumps(service_labels(("tier", None))), subsystem.target_kinds)
 
     assert refused.value.fields == {SELECTOR_FIELD: NOT_OFFERED}
+
+
+def pattern(kind: str, *patterns: str) -> dict[str, Any]:
+    return {"kind": kind, "patterns": list(patterns)}
+
+
+async def test_a_stack_pattern_exports_each_managed_compose_and_swarm_stack_it_matches(
+    mixed_world: MixedWorld,
+) -> None:
+    stack_row(mixed_world, "shop", "compose", COMPOSE_STACK_ROW)
+    stack_row(mixed_world, "Mesh", "swarm", SWARM_STACK_ROW)
+    mixed_world.add_container(1, "shop-web-1", "Shop", (at(1), STDERR, "from compose"))
+    mixed_world.add_container(2, "ghost-web-1", "ghost", (at(1), STDOUT, "unmanaged"))
+    add_labelled(mixed_world, "mesh_web", {SWARM_NAMESPACE_LABEL: "MESH"})
+    add_labelled(mixed_world, "ghost_web", {SWARM_NAMESPACE_LABEL: "ghost"})
+    job = await mixed_world.rule(pattern("stack_pattern", "me*", "SH*", "gh*"))
+    nothing = await named_rule(mixed_world, pattern("stack_pattern", "zzz*"))
+
+    result = await mixed_world.run(job)
+    skipped = await mixed_world.run(nothing)
+
+    detail = counts(result)
+    assert (result.outcome, detail["exported"], detail["matched"]) == ("success", 2, 2)
+    assert sorted(mixed_world.bucket.messages()) == ["from compose", "mesh_web says hi"]
+    assert (skipped.outcome, skipped.reason, counts(skipped)) == (
+        "skipped",
+        "no_match",
+        {"matched": 0},
+    )
+
+
+async def test_a_service_pattern_matches_service_names_without_a_filter_and_reports_matched(
+    stack_world: ServiceWorld,
+) -> None:
+    _, [prod] = add_labelled(stack_world, "prod_web", {})
+    _, [dev] = add_labelled(stack_world, "dev_web", {})
+    _, [db] = add_labelled(stack_world, "db", {})
+    web = await stack_world.rule(pattern("service_pattern", "*_web"))
+    none = await named_rule(stack_world, pattern("service_pattern", "zzz*"))
+
+    result = await stack_world.run(web)
+    forecast = await stack_world.run(web, dry=True)
+    skipped = await stack_world.run(none)
+
+    assert (counts(result)["matched"], counts(result)["exported"]) == (2, 2)
+    assert [len(task_keys(stack_world, task)) for task in (prod, dev, db)] == [1, 1, 0]
+    assert counts(forecast)["matched"] == 2
+    assert (skipped.outcome, skipped.reason) == ("skipped", "no_match")
+    assert all("name" not in filters for filters in list_filters(stack_world))
+
+
+async def test_a_service_pattern_is_refused_off_swarm_at_save_and_matches_nothing_when_run(
+    stack_world: ServiceWorld,
+) -> None:
+    job = await stack_world.rule(pattern("service_pattern", "web*"))
+    text = json.dumps(pattern("service_pattern", "web*"))
+    stack_world.subject.scheduling.sql(
+        "UPDATE environment SET type = ? WHERE id = ?", (NOT_MANAGER, ENV_A)
+    )
+
+    with pytest.raises(ValidationFailed) as refused:
+        await stack_world.subject.subsystem.authorise_target(
+            ADMIN,
+            ENV_A,
+            text,
+            None,  # type: ignore[arg-type]
+        )
+    result = await stack_world.run(job)
+
+    assert refused.value.fields == {SELECTOR_FIELD: NOT_SWARM}
+    assert (result.outcome, result.reason) == ("skipped", "no_match")
+    assert stack_world.failures() == []
+
+
+async def test_the_preview_names_what_each_kind_matches(mixed_world: MixedWorld) -> None:
+    stack_row(mixed_world, "shop", "compose", COMPOSE_STACK_ROW)
+    mixed_world.add_container(1, "shop-web-1", "shop")
+    add_labelled(mixed_world, "prod_web", {"tier": "web"})
+    handler = mixed_world.subject.subsystem
+
+    async def names(selector: dict[str, Any]) -> tuple[str, ...]:
+        preview = await handler.preview_targets(ADMIN, ENV_A, json.dumps(selector))
+        assert preview is not None
+        return preview.names
+
+    assert await names(pattern("container_pattern", "shop-*")) == ("shop-web-1",)
+    assert await names(pattern("stack_pattern", "SH*")) == ("shop",)
+    assert await names(pattern("service_pattern", "prod*")) == ("prod_web",)
+    assert await names(service_labels(("tier", "web"))) == ("prod_web",)
+    assert await names(SHOP) == ("shop",)

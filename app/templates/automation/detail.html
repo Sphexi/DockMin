@@ -101,7 +101,10 @@
 {% if webhook %}
 <section class="section" aria-labelledby="webhook-heading">
   <h2 id="webhook-heading">Webhook</h2>
+  {% set webhook_action = dict(parameters).get("action", "update") %}
   <dl class="facts">
+    <dt>Action</dt>
+    <dd>{{ {"update": "Update", "redeploy": "Redeploy", "sync": "Sync Git-backed stacks"}.get(webhook_action, webhook_action) }}</dd>
     <dt>URL</dt>
     <dd class="mono">{{ webhook_masked_url }}</dd>
     <dt>State</dt>

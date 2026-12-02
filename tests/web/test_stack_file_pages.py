@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient, Response
 
+from app.db.repositories.stack_git_source import GitSourceFields, StackGitSourceRepository
+from app.services.git_source import GIT_MESSAGES
 from tests.auth_support import csrf_form
 from tests.container_support import plant_control
 from tests.docker_engine.container_engine import ContainerEngine
@@ -398,3 +400,33 @@ async def test_an_unknown_or_malformed_file_name_is_not_found_before_any_read(
     assert requests_after_malformed == requests
     assert unknown + unknown_posts == [NOT_FOUND] * 4
     assert stored == [{"name": PLAIN_NAME}]
+
+
+async def test_a_git_backed_stack_refuses_a_plain_file_on_the_page_and_stores_nothing(
+    admin_client: AsyncClient, world: World, stack_host: ContainerEngine
+) -> None:
+    base = stacks_path(world)
+    stack_id = await seed_stack(world.app, world.remote_id, SHOP, SIMPLE)
+    async with world.app.state.database.session() as db:
+        await StackGitSourceRepository(
+            db, world.app.state.vault, world.app.state.auth.clock
+        ).insert(
+            stack_id,
+            GitSourceFields(
+                repository_url="https://git.example.test/team/app.git",
+                ref_kind="branch",
+                ref="main",
+                compose_path="compose.yaml",
+                username=None,
+            ),
+            token=None,
+        )
+
+    refused = await submit(
+        admin_client, f"{base}/{SHOP}/files/-/new", name=PLAIN_NAME, content=PLAIN_BODY
+    )
+    stored = await stack_rows(world, "SELECT name FROM stack_file")
+
+    assert refused.status_code == BAD_REQUEST
+    assert GIT_MESSAGES["git_managed"] in flat(refused)
+    assert stored == [] and await failure_reasons(world, SHOP) == ["git_managed"]

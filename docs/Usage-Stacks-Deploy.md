@@ -75,6 +75,7 @@ Save stores a new file and variables without deploying. It runs the [checks](Usa
 | Item | Value |
 |---|---|
 | Needs | Write access |
+| Git-backed stack | The Compose file is read-only. Save stores variables only ([Read-only](Usage-Stacks-Git#read-only-while-git-backed)) |
 | Changed since the form opened | A stored file that differs from the one the edit form opened with refuses the save: `This stack changed since you reviewed it; nothing was changed.` |
 | Host | Unchanged |
 

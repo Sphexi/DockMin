@@ -2,7 +2,7 @@
 
 ## What it restarts
 
-Targets: container, Compose stack, labels, environment. Schedule: fixed interval only.
+Targets: container, Compose stack, labels, environment, name patterns of containers and Compose stacks. Schedule: fixed interval only.
 
 | Setting | Accepted values | Default |
 |---|---|---|
@@ -184,7 +184,7 @@ The health checker's part of the stream writes nothing. The activity rows writte
 
 ## stack-restarter
 
-Restarts containers or Compose stacks on a schedule, and force-updates Swarm services and Swarm stacks ([Swarm](#stack-restarter-on-swarm)). It takes no settings beyond the common ones ([Fields](Operations-Automation#fields)). Targets: container, stack (Compose or Swarm), Swarm service. Each name is one target, handled in name order.
+Restarts containers or Compose stacks on a schedule, and force-updates Swarm services and Swarm stacks ([Swarm](#stack-restarter-on-swarm)). It takes no settings beyond the common ones ([Fields](Operations-Automation#fields)). Targets: container, stack (Compose or Swarm), Swarm service, and name patterns of the three kinds ([Name patterns](Operations-Automation-Targets#name-patterns)). Each name is one target, handled in name order.
 
 | Target | Result of a run |
 |---|---|

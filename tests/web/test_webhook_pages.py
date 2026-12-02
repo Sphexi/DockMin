@@ -329,3 +329,37 @@ async def test_the_json_rule_routes_show_the_webhook_without_its_secret_and_cann
     assert issued.secret not in one.text + listing.text
     assert str(stored["token_hash"]) not in one.text + listing.text
     assert {created.status_code, rotated.status_code, revoked.status_code} <= {NOT_FOUND, 405}
+
+
+NOT_OFFERED = "This automation cannot target that."
+SYNC_EFFECT = "compares the commit at the branch or tag of each Git-backed Compose stack"
+
+
+def visible_text(html: str) -> str:
+    return " ".join(re.sub(r"<[^>]+>", " ", html).split())
+
+
+async def test_the_sync_action_is_offered_shown_and_refused_for_a_target_that_is_not_a_stack(
+    admin_client: AsyncClient, world: World, shared_host: ContainerEngine
+) -> None:
+    form_page = await admin_client.get(
+        f"/automation/rules/new?subsystem={WEBHOOK_SUBSYSTEM}&environment_id={world.remote_id}"
+    )
+    issued = await create(admin_client, world, param_action="sync", **STACK)
+    refused = await admin_client.post(
+        "/automation/rules",
+        data=webhook_form(admin_client, world, param_action="sync", name="Sync a container"),
+    )
+
+    detail = await admin_client.get(f"/automation/rules/{issued.rule_id}")
+    enable_page = await admin_client.get(f"/automation/rules/{issued.rule_id}/enable")
+
+    radios = re.findall(r'<input[^>]*name="param_action"[^>]*value="([^"]*)"', form_page.text)
+    options = re.findall(r'<option value="([^"]*)"', form_page.text.split('name="target_kind"')[1])
+    assert radios == ["update", "redeploy", "sync"]
+    assert not {"container_pattern", "stack_pattern", "service_pattern"} & set(options)
+    assert "Sync Git-backed stacks" in visible_text(detail.text)
+    assert SYNC_EFFECT in visible_text(enable_page.text)
+    assert "Anyone holding the webhook URL can start this automation" in enable_page.text
+    assert "checks the images" not in visible_text(enable_page.text)
+    assert refused.status_code == UNPROCESSABLE and NOT_OFFERED in refused.text

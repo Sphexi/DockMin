@@ -1,4 +1,4 @@
-A webhook is an automation of the type `webhook-receiver`. Each call to its URL starts one run that updates or redeploys the automation's named targets.
+A webhook is an automation of the type `webhook-receiver`. Each call to its URL starts one run that updates, redeploys or syncs the automation's named targets.
 
 ## How it works
 
@@ -33,11 +33,25 @@ The `action` setting decides what a run does to every target.
 - No image is removed. No credential renewal is made.
 - Verification and rollback: [Standalone containers](Operations-Automation-Container-Updater#standalone-containers) and [Swarm services](Operations-Automation-Container-Updater-Swarm#swarm-services).
 
+### Sync
+
+`sync` redeploys a Git-backed Compose stack when its branch or tag has moved ([Automatic sync](Usage-Stacks-Git#automatic-sync)).
+
+| Item | Rule |
+|---|---|
+| Targets | Compose stack names only. A container, service or Swarm stack target is refused when the automation is saved, and a name that is a Swarm stack at a run is not found |
+| Each call | Looks up the commit of the branch or tag of each named stack, as the owner. When it differs from the stored or the deployed commit, stores the files from it and redeploys |
+| Skipped | Not Git-backed (`not_git_backed`), pinned to a commit (`commit_pinned`, with no fetch), already deployed from that commit (`unchanged`), with edits not yet deployed (`pending_changes`), not running (`not_running`), partly running (`partly_stopped`) |
+| Skipped, `suppressed` | A user acted on the stack inside the suppression window |
+| Saving | A rule or webhook naming a pinned stack saves. The stack's source can change after the save |
+| Settings | `verify_seconds` and `require_healthy` are ignored |
+| Activity | `stack_redeployed` with `trigger` `git`, `commit_before` and `commit_after` |
+
 ## Settings
 
 | Setting | Accepted values | Default |
 |---|---|---|
-| `action` (`Action`, `Update` or `Redeploy`) | `update` or `redeploy` | `update` |
+| `action` (`Action`, `Update`, `Redeploy` or `Sync`) | `update`, `redeploy` or `sync` | `update` |
 | `verify_seconds` (`Watch each recreated container, in seconds`) | 0 to 300 | 30 |
 | `require_healthy` (`Require a healthy container`) | on or off. A container with a health check must report healthy before the change counts as successful. Not used for Swarm services | On |
 | `suppression_seconds` | 0 to 3600 | 0 |
@@ -54,7 +68,7 @@ The `action` setting decides what a run does to every target.
 | Stack | 1 to 20 stack names. A name is read as a Compose stack or a Swarm stack from the stored stack at each run |
 | Swarm service | 1 to 20 exact service names |
 
-- Containers with labels and every container in the environment are not offered.
+- Containers with labels, name patterns and every container in the environment are not offered. `sync` takes Compose stack names only.
 - A container that Compose manages is refused on save, with the name of its stack.
 - The owner needs write access to each named object on save, enable, resume and every run. Names, outcomes and run detail keys: [Names](Operations-Automation-Targets#names).
 
@@ -183,8 +197,9 @@ A run started by a call has trigger `webhook`, and `scheduled for` is the time t
 |---|---|
 | `calls` | Calls accepted since the previous webhook run took the count, `already_pending` calls included. Up to 1,000,000 |
 | `caller_address` | The address of the last caller, up to 64 characters |
-| `mode` | `update` or `redeploy` |
-| The updater keys | `matched`, `targets`, `target_outcomes`, `not_found`, `failed`, `held` and the skip counts, as for `container-updater` ([Run detail](Operations-Automation-Container-Updater#run-detail)). The count of changed objects is `updated` for `update` and `redeployed` for `redeploy`; a dry run has `would_update` or `would_redeploy` |
+| `mode` | `update` or `redeploy`. Not set by `sync` |
+| The sync keys | `sync`: `synced`, `matched`, `unchanged`, `failed`, a count for each skip reason, `targets`, `target_outcomes`, `not_found`; a dry run has `would_sync` and `would_sync_count` |
+| The updater keys | `update` and `redeploy`: `matched`, `targets`, `target_outcomes`, `not_found`, `failed`, `held` and the skip counts, as for `container-updater` ([Run detail](Operations-Automation-Container-Updater#run-detail)). The count of changed objects is `updated` for `update` and `redeployed` for `redeploy`; a dry run has `would_update` or `would_redeploy` |
 
 - `Run now` and `Dry run` on a webhook automation have trigger `manual` and `dry_run`. They carry neither `calls` nor `caller_address` and leave the waiting count alone.
 - A call writes no activity row. The run records it.

@@ -104,6 +104,7 @@ The summary above the tabs shows the state, image, short id, environment and the
 | `Open terminal` | The container is running and the user may [open a terminal](Usage-Containers-Terminal#who-may-open-a-terminal) |
 | `Attach` | As `Open terminal`, and the container [can be attached to](Usage-Containers-Terminal#attach) |
 | `Export` | The user is an administrator and the container is not the one dockmin runs in ([Export](Usage-Export-Import-Containers#export-a-container)) |
+| `Files` | As `Export`. Browse and download the container's files ([Files](Usage-Containers-Files)) |
 
 When a standard user is refused a terminal because the container uses administrator-only options, the summary shows the reason in place of the buttons.
 
@@ -227,6 +228,7 @@ A container created or duplicated is owned by its creator. [Access control](Usag
 | [Lifecycle](Usage-Containers-Lifecycle) | Start, stop, restart, kill, pause, unpause, remove, batch actions, busy containers |
 | [Logs and stats](Usage-Containers-Logs-and-Stats) | Readings, charts, log selection, live output, download |
 | [Terminal](Usage-Containers-Terminal) | Terminal and attach |
+| [Files](Usage-Containers-Files) | Browse and download container files |
 | [Create](Usage-Containers-Create) | Create a container |
 | [Recreate and duplicate](Usage-Containers-Recreate-and-Duplicate) | Duplicate and recreate |
 | [Troubleshooting](Troubleshooting-Containers) | Messages and fixes |

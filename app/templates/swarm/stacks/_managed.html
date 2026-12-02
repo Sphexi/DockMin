@@ -141,7 +141,8 @@
 {% macro file_tab(detail) %}
 <h2 id="tab-heading">Compose file</h2>
 <p class="field__help">Digest {{ digest(detail.compose_file_digest) }}.
-  {% if detail.can_write %}<a href="{{ route_path('environment_swarm_stack_edit', environment_id=detail.environment_id, namespace=detail.stack.name) }}">Edit the file</a>.{% endif %}</p>
+  {% if detail.can_write %}<a href="{{ route_path('environment_swarm_stack_edit', environment_id=detail.environment_id, namespace=detail.stack.name) }}">Edit the file</a>.{% endif %}
+  <a href="{{ route_path('custom_template_new') }}?{{ {'environment_id': detail.environment_id, 'stack': detail.stack.name, 'kind': 'swarm'}|urlencode }}">Save as template</a></p>
 <pre class="code-block" tabindex="0">{{ detail.compose_file }}</pre>
 {% endmacro %}
 

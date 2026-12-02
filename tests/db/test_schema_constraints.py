@@ -1,4 +1,4 @@
-"""Tests for the CHECK constraints on activity_event, environment and registry_credential."""
+"""Tests for the CHECK constraints on activity, environment, credential and source tables."""
 
 import sqlite3
 
@@ -212,3 +212,299 @@ def test_environment_rejects_an_empty_or_overlong_engine_host_name(
 ) -> None:
     with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):
         schema.execute(INSERT_ENVIRONMENT_HOST, (host_name, CREATED_STAMP, CREATED_STAMP))
+
+
+STACK_SOURCE = "stack_git_source"
+TEMPLATE_SOURCE = "custom_template_git_source"
+GIT_SOURCE_TABLES = [STACK_SOURCE, TEMPLATE_SOURCE]
+PARENT_COLUMN = {STACK_SOURCE: "stack_id", TEMPLATE_SOURCE: "template_id"}
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+MAX_URL = 400
+MAX_REF = 255
+MAX_PATH = 256
+MAX_USERNAME = 256
+MAX_CODE = 64
+URL_PREFIX = "https://git.example/"
+GIT_SOURCE = {
+    "repository_url": URL_PREFIX + "team/app.git",
+    "ref_kind": "branch",
+    "ref_name": "main",
+    "compose_path": "compose.yaml",
+    "username": None,
+    "secret_kind": "none",
+    "secret_ciphertext": None,
+    "derived_secret_ciphertext": None,
+    "derived_secret_expires_at": None,
+    "derived_secret_refreshed_at": None,
+    "stored_commit": None,
+    "last_checked_at": None,
+    "last_check_code": None,
+    "created_at": CREATED_STAMP,
+    "updated_at": CREATED_STAMP,
+}
+STATIC_GIT_SECRET = {"username": "deploy", "secret_kind": "static", "secret_ciphertext": "c"}
+DERIVED_GIT_SECRET = {
+    "secret_kind": "derived",
+    "secret_ciphertext": "c",
+    "derived_secret_ciphertext": "d",
+    "derived_secret_expires_at": EXPIRES_STAMP,
+    "derived_secret_refreshed_at": CREATED_STAMP,
+}
+VALID_GIT_SOURCES = [
+    pytest.param({}, id="no-credential"),
+    pytest.param(STATIC_GIT_SECRET, id="static-token"),
+    pytest.param(DERIVED_GIT_SECRET, id="derived-secret-with-expiry-and-refresh"),
+    pytest.param({"ref_kind": "commit", "ref_name": COMMIT, "stored_commit": COMMIT}, id="pin"),
+    pytest.param({"ref_kind": "tag", "ref_name": "release/v1.2-rc_3"}, id="tag-with-separators"),
+    pytest.param(
+        {
+            "repository_url": URL_PREFIX + "a" * (MAX_URL - len(URL_PREFIX)),
+            "ref_name": "r" * MAX_REF,
+            "compose_path": "p" * MAX_PATH,
+            "username": "u" * MAX_USERNAME,
+            "last_check_code": "c" * MAX_CODE,
+        },
+        id="every-length-at-its-maximum",
+    ),
+]
+INVALID_GIT_SOURCES = [
+    pytest.param({"ref_kind": "sha"}, id="unknown-ref-kind"),
+    pytest.param({"ref_kind": "commit", "ref_name": COMMIT.upper()}, id="pin-upper-case"),
+    pytest.param({"ref_kind": "commit", "ref_name": COMMIT[:-1]}, id="pin-abbreviated"),
+    pytest.param({"ref_kind": "commit", "ref_name": COMMIT + "0" * 24}, id="pin-sha256-length"),
+    pytest.param({"ref_kind": "commit", "ref_name": COMMIT[:-1] + "g"}, id="pin-not-hex"),
+    pytest.param({"ref_name": ""}, id="empty-ref"),
+    pytest.param({"ref_name": "r" * (MAX_REF + 1)}, id="overlong-ref"),
+    pytest.param({"ref_name": "main branch"}, id="ref-outside-the-ref-characters"),
+    pytest.param({"repository_url": ""}, id="empty-url"),
+    pytest.param(
+        {"repository_url": URL_PREFIX + "a" * (MAX_URL + 1 - len(URL_PREFIX))}, id="overlong-url"
+    ),
+    pytest.param({"repository_url": "http://git.example/app.git"}, id="url-not-https"),
+    pytest.param({"repository_url": URL_PREFIX + "app\n.git"}, id="url-with-a-control"),
+    pytest.param({"repository_url": URL_PREFIX + "äpp.git"}, id="url-not-ascii"),
+    pytest.param({"compose_path": ""}, id="empty-path"),
+    pytest.param({"compose_path": "p" * (MAX_PATH + 1)}, id="overlong-path"),
+    pytest.param({"compose_path": "/compose.yaml"}, id="path-leading-slash"),
+    pytest.param({"compose_path": "deploy/"}, id="path-trailing-slash"),
+    pytest.param({"compose_path": "deploy//compose.yaml"}, id="path-empty-segment"),
+    pytest.param({"compose_path": "my compose.yaml"}, id="path-outside-the-segment-characters"),
+    pytest.param({"username": ""}, id="empty-username"),
+    pytest.param({"username": "u" * (MAX_USERNAME + 1)}, id="overlong-username"),
+    pytest.param({"secret_kind": "token"}, id="unknown-secret-kind"),
+    pytest.param({"secret_ciphertext": "c"}, id="no-credential-carrying-a-secret"),
+    pytest.param(
+        {**DERIVED_GIT_SECRET, "secret_kind": "none", "secret_ciphertext": None},
+        id="no-credential-carrying-derived-columns",
+    ),
+    pytest.param({**STATIC_GIT_SECRET, "secret_ciphertext": None}, id="static-without-secret"),
+    pytest.param({**DERIVED_GIT_SECRET, "secret_ciphertext": None}, id="derived-without-secret"),
+    pytest.param(
+        {**DERIVED_GIT_SECRET, "secret_kind": "static"}, id="derived-columns-on-static-kind"
+    ),
+    pytest.param(
+        {**DERIVED_GIT_SECRET, "derived_secret_expires_at": None},
+        id="derived-secret-without-expiry",
+    ),
+    pytest.param(
+        {**DERIVED_GIT_SECRET, "derived_secret_ciphertext": None},
+        id="expiry-without-derived-secret",
+    ),
+    pytest.param({"stored_commit": COMMIT.upper()}, id="stored-commit-upper-case"),
+    pytest.param({"stored_commit": COMMIT[:-1]}, id="stored-commit-abbreviated"),
+    pytest.param({"last_check_code": "Remote said no"}, id="check-code-free-text"),
+    pytest.param({"last_check_code": "c" * (MAX_CODE + 1)}, id="overlong-check-code"),
+]
+INVALID_STACK_COMMITS = [
+    pytest.param({"remote_commit": COMMIT.upper()}, id="remote-commit-upper-case"),
+    pytest.param({"deployed_commit": COMMIT[:-1]}, id="deployed-commit-abbreviated"),
+    pytest.param({"deployed_commit": "z" * len(COMMIT)}, id="deployed-commit-not-hex"),
+]
+
+MAX_TITLE = 128
+MAX_DESCRIPTION = 2000
+MAX_COMPOSE_BYTES = 131072
+MAX_VARIABLE_ENTRIES = 100
+MAX_VARIABLES_BYTES = 524288
+TWO_BYTE_CHARACTER = "é"
+VARIABLE_ENTRY = '{"name":"PORT","default":"80","secret":false}'
+TEMPLATE = {
+    "title": "Web",
+    "kind": "compose",
+    "compose_file": "services: {}",
+    "owner_user_id": USER_ID,
+    "created_at": CREATED_STAMP,
+    "updated_at": CREATED_STAMP,
+}
+VALID_TEMPLATES = [
+    pytest.param(
+        {"kind": "swarm", "owner_user_id": None, "shared": 1}, id="shared-swarm-ownerless"
+    ),
+    pytest.param(
+        {
+            "title": "t" * MAX_TITLE,
+            "description": "d" * MAX_DESCRIPTION,
+            "compose_file": TWO_BYTE_CHARACTER * (MAX_COMPOSE_BYTES // 2),
+            "variables": "[" + ",".join([VARIABLE_ENTRY] * MAX_VARIABLE_ENTRIES) + "]",
+        },
+        id="every-size-at-its-maximum",
+    ),
+]
+INVALID_TEMPLATES = [
+    pytest.param({"title": ""}, id="empty-title"),
+    pytest.param({"title": "t" * (MAX_TITLE + 1)}, id="overlong-title"),
+    pytest.param({"description": "d" * (MAX_DESCRIPTION + 1)}, id="overlong-description"),
+    pytest.param({"kind": "container"}, id="container-kind"),
+    pytest.param({"compose_file": ""}, id="empty-file"),
+    pytest.param(
+        {"compose_file": TWO_BYTE_CHARACTER * (MAX_COMPOSE_BYTES // 2) + "x"},
+        id="file-one-byte-over",
+    ),
+    pytest.param({"variables": "[{"}, id="variables-not-json"),
+    pytest.param({"variables": "{}"}, id="variables-not-an-array"),
+    pytest.param(
+        {"variables": "[" + ",".join([VARIABLE_ENTRY] * (MAX_VARIABLE_ENTRIES + 1)) + "]"},
+        id="variables-over-the-entry-cap",
+    ),
+    pytest.param(
+        {"variables": '["' + "v" * MAX_VARIABLES_BYTES + '"]'}, id="variables-over-the-byte-cap"
+    ),
+    pytest.param({"shared": 2}, id="shared-not-a-flag"),
+]
+
+
+def insert_row(connection: sqlite3.Connection, table: str, values: dict[str, object]) -> int:
+    columns = ", ".join(values)
+    placeholders = ", ".join(f":{name}" for name in values)
+    written = connection.execute(
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", values
+    ).lastrowid
+    assert written is not None
+    return written
+
+
+@pytest.fixture
+def parents(schema: sqlite3.Connection) -> dict[str, int]:
+    """Insert one stack and one template and return the id each source table refers to."""
+    environment = schema.execute(INSERT_ENVIRONMENT_HOST, (None, CREATED_STAMP, CREATED_STAMP))
+    stack = insert_row(
+        schema,
+        "stack",
+        {
+            "environment_id": environment.lastrowid,
+            "name": "web",
+            "kind": "compose",
+            "origin": "created",
+            "project_directory": "a" * 32,
+            "compose_file": "services: {}",
+            "compose_file_digest": "0" * 64,
+            "created_at": CREATED_STAMP,
+            "updated_at": CREATED_STAMP,
+        },
+    )
+    template = insert_row(schema, "custom_template", TEMPLATE)
+    return {STACK_SOURCE: stack, TEMPLATE_SOURCE: template}
+
+
+def insert_source(
+    connection: sqlite3.Connection, parents: dict[str, int], table: str, **overrides: object
+) -> int:
+    values = {PARENT_COLUMN[table]: parents[table], **GIT_SOURCE, **overrides}
+    return insert_row(connection, table, values)
+
+
+@pytest.mark.parametrize("table", GIT_SOURCE_TABLES)
+@pytest.mark.parametrize("overrides", VALID_GIT_SOURCES)
+def test_a_git_source_accepts_each_credential_shape_ref_kind_and_maximum_length(
+    schema: sqlite3.Connection, parents: dict[str, int], table: str, overrides: dict[str, object]
+) -> None:
+    row_id = insert_source(schema, parents, table, **overrides)
+
+    stored = schema.execute(f"SELECT ref_name FROM {table} WHERE id = ?", (row_id,)).fetchone()
+    assert stored[0] == overrides.get("ref_name", GIT_SOURCE["ref_name"])
+
+
+@pytest.mark.parametrize("table", GIT_SOURCE_TABLES)
+@pytest.mark.parametrize("overrides", INVALID_GIT_SOURCES)
+def test_a_git_source_rejects_a_value_outside_its_grammar_or_an_inconsistent_secret_shape(
+    schema: sqlite3.Connection, parents: dict[str, int], table: str, overrides: dict[str, object]
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):
+        insert_source(schema, parents, table, **overrides)
+
+
+@pytest.mark.parametrize("overrides", INVALID_STACK_COMMITS)
+def test_a_stack_git_source_rejects_a_remote_or_deployed_commit_that_is_not_40_lower_hex(
+    schema: sqlite3.Connection, parents: dict[str, int], overrides: dict[str, object]
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):
+        insert_source(schema, parents, STACK_SOURCE, **overrides)
+
+
+def test_a_stack_git_source_accepts_a_remote_and_a_deployed_commit(
+    schema: sqlite3.Connection, parents: dict[str, int]
+) -> None:
+    row_id = insert_source(
+        schema, parents, STACK_SOURCE, remote_commit=COMMIT, deployed_commit=COMMIT
+    )
+
+    stored = schema.execute(
+        "SELECT remote_commit, deployed_commit FROM stack_git_source WHERE id = ?", (row_id,)
+    ).fetchone()
+    assert tuple(stored) == (COMMIT, COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("table", "parent_table"),
+    [(STACK_SOURCE, "stack"), (TEMPLATE_SOURCE, "custom_template")],
+)
+def test_a_git_source_is_one_per_parent_and_is_removed_with_its_parent(
+    schema: sqlite3.Connection, parents: dict[str, int], table: str, parent_table: str
+) -> None:
+    insert_source(schema, parents, table)
+
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE constraint failed"):
+        insert_source(schema, parents, table)
+    schema.execute(f"DELETE FROM {parent_table} WHERE id = ?", (parents[table],))
+
+    assert schema.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_a_custom_template_takes_an_empty_description_no_variables_and_unshared_by_default(
+    schema: sqlite3.Connection,
+) -> None:
+    row_id = insert_row(schema, "custom_template", TEMPLATE)
+
+    stored = schema.execute(
+        "SELECT description, variables, shared FROM custom_template WHERE id = ?", (row_id,)
+    ).fetchone()
+    assert tuple(stored) == ("", "[]", 0)
+
+
+@pytest.mark.parametrize("overrides", VALID_TEMPLATES)
+def test_a_custom_template_accepts_each_kind_and_every_size_at_its_maximum(
+    schema: sqlite3.Connection, overrides: dict[str, object]
+) -> None:
+    row_id = insert_row(schema, "custom_template", {**TEMPLATE, **overrides})
+
+    stored = schema.execute("SELECT kind FROM custom_template WHERE id = ?", (row_id,)).fetchone()
+    assert stored[0] == overrides.get("kind", TEMPLATE["kind"])
+
+
+@pytest.mark.parametrize("overrides", INVALID_TEMPLATES)
+def test_a_custom_template_rejects_a_value_outside_its_limits(
+    schema: sqlite3.Connection, overrides: dict[str, object]
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):
+        insert_row(schema, "custom_template", {**TEMPLATE, **overrides})
+
+
+def test_a_custom_template_outlives_its_owner_with_no_owner(schema: sqlite3.Connection) -> None:
+    row_id = insert_row(schema, "custom_template", TEMPLATE)
+
+    schema.execute("DELETE FROM user WHERE id = ?", (USER_ID,))
+
+    owner = schema.execute(
+        "SELECT owner_user_id FROM custom_template WHERE id = ?", (row_id,)
+    ).fetchone()
+    assert tuple(owner) == (None,)

@@ -169,8 +169,20 @@ The panel carries one `NAME: value, value` line for each variable with choices, 
 - No file carries `privileged` or a host bind, whoever generates it. A standard user's file also omits the administrator-only keys, and the notice names them. Adding them back is refused by the [restrictions for standard users](Usage-Stacks-Compose-File#standard-user-restrictions).
 - The panel on the stack form carries the notice for the settings left out and the choices an environment variable offers. It has no notice for host name or interactive mode, which the file carries.
 
+## Custom templates
+
+A custom template is a stack file that a user keeps in dockmin, stored here or read from a Git repository. It is listed apart from the catalogue templates.
+
+| Item | Value |
+|---|---|
+| Opened from | `Custom templates` on this page |
+| Kinds | Compose stack and Swarm stack. No container templates |
+| Visibility | Private to its owner and administrators until an administrator shares it |
+| Details | [Custom templates](Operations-Templates-Custom) |
+
 ## See also
 
+- [Custom templates](Operations-Templates-Custom)
 - [Template catalogues](Administration-Template-Catalogues)
 - [Create a container](Usage-Containers-Create)
 - [Create a stack](Usage-Stacks-Compose-File#create-a-stack)

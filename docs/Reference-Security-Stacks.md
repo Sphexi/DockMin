@@ -49,6 +49,21 @@ Credentials, bases and output:
 | Binary | The buildx binary is held to the trust check of the Compose binary: owned by root or the dockmin user, writable by neither group nor others ([Buildx binary](Reference-Deployment#buildx-binary)) |
 | Output | Build output is scrubbed of secret values and of the data directory path, cut to 1 MiB, and never interpreted |
 
+## Git sources
+
+A Git-backed stack reads its Compose file and plain companion files from a repository ([Stacks from a repository](Usage-Stacks-Git)).
+
+| Item | Fact |
+|---|---|
+| Validation | The fetched file and files are checked as if pasted: the intake rules, the refused constructs, the collision checks and, for a standard user, the [restrictions for standard users](Usage-Stacks-Compose-File#standard-user-restrictions). A refusal stores nothing |
+| Who | Anyone who may create the stack. A fetch by a standard user runs under the same address policy as an administrator's |
+| Not followed | Symbolic links, submodules, Git LFS pointers and directories. A path outside the Compose file's directory is never read: a file is named by the reference rule |
+| Never read | Secret files and variable values. They stay in dockmin |
+| Automation | Redeploys only after the fetched file passes the same checks with the owner's authority. A refused file leaves the previous file stored |
+| Deploy | Nothing is deployed by a Pull or an edit of the source. A redeploy needs the user or an automation |
+| Token | One token for each stack source, sent only to the repository's own host and removed when the address changes ([Token rules](Usage-Stacks-Git#token-rules)) |
+| Remote text | Never stored or shown |
+
 ## Residual risk of builds
 
 A `RUN` step can do anything an unprivileged container with default capabilities and the default network can do on that host, while it runs. The controls below limit what else a build reaches.
