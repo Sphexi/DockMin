@@ -3,6 +3,7 @@
 import json
 import shutil
 import ssl
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -550,7 +551,7 @@ async def test_an_unreadable_stored_token_fails_the_refresh_with_a_named_reason(
     assert (event["result"], event["detail"]["reason"]) == ("failure", "credential_unreadable")
 
 
-def test_the_fake_remote_matches_the_real_client_and_the_builder_injects_trust() -> None:
+async def test_the_fake_remote_matches_the_real_client_and_the_builder_injects_trust() -> None:
     drift = conformance_drift(FakeGitRemote, GitRemote)
     context = no_trust_context()
     runtime = SimpleNamespace(clock=Clock())
@@ -565,18 +566,18 @@ def test_the_fake_remote_matches_the_real_client_and_the_builder_injects_trust()
     )
 
     snapshots = cast(LazyGitSnapshots, service._snapshots)
-    snapshots._build()
+    await snapshots._build()
     assert drift == []
     assert snapshots._remote._trust is context
 
 
-def test_building_the_services_reads_no_trust_store_and_a_missing_one_falls_back_to_none(
+async def test_building_reads_no_trust_store_and_the_first_fetch_reads_it_off_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads: list[str] = []
 
     def unavailable() -> ssl.SSLContext:
-        reads.append("read")
+        reads.append("loop" if threading.current_thread() is threading.main_thread() else "worker")
         raise SystemTrustUnavailable
 
     monkeypatch.setattr("app.services.git_sync.system_trust_context", unavailable)
@@ -587,7 +588,7 @@ def test_building_the_services_reads_no_trust_store_and_a_missing_one_falls_back
     )
     built = reads == []
     snapshots = cast(LazyGitSnapshots, service._snapshots)
-    snapshots._build()
+    await snapshots._build()
 
-    assert built and reads == ["read"]
+    assert built and reads == ["worker"]
     assert snapshots._remote._trust.cert_store_stats()["x509_ca"] == 0

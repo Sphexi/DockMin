@@ -7,6 +7,7 @@ import zlib
 from collections.abc import Generator, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
@@ -331,6 +332,10 @@ def _check_volumes(
     limits: StackLimits,
 ) -> tuple[VolumeSummary, ...]:
     order = [section.prefix for section in manifest.volumes]
+    ordinals = [_ordinal(prefix) for prefix in order]
+    # The importer reads the archive once and serves volumes by ascending index.
+    if any(later <= earlier for earlier, later in pairwise(ordinals)):
+        raise StackArchiveRefused("The archive's volumes are not in ascending order.")
     sections = {section.prefix: section.manifest for section in manifest.volumes}
     done: list[VolumeSummary] = []
     current: _Current | None = None

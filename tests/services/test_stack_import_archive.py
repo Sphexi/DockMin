@@ -267,3 +267,31 @@ async def test_the_member_and_byte_limits_apply_across_every_volume(tmp_path: Pa
         inspect_stack_archive(path, StackLimits(max_bytes=2))
 
     assert "more entries" in members.value.message and "size limit" in size.value.message
+
+
+def prefixes_swapped(members: Members) -> Members:
+    swap = {"volumes/0": "volumes/1", "volumes/1": "volumes/0"}
+    info, data = members[0]
+    document = json.loads(data)
+    for section in document["volumes"]:
+        section["prefix"] = swap.get(section["prefix"], section["prefix"])
+    raw = json.dumps(document).encode()
+    info.size = len(raw)
+    renamed: Members = [(info, raw)]
+    for member, content in members[1:]:
+        head, _, rest = member.name.partition("/")
+        index, _, tail = rest.partition("/")
+        prefix = f"{head}/{index}"
+        if prefix in swap:
+            member.name = f"{swap[prefix]}/{tail}" if tail else swap[prefix]
+        renamed.append((member, content))
+    return renamed
+
+
+async def test_an_archive_whose_volume_indexes_descend_is_refused(tmp_path: Path) -> None:
+    archive = edited(await build_archive(volumes=THREE_VOLUMES), prefixes_swapped)
+
+    with pytest.raises(StackArchiveRefused) as refused:
+        inspect_stack_archive(stored(tmp_path, archive))
+
+    assert "not in ascending order" in refused.value.message

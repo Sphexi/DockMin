@@ -5,6 +5,7 @@ import contextvars
 import random
 import sqlite3
 import threading
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
@@ -108,6 +109,43 @@ def _rollback_to(connection: sqlite3.Connection, name: str) -> None:
     connection.execute(f"RELEASE {name}")
 
 
+class WriteGate:
+    """Admit one writer of a database at a time per event loop.
+
+    Writers queue here rather than inside SQLite's busy handler, where each waiter would hold a
+    worker thread that the transaction holding the lock may need in order to commit.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._guard = threading.Lock()
+
+    @asynccontextmanager
+    async def held(self) -> AsyncIterator[None]:
+        """Hold the gate; sqlite3.OperationalError if it stays held past the timeout."""
+        lock = self._lock_for_loop()
+        try:
+            async with asyncio.timeout(self._timeout):
+                await lock.acquire()
+        except TimeoutError:
+            raise sqlite3.OperationalError("database is locked") from None
+        try:
+            yield
+        finally:
+            lock.release()
+
+    def _lock_for_loop(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._guard:
+            lock = self._locks.get(loop)
+            if lock is None:
+                lock = self._locks[loop] = asyncio.Lock()
+            return lock
+
+
 @dataclass(slots=True, eq=False)
 class _CommitHook:
     run: BeforeCommitHook
@@ -130,10 +168,12 @@ class Session:
         connection: sqlite3.Connection,
         executor: Executor | None = None,
         shared: dict[type, Any] | None = None,
+        write_gate: WriteGate | None = None,
     ) -> None:
         self._connection = connection
         self._executor = executor
         self.shared: dict[type, Any] = {} if shared is None else shared
+        self._write_gate = write_gate or WriteGate(DEFAULT_BUSY_TIMEOUT_MS / 1000)
         # Taken inside the worker so a cancelled await cannot let two statements overlap.
         self._lock = threading.Lock()
         self._in_transaction = False
@@ -172,7 +212,7 @@ class Session:
             cursor = connection.execute(sql, params)
             return WriteResult(cursor.rowcount, cursor.lastrowid)
 
-        return await self._run(work)
+        return await self._write(work)
 
     async def fetch_written(self, sql: str, params: Params = ()) -> sqlite3.Row | None:
         """Run a write statement with a RETURNING clause and return its first row, or None."""
@@ -182,7 +222,7 @@ class Session:
             rows: list[sqlite3.Row] = connection.execute(sql, params).fetchall()
             return rows[0] if rows else None
 
-        return await self._run(work)
+        return await self._write(work)
 
     @asynccontextmanager
     async def transaction(self, *, standalone: bool = False) -> AsyncIterator[None]:
@@ -205,34 +245,35 @@ class Session:
 
     @asynccontextmanager
     async def _write_transaction(self) -> AsyncIterator[None]:
-        # IMMEDIATE takes the write lock at BEGIN, so a busy database fails here.
-        begin = asyncio.ensure_future(
-            self._run(lambda connection: connection.execute("BEGIN IMMEDIATE"))
-        )
-        try:
-            await asyncio.shield(begin)
-        except asyncio.CancelledError:
-            await self._abandon_begin(begin)
-            raise
-        self._in_transaction = True
-        hooks: list[_CommitHook] = []
-        try:
-            yield
-            hooks = list(self._commit_hooks)
-            for hook in hooks:
-                await hook.run()
-        except BaseException:
-            await self._finish("ROLLBACK")
-            raise
-        try:
-            await self._finish("COMMIT")
-        except BaseException:
-            await self._discard_failed_commit()
-            raise
-        spent = [hook for hook in hooks if hook.once]
-        self._commit_hooks = [hook for hook in self._commit_hooks if hook not in spent]
-        for callback in list(self._commit_callbacks):
-            callback()
+        async with self._write_gate.held():
+            # IMMEDIATE takes the write lock at BEGIN, so a busy database fails here.
+            begin = asyncio.ensure_future(
+                self._run(lambda connection: connection.execute("BEGIN IMMEDIATE"))
+            )
+            try:
+                await asyncio.shield(begin)
+            except asyncio.CancelledError:
+                await self._abandon_begin(begin)
+                raise
+            self._in_transaction = True
+            hooks: list[_CommitHook] = []
+            try:
+                yield
+                hooks = list(self._commit_hooks)
+                for hook in hooks:
+                    await hook.run()
+            except BaseException:
+                await self._finish("ROLLBACK")
+                raise
+            try:
+                await self._finish("COMMIT")
+            except BaseException:
+                await self._discard_failed_commit()
+                raise
+            spent = [hook for hook in hooks if hook.once]
+            self._commit_hooks = [hook for hook in self._commit_hooks if hook not in spent]
+            for callback in list(self._commit_callbacks):
+                callback()
 
     def before_commit(self, hook: BeforeCommitHook, *, once: bool = False) -> Callable[[], None]:
         """Run hook inside each transaction whose block completes, just before COMMIT.
@@ -314,6 +355,12 @@ class Session:
 
         await asyncio.shield(work())
 
+    async def _write[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+        if self._in_transaction:
+            return await self._run(work)
+        async with self._write_gate.held():
+            return await self._run(work)
+
     async def _run[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
         def locked() -> T:
             with self._lock:
@@ -353,6 +400,7 @@ class Database:
         self._executor: ThreadPoolExecutor | None = None
         self._lock = threading.Lock()
         self._create_lock = threading.Lock()
+        self._write_gate = WriteGate(busy_timeout_ms / 1000)
 
     @property
     def closed(self) -> bool:
@@ -455,7 +503,7 @@ class Database:
             if self._closed:
                 raise DatabaseClosed("the database has been closed") from None
             raise
-        session = Session(connection, executor, self.shared)
+        session = Session(connection, executor, self.shared, self._write_gate)
         try:
             yield session
         finally:

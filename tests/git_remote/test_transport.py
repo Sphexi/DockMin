@@ -161,9 +161,18 @@ async def test_a_cross_origin_redirect_is_refused_while_a_credential_is_set() ->
         "http://git.example.test/moved/project.git/info/refs?service=git-upload-pack",
         "https://user@git.example.test/moved/project.git/info/refs?service=git-upload-pack",
         "https://git.example.test/elsewhere",
+        "https://git.example.test/moved/project.git/info/refs?service=git-receive-pack",
+        "https://git.example.test/moved/project.git/info/refs?x=service=git-upload-pack",
         "",
     ],
-    ids=["downgrade", "userinfo", "not-the-service-document", "empty"],
+    ids=[
+        "downgrade",
+        "userinfo",
+        "not-the-service-document",
+        "receive-pack",
+        "no-service",
+        "empty",
+    ],
 )
 async def test_a_redirect_that_leaves_https_or_the_service_document_is_refused(
     location: str,
@@ -171,6 +180,24 @@ async def test_a_redirect_that_leaves_https_or_the_service_document_is_refused(
     script = Script([redirect_response(location)])
 
     assert await refused_with(script, spec()) == "git_redirect_refused"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"{MOVED_DISCOVERY}&extra=1",
+        "https://git.example.test/moved/project.git/info/refs?extra=1&service=git-upload-pack",
+    ],
+    ids=["extra-after", "extra-before"],
+)
+async def test_a_redirect_with_more_query_parameters_moves_the_address_without_them(
+    location: str,
+) -> None:
+    script = Script([redirect_response(location), ok()])
+
+    http, _ = await discover(script, spec())
+
+    assert http.base_url == "https://git.example.test/moved/project.git"
 
 
 async def test_a_post_that_is_redirected_is_refused() -> None:

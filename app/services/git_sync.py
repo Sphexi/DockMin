@@ -1,5 +1,6 @@
 """The Git side of automated stack syncs: fetch slots, a lazily built fetcher, fetch failures."""
 
+import asyncio
 import ssl
 from contextlib import AbstractAsyncContextManager
 from typing import Final, Protocol, cast
@@ -43,22 +44,24 @@ class LazyGitSnapshots(GitSnapshots):
         self._built = False
 
     async def resolve(self, spec: GitSourceSpec, *, user_id: int) -> str:
-        self._build()
+        await self._build()
         return await super().resolve(spec, user_id=user_id)
 
     async def _fetch(self, spec: GitSourceSpec, user_id: int, compose_path: str) -> FetchedFiles:
-        self._build()
+        await self._build()
         return await super()._fetch(spec, user_id, compose_path)
 
-    def _build(self) -> None:
+    async def _build(self) -> None:
         if self._built:
             return
         trust = self._trust
         if trust is None:
             try:
-                trust = system_trust_context()
+                trust = await asyncio.to_thread(system_trust_context)
             except SystemTrustUnavailable:
                 trust = no_trust_context()
+        if self._built:
+            return
         self._remote = GitRemote(trust=trust)
         self._built = True
 

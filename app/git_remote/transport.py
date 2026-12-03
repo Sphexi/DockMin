@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Final, Self
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -32,6 +32,12 @@ class Reply:
     url: str
     content_type: str
     body: bytes
+
+
+def _repository_base(discovery_url: str) -> str:
+    parts = urlsplit(discovery_url)
+    path = parts.path.removesuffix("/info/refs").rstrip("/")
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 def origin_of(url: str) -> Origin:
@@ -139,7 +145,7 @@ class GitHttp:
                 "GET", url, None, headers, max_bytes, timeout, follow=True
             )
             if reply is not None:
-                self._base = reply.url.removesuffix(suffix).rstrip("/")
+                self._base = _repository_base(reply.url)
                 return reply
             url = self._redirect_target(url, location or "")
         raise GitFailure("git_too_many_redirects")
@@ -167,7 +173,9 @@ class GitHttp:
             raise GitFailure("git_redirect_refused")
         if self._authorization is not None and origin_of(target) != self._origin:
             raise GitFailure("git_redirect_refused")
-        if not urlsplit(target).path.endswith("/info/refs") or "service=" not in target:
+        parts = urlsplit(target)
+        service = parse_qs(parts.query).get("service")
+        if not parts.path.endswith("/info/refs") or service != ["git-upload-pack"]:
             raise GitFailure("git_redirect_refused")
         return target
 
