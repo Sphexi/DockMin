@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
+## 0.4.6 - 2026-12-06
+
+### Fixed
+
+- An update from `Administration > Instance` to the tag dockmin already runs, such as `latest` at a new digest, starts the update helper. It was abandoned as `plan_failed` after both pulls on Engines that drop the running image's registry digest when its tag moves. The `update_plan_failed` log line carries the refusal `reason`. [Administration-Instance-Self-Update](https://github.com/Sphexi/DockMin/wiki/Administration-Instance-Self-Update).
+
 ## 0.4.5 - 2026-12-06
 
 ### Added
