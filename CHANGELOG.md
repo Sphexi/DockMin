@@ -2,7 +2,7 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.5 - 2026-12-06
 
 ### Added
 
@@ -51,6 +51,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - A build context archive is read with its own tar reader. One entry may carry at most 16 metadata headers and 1 MiB of them, and a longer chain is refused as `header_too_large` instead of ending the read with an internal error. A global pax header that sets `path`, `linkpath` or `size` is refused. [Troubleshooting-Stacks-Builds](https://github.com/Sphexi/DockMin/wiki/Troubleshooting-Stacks-Builds).
 - A Swarm stack redeploy no longer sends a service again because its file sets a partial `restart_policy` or `update_config`: an omitted key equal to Docker's default counts as unchanged. A job service was run again by that send.
 - A completed global job shows `{N} completed` in place of `{N} of 0 completed`.
+- Database writes queue inside dockmin rather than in SQLite's busy handler. More than 32 concurrent writes no longer stall the transaction holding the lock and fail as `database is locked`.
+- A container or stack import whose manifest lists volumes out of ascending index order is refused at review. Such an archive previously imported a volume empty and reported success, or failed partway through the import.
+- A Git discovery redirect whose address carries query parameters besides `service=git-upload-pack` is followed. A redirect without that parameter is refused.
 
 ## 0.4.4 - 2026-11-27
 
