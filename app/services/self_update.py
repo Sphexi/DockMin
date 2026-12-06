@@ -264,12 +264,18 @@ def stop_timeout_of(configured: int | None) -> int:
 
 
 async def read_own_container(
-    client: EngineClient, *, container_id: str, socket_path: str, data_dir: Path
+    client: EngineClient,
+    *,
+    container_id: str,
+    socket_path: str,
+    data_dir: Path,
+    known_digest: str | None = None,
 ) -> OwnContainer:
     """Read the container and its image and apply every refusal that needs the Engine.
 
     Raises UpdateRefused. The container is requested by id and refused unless the Engine
-    answers with exactly that id.
+    answers with exactly that id. `known_digest` stands in for the image's digest when the
+    image no longer carries one.
     """
     try:
         inspected = await client.containers.inspect(container_id)
@@ -288,8 +294,10 @@ async def read_own_container(
         image = None
     except EngineError:
         raise UpdateRefused("container_unreadable") from None
-    digest = reference.digest or next(
-        iter(digests_for(image.repo_digests if image else [], reference.repository)), None
+    digest = (
+        reference.digest
+        or next(iter(digests_for(image.repo_digests if image else [], reference.repository)), None)
+        or (known_digest if image is not None else None)
     )
     if digest is None:
         raise UpdateRefused("no_digest")
@@ -378,6 +386,7 @@ class UpdateJob:
     environment_id: int
     container_id: str
     container_name: str
+    current_digest: str
     target_reference: str
     helper_reference: str
     target_digest: str
@@ -978,8 +987,14 @@ class UpdateDispatcher:
         data_dir: Path = state.settings.data_dir
         try:
             client, socket_path = await self._home(job.environment_id)
+            # Pulling the running tag moves it, and on some Engines its digest, off the running
+            # image. The container id is fixed, so its image is still the one the request checked.
             own = await read_own_container(
-                client, container_id=job.container_id, socket_path=socket_path, data_dir=data_dir
+                client,
+                container_id=job.container_id,
+                socket_path=socket_path,
+                data_dir=data_dir,
+                known_digest=job.current_digest,
             )
             info = await client.system.info()
             defaults = DaemonDefaults(
@@ -1027,7 +1042,11 @@ class UpdateDispatcher:
         except Exception as error:
             logger.warning(
                 "update_plan_failed",
-                extra={"update_id": job.update_id, "error": type(error).__name__},
+                extra={
+                    "update_id": job.update_id,
+                    "error": type(error).__name__,
+                    "reason": error.reason if isinstance(error, UpdateRefused) else None,
+                },
             )
             raise _Abandon("plan_failed") from None
         return client, own, helper_image_id

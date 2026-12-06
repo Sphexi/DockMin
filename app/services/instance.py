@@ -946,6 +946,7 @@ class InstanceService:
             environment_id=environment_id,
             container_id=own.container_id,
             container_name=own.name,
+            current_digest=own.digest,
             target_reference=f"{name}:{review.target_tag}",
             helper_reference=f"{name}{HELPER_SUFFIX}:{review.target_tag}",
             target_digest=digests[0],

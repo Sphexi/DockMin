@@ -24,10 +24,13 @@ from tests.updater.hosting import (
     PORT_BINDINGS,
     REPOSITORY,
     RESTART_POLICY,
+    RUNNING_ID,
+    RUNNING_TAG,
     SELF_LABELS,
     SOCKET_PATH,
     STOP_TIMEOUT,
     SWEEP_ID,
+    TARGET_DIGEST,
     TARGET_ID,
     TARGET_IMAGE,
     TARGET_TAG,
@@ -137,6 +140,26 @@ class TestRequest:
             f"{HELPER_REPOSITORY}:{TARGET_TAG}",
         ]
         assert created["Image"] == HELPER_ID
+        assert [(b.image, b.image_id) for b in selfhost.helpers()] == [(HELPER_ID, HELPER_ID)]
+
+    async def test_an_update_of_the_running_tag_starts_the_helper_when_the_pull_strips_its_digest(
+        self, admin_client: AsyncClient, selfhost: Hosting, registry: Registry
+    ) -> None:
+        registry.same_tag_digest = TARGET_DIGEST
+        running_image = selfhost.host.image_store[RUNNING_ID]
+
+        async def strip_running_digest() -> None:
+            running_image["RepoDigests"].clear()
+
+        selfhost.on_pull.append(strip_running_digest)
+        selfhost.dispatcher()
+        page = await confirmation(admin_client, RUNNING_TAG)
+
+        response = await request_update(admin_client, page, target_tag=RUNNING_TAG)
+        final = await reaches(selfhost.app, update_id_of(response), "handed_over", "abandoned")
+
+        assert (final.phase, final.reason) == ("handed_over", None)
+        assert selfhost.pulled[0] == f"{REPOSITORY}:{RUNNING_TAG}"
         assert [(b.image, b.image_id) for b in selfhost.helpers()] == [(HELPER_ID, HELPER_ID)]
 
     async def test_the_helper_gets_the_socket_the_data_volume_the_group_and_no_extra_privilege(
