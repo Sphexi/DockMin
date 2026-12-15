@@ -91,10 +91,11 @@ class StoredGitSource:
 
 @dataclass(frozen=True, slots=True)
 class StoredStackGitSource(StoredGitSource):
-    """The source of one stack, with the remote and deployed commits."""
+    """The source of one stack, its remote and deployed commits, and who last set it."""
 
     remote_commit: str | None
     deployed_commit: str | None
+    set_by_user_id: int | None = None
 
     @property
     def stack_id(self) -> int:
@@ -277,17 +278,27 @@ class StackGitSourceRepository(GitSourceRepository[StoredStackGitSource]):
     _entity = "stack git source"
     _secret = _SECRET
     _derived = _DERIVED
-    _columns = f"{_COMMON_COLUMNS}, stack_id, remote_commit, deployed_commit"
+    _columns = f"{_COMMON_COLUMNS}, stack_id, remote_commit, deployed_commit, set_by_user_id"
 
     def _map_row(self, row: sqlite3.Row) -> StoredStackGitSource:
         return StoredStackGitSource(
             **self._common(row),
             remote_commit=row["remote_commit"],
             deployed_commit=row["deployed_commit"],
+            set_by_user_id=row["set_by_user_id"],
         )
 
     def _cleared_check(self) -> dict[str, Any]:
-        return {"remote_commit": None}
+        # An edit forgets who set the source, so a caller that omits record_setter fails closed.
+        return {"remote_commit": None, "set_by_user_id": None}
+
+    async def record_setter(self, stack_id: int, user_id: int) -> bool:
+        """Record who set the source; the row's updated_at is left alone."""
+        result = await self._execute(
+            "UPDATE stack_git_source SET set_by_user_id = ? WHERE stack_id = ?",
+            (user_id, stack_id),
+        )
+        return result.rowcount > 0
 
     async def record_check(
         self, stack_id: int, *, remote_commit: str | None, code: str | None

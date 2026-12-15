@@ -111,7 +111,8 @@ Viewing a stack needs sight of the environment ([Environments](Usage-Environment
 | List | Every stack and every unmanaged project | Stacks they may see. No unmanaged projects | Same |
 | Stack page, logs | Yes | Read access to the stack. Each container follows its own visibility. Logs come from the containers the user may read logs of | Same |
 | Check a new file, create | Yes | Create access in the environment | Refused |
-| Check a changed file, save | Yes | Write access to the stack | Refused |
+| Check a changed file | Yes | Write access to the stack | Refused |
+| Save a changed file or variables | Yes | Write access to the stack and to every container of the project | Refused |
 | Add, edit or remove a file | Yes | Write access to the stack and to every container of the project | Refused |
 | Add, replace or remove a build context | Yes | Refused | Refused |
 | Redeploy, start, stop, restart, remove | Yes | Write access to the stack and to every container of the project. A stack with a `build` section cannot be redeployed | Refused |
@@ -131,7 +132,7 @@ Compose acts on every container that carries the project label, whatever its own
 
 | Rule | Value |
 |---|---|
-| Standard user: add, edit or remove a file, redeploy, start, stop, restart, remove | Refused unless every container of the project is visible and writable to the user: `You cannot change every container in this stack.`. The page reads `You cannot change every container of this stack` |
+| Standard user: save, pull, add, edit or remove a file, redeploy, start, stop, restart, remove | Refused unless every container of the project is visible and writable to the user: `You cannot change every container in this stack.`. The page reads `You cannot change every container of this stack` |
 | Any user | Refused as busy while an action runs on any container of the project ([Locks and busy](Usage-Stacks-Deploy#locks-and-busy)) |
 | Administrators | Not restricted |
 

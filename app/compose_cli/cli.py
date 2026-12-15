@@ -45,6 +45,9 @@ from app.netcheck import Resolver, system_resolver
 logger = get_logger(__name__)
 
 MUTATION_SLOT_WAIT_SECONDS: Final = 30.0
+HOST_SLOTS: Final = 4
+# For commands that contact no Docker host, so a slow host cannot hold up a file check.
+OFFLINE_SLOTS: Final = 2
 MIN_MUTATION_SECONDS: Final = 1.0
 VERSION_TIMEOUT_SECONDS: Final = 10.0
 CONFIG_TIMEOUT_SECONDS: Final = 30.0
@@ -154,7 +157,8 @@ class ComposeCli:
         binary: ComposeBinary,
         *,
         work_base: Path,
-        slots: int = 4,
+        slots: int = HOST_SLOTS,
+        offline_slots: int = OFFLINE_SLOTS,
         operation_timeout: float = 600.0,
         resolver: Resolver = system_resolver,
     ) -> None:
@@ -163,6 +167,7 @@ class ComposeCli:
         self._resolver = resolver
         self._work_base = work_base
         self._slots = asyncio.Semaphore(slots)
+        self._offline_slots = asyncio.Semaphore(offline_slots)
         self._data_dir_pattern = _data_dir_pattern(work_base.parent)
 
     @property
@@ -181,7 +186,7 @@ class ComposeCli:
                 stdout_cap=MAX_STDOUT_BYTES,
                 command=VERSION_TAIL,
             )
-            async with self.slot(None):
+            async with self.slot(None, offline=True):
                 completed = await run(self.binary, invocation, scrub=self.strip_data_dir)
         if completed.exit_code != 0:
             raise ComposeCommandFailed(
@@ -208,7 +213,7 @@ class ComposeCli:
                 stdout_cap=MAX_STDOUT_BYTES,
                 command=MERGE_TAIL,
             )
-            async with self.slot(None):
+            async with self.slot(None, offline=True):
                 completed = await run(self.binary, invocation, scrub=self.strip_data_dir)
         if completed.exit_code != 0:
             raise ComposeCommandFailed(
@@ -243,8 +248,7 @@ class ComposeCli:
                 variables,
                 {name: item.content for name, item in numbered},
             )
-            for value in project.sensitive:
-                scrubber.register_secret(value)
+            scrubber.register_secrets(project.sensitive)
             effective = (
                 replace(project, extra_files=(*project.extra_files, workdir / SOURCES_FILE))
                 if document is not None
@@ -257,20 +261,24 @@ class ComposeCli:
         return self._data_dir_pattern.sub(DATA_PLACEHOLDER, text)
 
     @asynccontextmanager
-    async def slot(self, wait: float | None) -> AsyncIterator[None]:
-        """Hold one of the process slots; raise ComposeBusy when wait seconds pass without one."""
+    async def slot(self, wait: float | None, *, offline: bool = False) -> AsyncIterator[None]:
+        """Hold a process slot; raise ComposeBusy when wait seconds pass without one.
+
+        `offline` takes it from the slots kept for commands that contact no Docker host.
+        """
+        slots = self._offline_slots if offline else self._slots
         if wait is None:
-            await self._slots.acquire()
+            await slots.acquire()
         else:
             try:
                 async with asyncio.timeout(wait):
-                    await self._slots.acquire()
+                    await slots.acquire()
             except TimeoutError:
                 raise ComposeBusy from None
         try:
             yield
         finally:
-            self._slots.release()
+            slots.release()
 
     @asynccontextmanager
     async def _workdir(
@@ -310,7 +318,11 @@ class ComposeRun:
     async def config(self, *, slot_wait: float | None = None) -> ResolvedProject:
         """Resolve the project with every profile enabled."""
         completed = await self._read(
-            CONFIG_TAIL, CONFIG_TIMEOUT_SECONDS, all_profiles=True, slot_wait=slot_wait
+            CONFIG_TAIL,
+            CONFIG_TIMEOUT_SECONDS,
+            all_profiles=True,
+            slot_wait=slot_wait,
+            offline=True,
         )
         return await asyncio.to_thread(parse_config, completed.stdout)
 
@@ -396,6 +408,7 @@ class ComposeRun:
         *,
         all_profiles: bool = False,
         slot_wait: float | None = None,
+        offline: bool = False,
     ) -> Completed:
         return await self._execute(
             tail,
@@ -405,6 +418,7 @@ class ComposeRun:
             slot_wait=slot_wait,
             on_event=None,
             on_start=None,
+            offline=offline,
         )
 
     async def _execute(
@@ -417,6 +431,7 @@ class ComposeRun:
         slot_wait: float | None,
         on_event: Callable[[ProgressEvent], None] | None,
         on_start: Callable[[], None] | None,
+        offline: bool = False,
     ) -> Completed:
         invocation = Invocation(
             argv=build_argv(
@@ -435,7 +450,7 @@ class ComposeRun:
         command = " ".join(tail)
         started = time.monotonic()
         try:
-            async with self._cli.slot(slot_wait):
+            async with self._cli.slot(slot_wait, offline=offline):
                 if on_start is not None:
                     on_start()
                 completed = await run(

@@ -58,7 +58,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 
 | Action | Written when |
 |---|---|
-| `stack_git_source_updated` | Edit source. None when nothing changed |
+| `stack_git_source_updated` | Edit source. None when nothing changed, unless an administrator saves a source another user set |
 | `stack_git_source_removed` | Detach from the repository |
 
 | Written by | When | Detail keys |
@@ -79,6 +79,8 @@ Every operation writes one row for success and for failure, with the stack's nam
 |---|---|
 | `changed` | `stack_git_source_updated`: the names of the changed fields (`repository`, `ref_kind`, `ref`, `compose_path`), comma-separated |
 | `repository`, `ref_kind`, `ref`, `compose_path` | `stack_git_source_updated`: the values after the edit. `stack_git_source_removed`: `repository` |
+| `source_confirmed` | `stack_git_source_updated`: `true` when an administrator saved an unchanged source that another user set |
+| `source_set_by` | `stack_redeployed` by a sync: the role the source counts as set by, `administrator`, `standard` or `unknown` |
 | `ref_kind_before`, `ref_before` | `stack_git_source_updated`: the previous values, when the ref kind or the ref changed |
 | `credential_changed`, `credential_cleared` | `stack_git_source_updated`: whether a token or user name was set, and whether the stored token was dropped because the repository host changed. Never the token |
 | `stored_commit` | `stack_git_source_removed`: the commit whose files the stack keeps |

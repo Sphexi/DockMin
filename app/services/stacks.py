@@ -22,6 +22,7 @@ from app.db.repositories.stack import (
     StackStatus,
     StackVariableError,
     StoredStack,
+    VariableWrite,
 )
 from app.db.repositories.stack_build_context import ContextWrite
 from app.db.repositories.stack_dismissal import StackDismissalRepository
@@ -485,6 +486,7 @@ class StackService:
         name: str,
         *,
         expected_file_digest: str,
+        expected_inputs_digest: str | None = None,
         compose_text: str | None = None,
         variables: Sequence[VariableInput] | None = None,
     ) -> StackUpdated:
@@ -492,7 +494,8 @@ class StackService:
 
         A None file or variable set keeps what is stored. The candidate is validated, `config`
         included, so a file that could not deploy cannot be saved. `expected_file_digest` is the
-        stored file's digest when the edit began; ChangedSinceReview when it no longer is.
+        stored file's digest when the edit began; ChangedSinceReview when it no longer is. The
+        authorisation and the inputs digest binding are those of `write_file`.
         """
         audit = current_audit()
         with named_reasons():
@@ -508,6 +511,8 @@ class StackService:
                 row = await self._runner.reread(environment_id, row.name)
                 if row.compose_file_digest != expected_file_digest:
                     raise ChangedSinceReview
+                self._require_inputs(row, expected_inputs_digest)
+                await self.require_writable_project(actor, row, client)
                 if (
                     compose_text is not None
                     and compose_text != row.compose_file
@@ -543,9 +548,8 @@ class StackService:
                         in_transaction,
                         self._db,
                         partial(
-                            store_update,
-                            self._stacks,
-                            self._environments,
+                            self._store_update,
+                            actor,
                             environment,
                             row,
                             text=text,
@@ -599,7 +603,7 @@ class StackService:
             async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
                 row = await self._runner.reread(environment_id, row.name)
                 self._require_inputs(row, expected_inputs_digest)
-                await self._require_writable_project(actor, row, client)
+                await self.require_writable_project(actor, row, client)
                 if await self._git.get(row.id) is not None and not await self._is_secret_file(
                     row, checked, secret
                 ):
@@ -634,13 +638,48 @@ class StackService:
                     partial(
                         in_transaction,
                         self._db,
-                        partial(self._store_file, environment, row, checked, text, secret),
+                        partial(self._store_file, actor, environment, row, checked, text, secret),
                     )
                 )
         return file_view(stored, uses.get(checked, ()))
 
+    async def _store_update(
+        self,
+        actor: Principal,
+        environment: Environment,
+        row: StoredStack,
+        *,
+        text: str,
+        writes: Sequence[VariableWrite] | None,
+        compose_digest: str,
+        compose_version: str,
+    ) -> StackUpdated:
+        stored = await store_update(
+            self._stacks,
+            self._environments,
+            environment,
+            row,
+            text=text,
+            writes=writes,
+            compose_digest=compose_digest,
+            compose_version=compose_version,
+        )
+        if stored.changed:
+            await self._inputs_changed_by(actor, row)
+        return stored
+
+    async def _inputs_changed_by(self, actor: Principal, row: StoredStack) -> None:
+        """Count a Git source as set by anyone but an administrator who changes what feeds it.
+
+        The repository's file reads these variables and files, so its content is no longer only
+        what the administrator who set the source reviewed. No effect without a Git source.
+        """
+        if not actor.is_administrator:
+            await self._git.record_setter(row.id, actor.user_id)
+
     async def _store_file(
         self,
+        actor: Principal,
         environment: Environment,
         row: StoredStack,
         name: str,
@@ -648,6 +687,7 @@ class StackService:
         secret: bool,
     ) -> StoredFile:
         stored = await self._put_file(row.id, name, content, secret)
+        await self._inputs_changed_by(actor, row)
         await self._environments.record_compose_version(environment.id, self._runner.version_text())
         current_audit().detail["compose_version"] = self._runner.version_text()
         return stored
@@ -687,7 +727,7 @@ class StackService:
             async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
                 row = await self._runner.reread(environment_id, row.name)
                 self._require_inputs(row, expected_inputs_digest)
-                await self._require_writable_project(actor, row, client)
+                await self.require_writable_project(actor, row, client)
                 items = await self._stacks.files.files(row.id)
                 found = next((item for item in items if item.name == file), None)
                 if found is None:
@@ -725,13 +765,16 @@ class StackService:
                     partial(
                         in_transaction,
                         self._db,
-                        partial(self._delete_file, environment, row, file),
+                        partial(self._delete_file, actor, environment, row, file),
                     )
                 )
 
-    async def _delete_file(self, environment: Environment, row: StoredStack, name: str) -> None:
+    async def _delete_file(
+        self, actor: Principal, environment: Environment, row: StoredStack, name: str
+    ) -> None:
         if not await self._stacks.files.delete_file(row.id, name):
             raise ResourceNotFound("not found")
+        await self._inputs_changed_by(actor, row)
         await self._environments.record_compose_version(environment.id, self._runner.version_text())
         current_audit().detail["compose_version"] = self._runner.version_text()
 
@@ -746,7 +789,7 @@ class StackService:
         if expected is not None and (row.inputs_digest or "") != expected:
             raise ChangedSinceReview
 
-    async def _require_writable_project(
+    async def require_writable_project(
         self, actor: Principal, row: StoredStack, client: EngineClient
     ) -> None:
         """Refuse a standard user unless every project container is theirs to change."""

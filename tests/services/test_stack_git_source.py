@@ -45,6 +45,7 @@ SAME_HOST_OTHER_PATH = "https://git.example.test/team/fork.git"
 async def git_stack(rig: Rig, *, token: str | None = None, username: str | None = None) -> int:
     created = await rig.services.actions.create(ADMIN, ENV_A, name=SHOP, compose_text=SIMPLE)
     await make_git_backed(rig)
+    await sources(rig).record_setter(created.stack_id, ADMIN.user_id)
     await stacks(rig).files.put_file(created.stack_id, PLAIN_FILE, content=FILE_BODY, secret=False)
     if token is not None:
         edited = GitSourceFields(REPOSITORY, "branch", BRANCH, COMPOSE_PATH, username)

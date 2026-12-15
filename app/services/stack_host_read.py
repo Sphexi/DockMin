@@ -10,7 +10,7 @@ from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, NotFound
 from app.docker_engine.models import ContainerSummary
 from app.self_identity import SelfIdentitySource, no_identity
-from app.services.access import canonical_stack_key
+from app.services.access import SWARM_NAMESPACE_LABEL, canonical_stack_key
 from app.services.activity import (
     ActivityRecorder,
     Arguments,
@@ -27,10 +27,20 @@ from app.services.host_files import HostFileReader
 from app.services.host_objects import audited_client, hold_all
 from app.services.object_inspector import EngineObjectInspector, unavailable_from
 from app.services.object_locks import LockHolder, ObjectLockRegistry
-from app.services.stack_common import declared_service_images
+from app.services.stack_common import (
+    concurrent,
+    declared_service_images,
+    read_labelled_names,
+    swarm_namespaces_apply,
+)
 from app.services.stack_deploy import StackRejected, in_project
 from app.services.stack_document import ComposeDocumentRejected, swarm_stack_name
-from app.services.stack_queries import StackQueryService, read_project_containers, stack_key
+from app.services.stack_queries import (
+    StackQueryService,
+    host_projects,
+    read_project_containers,
+    stack_key,
+)
 from app.services.stack_read_result import (
     HostReadResult,
     NeedsFile,
@@ -43,9 +53,9 @@ from app.services.stack_views import checked_name
 from app.services.swarm_gate import require_swarm
 from app.services.swarm_stack_plan import SwarmStackPlanner
 from app.services.swarm_stack_reconstruct import reconstruct_stack
-from app.services.swarm_stacks import read_namespace
+from app.services.swarm_stacks import NamespaceMembers, read_namespace, read_namespaces
 
-__all__ = ["HostReadReport", "StackHostReader"]
+__all__ = ["HostListing", "HostReadReport", "StackHostReader"]
 
 ONEOFF_LABEL: Final = "com.docker.compose.oneoff"
 NUMBER_LABEL: Final = "com.docker.compose.container-number"
@@ -75,6 +85,20 @@ class HostReadReport:
     def result(self) -> HostReadResult | None:
         """Return the prepared stack, or None when a file is still needed."""
         return self.outcome if isinstance(self.outcome, HostReadResult) else None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class HostListing:
+    """What a host held when a review began, shared by the read of every stack in it.
+
+    `containers` are those of every Compose project; `projects` and `namespaces` are the folded
+    names in use.
+    """
+
+    containers: tuple[ContainerSummary, ...]
+    projects: frozenset[str]
+    namespaces: frozenset[str]
+    members: Mapping[str, NamespaceMembers]
 
 
 def _project_target(arguments: Arguments) -> str | None:
@@ -116,6 +140,31 @@ class StackHostReader:
         self._poke = poke
         self._self_identity = self_identity or no_identity
 
+    async def listing(self, actor: Principal, environment_id: int) -> HostListing:
+        """Read once what the read of every stack on the host needs, and sweep old helpers.
+
+        The unavailable and list-too-large errors rather than a partial answer.
+        """
+        await self._authoriser.require_environment(actor, environment_id)
+        require_administrator(actor)
+        environment = await self._hosts.environment(environment_id)
+        client = await self._hosts.client(environment_id)
+        members: Mapping[str, NamespaceMembers] = {}
+        namespaces: frozenset[str] = frozenset()
+        try:
+            await HostFileReader(client).remove_leftovers()
+            async with concurrent() as group:
+                containers = group.create_task(read_project_containers(client))
+                projects = group.create_task(host_projects(client, namespaces=False))
+            if swarm_namespaces_apply(environment):
+                members = await read_namespaces(client, environment_id, self._poke)
+                namespaces = frozenset(members) | await read_labelled_names(
+                    client, [SWARM_NAMESPACE_LABEL], network_labels=[]
+                )
+        except EngineError as error:
+            raise unavailable_from(error) from None
+        return HostListing(tuple(containers.result()), projects.result(), namespaces, members)
+
     @audited(
         action="stack_files_read",
         target_type="stack",
@@ -123,7 +172,12 @@ class StackHostReader:
         environment_id=environment_argument,
     )
     async def read_compose(
-        self, actor: Principal, environment_id: int, project: str
+        self,
+        actor: Principal,
+        environment_id: int,
+        project: str,
+        *,
+        listing: HostListing | None = None,
     ) -> HostReadReport:
         """Read an unmanaged project's files from its host, or write a file from its containers.
 
@@ -141,22 +195,35 @@ class StackHostReader:
             client = await audited_client(self._hosts, environment_id)
             holder = LockHolder(UserActor.of(actor), actor.username, "read")
             async with hold_all(self._locks, [stack_key(environment_id, name)], holder):
-                await self._queries.require_adoptable(environment_id, name, client)
-                report = await self._compose_report(actor, environment_id, name, client)
+                await self._queries.require_adoptable(
+                    environment_id,
+                    name,
+                    client,
+                    projects=None if listing is None else listing.projects,
+                    namespaces=None if listing is None else listing.namespaces,
+                )
+                report = await self._compose_report(actor, environment_id, name, client, listing)
         self._record(report, "compose")
         return report
 
     async def _compose_report(
-        self, actor: Principal, environment_id: int, name: str, client: EngineClient
+        self,
+        actor: Principal,
+        environment_id: int,
+        name: str,
+        client: EngineClient,
+        listing: HostListing | None,
     ) -> HostReadReport:
         key = canonical_stack_key(name)
-        containers = [c for c in await read_project_containers(client) if in_project(c.labels, key)]
+        listed = await read_project_containers(client) if listing is None else listing.containers
+        containers = [c for c in listed if in_project(c.labels, key)]
         identity = self._self_identity()
         try:
             if identity.mounts_unknown(environment_id):
                 attempt = FilesRead(NeedsFile("identity_unverified", "self_identity"))
             else:
-                attempt = await ComposeFileReader(HostFileReader(client), self._merge).read(
+                reader = HostFileReader(client, sweep=listing is None)
+                attempt = await ComposeFileReader(reader, self._merge).read(
                     actor,
                     name,
                     containers,
@@ -188,7 +255,10 @@ class StackHostReader:
         documents: list[Mapping[str, Any]] = []
         for members in groups.values():
             members.sort(key=_order)
-            first = await client.containers.inspect_document(members[0].id)
+            try:
+                first = await client.containers.inspect_document(members[0].id)
+            except NotFound:
+                return NeedsFile("inspect_mismatch", SERVICE_LABEL)
             if first.get("Id") != members[0].id:
                 return NeedsFile("inspect_mismatch", SERVICE_LABEL)
             documents.append(first)
@@ -211,7 +281,12 @@ class StackHostReader:
         environment_id=environment_argument,
     )
     async def read_swarm(
-        self, actor: Principal, environment_id: int, namespace: str
+        self,
+        actor: Principal,
+        environment_id: int,
+        namespace: str,
+        *,
+        listing: HostListing | None = None,
     ) -> HostReadReport:
         """Reconstruct an unmanaged namespace's file from the cluster's specs; nothing changes."""
         audit = current_audit()
@@ -223,9 +298,21 @@ class StackHostReader:
             client = await audited_client(self._hosts, environment_id)
             holder = LockHolder(UserActor.of(actor), actor.username, "read")
             async with hold_all(self._locks, [stack_key(environment_id, name)], holder):
-                await self._planner.require_adoptable(environment_id, name, client)
+                key = canonical_stack_key(name)
+                members = None
+                if listing is not None:
+                    members = listing.members.get(key, NamespaceMembers())
+                await self._planner.require_adoptable(
+                    environment_id,
+                    name,
+                    client,
+                    projects=None if listing is None else listing.projects,
+                    members=members,
+                )
                 try:
-                    outcome = await self._reconstructed(environment_id, name, client)
+                    if members is None:
+                        members = await read_namespace(client, environment_id, self._poke, key)
+                    outcome = await self._reconstructed(name, client, members)
                 except EngineError as error:
                     raise unavailable_from(error) from None
         report = _report(name, outcome, FilesRead(outcome), None)
@@ -233,19 +320,23 @@ class StackHostReader:
         return report
 
     async def _reconstructed(
-        self, environment_id: int, name: str, client: EngineClient
+        self, name: str, client: EngineClient, members: NamespaceMembers
     ) -> ReadOutcome:
-        key = canonical_stack_key(name)
-        members = await read_namespace(client, environment_id, self._poke, key)
         services: list[dict[str, Any]] = []
         for service in members.services:
-            document = await client.swarm_services.document(service.id)
+            try:
+                document = await client.swarm_services.document(service.id)
+            except NotFound:
+                return NeedsFile("inspect_mismatch", "services")
             if document.id != service.id:
                 return NeedsFile("inspect_mismatch", "services")
             services.append({"ID": document.id, "Spec": document.spec})
         configs: list[dict[str, Any]] = []
         for config in members.configs:
-            held = await client.swarm_configs.inspect(config.id)
+            try:
+                held = await client.swarm_configs.inspect(config.id)
+            except NotFound:
+                return NeedsFile("inspect_mismatch", "configs")
             if held.config.id != config.id:
                 return NeedsFile("inspect_mismatch", "configs")
             spec: dict[str, Any] = {

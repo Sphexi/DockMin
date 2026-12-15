@@ -115,7 +115,11 @@ _OPTIONS: Final[dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]] = {
     "oom_score_adj": ("a negative OOM score adjustment", ("HostConfig.OomScoreAdj",), ()),
     "realtime_cpu": (
         "real-time CPU scheduling",
-        ("HostConfig.CpuRealtimePeriod", "HostConfig.CpuRealtimeRuntime"),
+        (
+            "HostConfig.CpuRealtimePeriod",
+            "HostConfig.CpuRealtimeRuntime",
+            "HostConfig.Ulimits (rtprio)",
+        ),
         (),
     ),
     "blkio_devices": (
@@ -398,6 +402,40 @@ def refused_options(findings: Sequence[Finding]) -> tuple[str, ...]:
     return tuple(option for option in OPTION_IDS if option in present)
 
 
+KNOWN_ULIMIT_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "core",
+        "cpu",
+        "data",
+        "fsize",
+        "locks",
+        "memlock",
+        "msgqueue",
+        "nice",
+        "nofile",
+        "nproc",
+        "rss",
+        "rtprio",
+        "rttime",
+        "sigpending",
+        "stack",
+    }
+)
+
+
+def ulimit_option(name: Any, *limits: Any) -> str | None:
+    """Return the restricted option a ulimit uses, or None for one anyone may set.
+
+    The Engine upper-cases the name by Unicode rules, so a look-alike of a known name can reach
+    the same limit; only the exact names pass.
+    """
+    if not isinstance(name, str) or name not in KNOWN_ULIMIT_NAMES:
+        return "unknown_option"
+    if name == "rtprio" and any(limit not in (None, 0, "0") for limit in limits):
+        return "realtime_cpu"
+    return None
+
+
 def is_empty(value: Any) -> bool:
     """Report whether a value is absent, false, zero, or an empty string or collection."""
     if value is None or value is False:
@@ -545,6 +583,7 @@ class _Scan:
         self._log_config(host.get("LogConfig"))
         self._runtime(host.get("Runtime"))
         self._numeric(host)
+        self._ulimits(host.get("Ulimits"))
 
     def _binds(self, binds: Any) -> None:
         if is_empty(binds):
@@ -688,6 +727,18 @@ class _Scan:
         isolation = host.get("Isolation")
         if not is_empty(isolation) and isolation != "default":
             self.add("isolation", "HostConfig.Isolation")
+
+    def _ulimits(self, ulimits: Any) -> None:
+        if is_empty(ulimits):
+            return
+        if not isinstance(ulimits, list | tuple):
+            self.add("unknown_option", "HostConfig.Ulimits")
+            return
+        for ordinal, entry in enumerate(ulimits):
+            if not isinstance(entry, Mapping):
+                self.add("unknown_option", f"HostConfig.Ulimits[{ordinal}]")
+            elif option := ulimit_option(entry.get("Name"), entry.get("Soft"), entry.get("Hard")):
+                self.add(option, f"HostConfig.Ulimits[{ordinal}]")
 
     def _networking_config(self, config: Any) -> None:
         if is_empty(config):

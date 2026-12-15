@@ -24,6 +24,7 @@ from app.services.container_restrictions import (
     is_blank,
     is_empty,
     option_label,
+    ulimit_option,
 )
 from app.services.network_addressing import STANDARD_OPTIONS
 from app.services.service_spec import MAX_REPLICAS as MAX_SWARM_REPLICAS
@@ -364,7 +365,6 @@ _SERVICE_BODY_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     "dns_opt": ("HostConfig", "DnsOptions"),
     "dns_search": ("HostConfig", "DnsSearch"),
     "extra_hosts": ("HostConfig", "ExtraHosts"),
-    "ulimits": ("HostConfig", "Ulimits"),
     "cap_drop": ("HostConfig", "CapDrop"),
     "ports": ("HostConfig", "PortBindings"),
     "tmpfs": ("HostConfig", "Tmpfs"),
@@ -526,6 +526,14 @@ def _resolved_name(key: str, entry: object) -> str:
         if isinstance(name, str) and name:
             return name
     return key
+
+
+def volume_paths(project: ResolvedModel) -> dict[str, str]:
+    """Return the Compose path of each volume the project creates, by its resolved name."""
+    return {
+        _resolved_name(key, entry): f"volumes.{path_part(key)}"
+        for key, entry in project.volumes.items()
+    }
 
 
 def _project_names(project: ResolvedModel) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -993,6 +1001,7 @@ class _Scan:
             return
         handlers: dict[str, Callable[[str, object], None]] = {
             "oom_score_adj": self.oom_score_adj,
+            "ulimits": self.ulimits,
             "volumes": self.mounts,
             "networks": self.networks,
             "network_mode": self.network_mode,
@@ -1014,10 +1023,10 @@ class _Scan:
             path = f"{base}.{path_part(key)}"
             if not isinstance(key, str):
                 self.add("unknown_option", path)
-            elif key in PLAIN_SERVICE_KEYS or key.startswith("x-"):
-                continue
             elif key in handlers:
                 handlers[key](path, value)
+            elif key in PLAIN_SERVICE_KEYS or key.startswith("x-"):
+                continue
             elif key in RESTRICTED_SERVICE_KEYS:
                 if not is_empty(value):
                     self.add(RESTRICTED_SERVICE_KEYS[key], path)
@@ -1027,6 +1036,7 @@ class _Scan:
     def swarm_service(self, base: str, service: Mapping[str, Any]) -> None:
         handlers: dict[str, Callable[[str, object], None]] = {
             "oom_score_adj": self.oom_score_adj,
+            "ulimits": self.ulimits,
             "volumes": self.mounts,
             "networks": self.networks,
             "security_opt": self.security_opt,
@@ -1040,10 +1050,10 @@ class _Scan:
             path = f"{base}.{path_part(key)}"
             if not isinstance(key, str):
                 self.add("unknown_option", path)
-            elif key in SWARM_PLAIN_SERVICE_KEYS or key.startswith("x-"):
-                continue
             elif key in handlers:
                 handlers[key](path, value)
+            elif key in SWARM_PLAIN_SERVICE_KEYS or key.startswith("x-"):
+                continue
             elif key in _SWARM_RESTRICTED_SERVICE_KEYS:
                 if not is_empty(value):
                     self.add(_SWARM_RESTRICTED_SERVICE_KEYS[key], path)
@@ -1055,6 +1065,18 @@ class _Scan:
             isinstance(value, int) and not isinstance(value, bool) and value > 0
         ):
             self.add("oom_score_adj", path)
+
+    def ulimits(self, path: str, value: object) -> None:
+        if not isinstance(value, Mapping):
+            if not is_empty(value):
+                self.add("unknown_option", path)
+            return
+        for name, limit in value.items():
+            limits = (
+                (limit.get("soft"), limit.get("hard")) if isinstance(limit, Mapping) else (limit,)
+            )
+            if option := ulimit_option(name, *limits):
+                self.add(option, f"{path}.{path_part(name)}")
 
     def runtime(self, path: str, value: object) -> None:
         if not is_empty(value) and not (isinstance(value, str) and value == self.default_runtime):
@@ -1571,6 +1593,8 @@ def engine_body(service: Mapping[str, Any], project: ResolvedModel | None = None
             _put(body, ("HostConfig", "NetworkMode"), _network_mode_body(value))
         elif key == "logging":
             _put(body, ("HostConfig", "LogConfig"), _logging_body(value))
+        elif key == "ulimits":
+            _put(body, ("HostConfig", "Ulimits"), _ulimits_body(value))
         elif key == "deploy":
             _deploy_into(body, value)
         elif key == "blkio_config":
@@ -1589,6 +1613,17 @@ def _network_mode_body(value: object) -> object:
     if isinstance(value, str) and value.strip().casefold().startswith("service:"):
         return "container:" + value.strip().split(":", 1)[1]
     return value
+
+
+def _ulimits_body(value: object) -> object:
+    if not isinstance(value, Mapping):
+        return value
+    return [
+        {"Name": name, "Soft": limit.get("soft"), "Hard": limit.get("hard")}
+        if isinstance(limit, Mapping)
+        else {"Name": name, "Soft": limit, "Hard": limit}
+        for name, limit in value.items()
+    ]
 
 
 def _logging_body(value: object) -> object:
@@ -1758,13 +1793,19 @@ def _mask_text(text: str, forms: tuple[str, ...]) -> str:
 
 def masked(project: ResolvedModel, secrets: Collection[str]) -> Mapping[str, Any]:
     """Return the resolved document with every secret value, and its `$$`-escaped form, replaced."""
-    masked_document: Mapping[str, Any] = _mask(project.document, _secret_forms(secrets))
+    forms = _secret_forms(secrets)
+    if not forms:
+        return project.document
+    masked_document: Mapping[str, Any] = _mask(project.document, forms)
     return masked_document
 
 
 def resolved_digest(project: ResolvedModel, secrets: Collection[str]) -> str:
     """Return the SHA-256 of the canonical JSON of the masked resolved model."""
-    canonical = json.dumps(
-        masked(project, secrets), sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    )
+    return masked_digest(masked(project, secrets))
+
+
+def masked_digest(document: Mapping[str, Any]) -> str:
+    """Return the SHA-256 of a masked document's canonical JSON."""
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()

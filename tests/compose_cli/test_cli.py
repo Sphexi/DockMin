@@ -316,21 +316,24 @@ async def test_a_reserved_or_malformed_variable_is_refused_and_leaves_no_work_di
     assert is_empty(work_base)
 
 
-async def test_a_full_slot_pool_raises_busy_once_the_wait_has_passed(
+async def test_a_full_pool_raises_busy_after_the_wait_and_host_commands_never_block_a_file_check(
     fake_binary: ComposeBinary,
     project: ComposeProject,
     scrubber: Scrubber,
     work_base: Path,
 ) -> None:
-    cli = ComposeCli(fake_binary, work_base=work_base, slots=1)
+    cli = ComposeCli(fake_binary, work_base=work_base, slots=1, offline_slots=1)
     waited = 0.05
 
-    async with cli.invocation(project, LOCAL, {}, scrubber) as run, cli.slot(None):
-        with pytest.raises(ComposeBusy):
+    async with cli.invocation(project, LOCAL, {}, scrubber) as run:
+        async with cli.slot(None):
             await run.config(slot_wait=waited)
-        with pytest.raises(ComposeBusy):
-            async with cli.slot(waited):
-                pytest.fail("no slot should be free")
+            with pytest.raises(ComposeBusy):
+                async with cli.slot(waited):
+                    pytest.fail("no slot should be free")
+        async with cli.slot(None, offline=True):
+            with pytest.raises(ComposeBusy):
+                await run.config(slot_wait=waited)
 
     async with cli.slot(waited):
         pass

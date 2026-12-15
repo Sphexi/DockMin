@@ -30,6 +30,7 @@ from app.services.onboarding_plan import (
     Selection,
 )
 from app.services.pull_credentials import CredentialChoice
+from app.services.stack_host_read import StackHostReader
 from app.web.onboarding_pages import image_rows
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.auth_support import STANDARD_ID, STANDARD_USERNAME
@@ -669,3 +670,52 @@ async def test_the_review_leaves_a_dismissed_swarm_namespace_out_and_counts_it(
     assert [(item.kind, item.name) for item in before.stacks] == [("swarm", OLD)]
     assert before.dismissed == 0
     assert after.stacks == () and after.dismissed == 1
+
+
+async def test_the_review_lists_the_host_as_often_for_many_projects_as_for_one(
+    stack_rig: Rig, tmp_path: Path
+) -> None:
+    rig = stack_rig
+    host = await stock(rig, tmp_path)
+
+    def lists() -> int:
+        return sum(
+            r.method == "GET" and r.path.endswith(("/containers/json", "/networks", "/volumes"))
+            for r in host.requests
+        )
+
+    before = lists()
+    await review_of(rig)
+    for_one = lists() - before
+    for number in range(10, 14):
+        labels = {PROJECT_LABEL: f"extra{number}", SERVICE_LABEL: "web"}
+        add_project_container(host, number, labels, state="running")
+    before = lists()
+    review = await review_of(rig)
+
+    assert len(review.stacks) == 6
+    assert lists() - before == for_one
+
+
+async def test_a_container_gone_since_the_host_was_listed_leaves_only_its_project_unread(
+    stack_rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = stack_rig
+    host = await stock(rig, tmp_path)
+    labels = {PROJECT_LABEL: "zeta", SERVICE_LABEL: "web"}
+    add_project_container(host, 30, labels, state="running")
+    listing = StackHostReader.listing
+
+    async def then_remove(self: StackHostReader, *args: Any) -> Any:
+        read = await listing(self, *args)
+        for key in [k for k, box in host.boxes.items() if box.labels.get(PROJECT_LABEL) == "zeta"]:
+            del host.boxes[key]
+        return read
+
+    monkeypatch.setattr(StackHostReader, "listing", then_remove)
+
+    review = await review_of(rig)
+
+    by_name = {item.name: item for item in review.stacks}
+    assert by_name["zeta"].offered is False
+    assert by_name[PROJECT].offered is True

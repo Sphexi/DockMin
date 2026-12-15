@@ -41,7 +41,9 @@ from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import EnvironmentRepository
+from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.environment_tls import EnvironmentTlsRepository
+from app.db.repositories.registry_access import RegistryAccessRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.stack import (
     DeployedState,
@@ -54,6 +56,7 @@ from app.db.repositories.stack import (
 from app.db.repositories.stack import StackOutcome as OutcomeKind
 from app.db.repositories.stack_file import MAX_FILES, MAX_FILES_TOTAL_BYTES
 from app.db.repositories.stack_git_source import StackGitSourceRepository, StoredStackGitSource
+from app.db.repositories.user import UserRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import Conflict, EngineError, EnvironmentUnreachable
 from app.docker_engine.errors import NotFound as EngineNotFound
@@ -80,6 +83,7 @@ from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, build_target
 from app.services.container_actions import retrieve_exception
 from app.services.containers import ContainerListTooLarge
+from app.services.git_authority import SourceAuthority
 from app.services.git_source import GIT_MESSAGES, Snapshot
 from app.services.host_objects import (
     audited_client,
@@ -452,6 +456,12 @@ class StackRunner:
         self._bindings = bindings
         self._bindings_factory = bindings_factory
         self._git = StackGitSourceRepository(db, vault, clock)
+        self._source_authority = SourceAuthority(
+            UserRepository(db, clock),
+            authoriser,
+            EnvironmentAccessRepository(db),
+            RegistryAccessRepository(db),
+        )
         self._background: set[asyncio.Future[None]] = set()
 
     def version_text(self) -> str:
@@ -652,20 +662,27 @@ class StackRunner:
                     and (row.inputs_digest or "") != expected_inputs_digest
                 ):
                     raise ChangedSinceReview
+                content_actor = actor
                 if snapshot is not None:
                     text = snapshot.compose_text
+                    if source is not None and isinstance(actor, AutomationAuthority):
+                        content_actor, setter = await self._source_authority.narrowed(
+                            actor, source, environment_id
+                        )
+                        audit.detail["source_set_by"] = setter
+                        await content_actor.authorise(stack_key(environment_id, row.name))
                 else:
                     text = row.compose_file if compose_text is None else compose_text
                 if not allow_builds:
                     await refuse_builds_over_json(text)
-                await require_build_rights(actor, text)
+                await require_build_rights(content_actor, text)
                 values = await self._queries.variable_set(row, variables)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
                 ]
                 self.refuse_self(environment_id, row.name, project_containers)
-                await self._require_redeployable(actor, environment_id, project_containers)
+                await self._require_redeployable(content_actor, environment_id, project_containers)
                 if (
                     expected_containers is not None
                     and containers_digest([c.id for c in project_containers]) != expected_containers
@@ -680,13 +697,13 @@ class StackRunner:
                             self._runtime.files.project(row.name, row.project_directory),
                             text,
                             companions,
-                            builds=await self._queries.build_check(row, actor),
+                            builds=await self._queries.build_check(row, content_actor),
                         )
                     )
                 ).project
                 try:
                     validated = await self._validator.validate(
-                        actor,
+                        content_actor,
                         validation_request(
                             environment=environment,
                             client=client,
@@ -1078,6 +1095,8 @@ class StackRunner:
             await repos.git.record_store(stack_id, commit=plan.snapshot.commit)
         if plan.new_variables is not None:
             await repos.stacks.replace_variables(stack_id, plan.new_variables)
+            if isinstance(plan.actor, Principal) and not plan.actor.is_administrator:
+                await repos.git.record_setter(stack_id, plan.actor.user_id)
         await repos.stacks.record_operation(
             stack_id,
             operation=plan.record,
@@ -1271,7 +1290,7 @@ class StackRunner:
             run.begin()
             await self._pull(plan.client, item, sink)
             run.pulled.append((item, (await observe_image(plan.client, item.parsed))[1]))
-        scrubber = make_scrubber(plan.secrets)
+        scrubber = await make_scrubber(plan.secrets)
         project = plan.project
         if validated.builds:
             bases = await check_bases(plan.client, validated.builds)
@@ -1337,7 +1356,7 @@ class StackRunner:
     async def _sequence_lifecycle(self, plan: StackPlan, run: StackRun, deadline: float) -> None:
         sink = plan.sink
         on_event = None if sink is None else sink.on_event
-        scrubber = make_scrubber(plan.secrets)
+        scrubber = await make_scrubber(plan.secrets)
         async with plan.cli.invocation(
             plan.project, plan.target, plan.values, scrubber, deadline=deadline
         ) as compose:
@@ -1351,7 +1370,7 @@ class StackRunner:
         run.finished = True
 
     async def _sequence_restart(self, plan: StackPlan, run: StackRun, deadline: float) -> None:
-        scrubber = make_scrubber(plan.secrets)
+        scrubber = await make_scrubber(plan.secrets)
         async with plan.cli.invocation(
             plan.project, plan.target, plan.values, scrubber, deadline=deadline
         ) as compose:
@@ -1382,7 +1401,7 @@ class StackRunner:
 
     async def _sequence_down(self, plan: StackPlan, run: StackRun, deadline: float) -> None:
         sink = plan.sink
-        scrubber = make_scrubber(plan.secrets)
+        scrubber = await make_scrubber(plan.secrets)
         async with plan.cli.invocation(
             plan.project, plan.target, plan.values, scrubber, deadline=deadline
         ) as compose:

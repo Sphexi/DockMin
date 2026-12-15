@@ -585,16 +585,26 @@ async def read_namespace(
 
     Raises the list-too-large and unavailable errors rather than a partial answer.
     """
-    group = _grouped(await _read_inventory(client, environment_id, poke)).get(key)
-    if group is None:
-        return NamespaceMembers()
-    return NamespaceMembers(
-        services=tuple(group.services),
-        configs=tuple(group.configs),
-        secrets=tuple(group.secrets),
-        networks=tuple(group.networks),
-        spellings=group.names,
-    )
+    return (await read_namespaces(client, environment_id, poke)).get(key, NamespaceMembers())
+
+
+async def read_namespaces(
+    client: EngineClient, environment_id: int, poke: Callable[[int], None] | None
+) -> dict[str, NamespaceMembers]:
+    """Read the members of every namespace on the host, by case-folded name.
+
+    The errors are those of `read_namespace`.
+    """
+    return {
+        key: NamespaceMembers(
+            services=tuple(group.services),
+            configs=tuple(group.configs),
+            secrets=tuple(group.secrets),
+            networks=tuple(group.networks),
+            spellings=group.names,
+        )
+        for key, group in _grouped(await _read_inventory(client, environment_id, poke)).items()
+    }
 
 
 async def read_volumes_by_namespace(client: EngineClient) -> dict[str, tuple[Volume, ...]]:

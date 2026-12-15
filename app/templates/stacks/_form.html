@@ -161,6 +161,9 @@
   {% endif %}
   {% if kind == "edit" %}
   <input type="hidden" name="expected_file_digest" value="{{ expected_file_digest }}">
+  {% if expected_inputs_digest is not none %}
+  <input type="hidden" name="expected_inputs_digest" value="{{ expected_inputs_digest }}">
+  {% endif %}
   {% endif %}
 
   <section class="panel create-section" aria-labelledby="stack-title">

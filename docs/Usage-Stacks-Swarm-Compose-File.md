@@ -126,7 +126,7 @@ A refusal names the Compose path (`services.web.cap_add`) and, when the specific
 
 | Service key | Standard user |
 |---|---|
-| `image`, `command`, `entrypoint`, `environment`, `working_dir`, `user`, `hostname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `ulimits`, `cap_drop`, `ports`, `labels`, `platform`, `x-*` | Allowed |
+| `image`, `command`, `entrypoint`, `environment`, `working_dir`, `user`, `hostname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `ulimits` (except a non-zero `rtprio`), `cap_drop`, `ports`, `labels`, `platform`, `x-*` | Allowed |
 | `deploy` | Allowed: `mode` `replicated`, `global`, `replicated-job` or `global-job`, `replicas`, `labels`, `endpoint_mode`, `update_config`, `rollback_config`, `placement`, `restart_policy`, `resources.limits` and `resources.reservations` with `cpus` and `memory` (and `pids` for limits). `reservations.generic_resources` is a device request; any other key is refused |
 | `volumes` | Allowed: `type: volume` (anonymous, project, external) with `read_only`, `volume.nocopy`, `volume.subpath`; `type: tmpfs` with `tmpfs.size`, `tmpfs.mode`. A bind mount, another type or another mount key is refused |
 | `networks` | Allowed: `aliases`. `driver_opts` is refused, and so is a network named `host` |

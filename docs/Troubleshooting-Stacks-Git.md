@@ -58,3 +58,9 @@ A failed fetch of a stack's repository shows `The repository could not be used` 
 - [Git fetch limits](Reference-Limits-Stacks#git-fetches)
 - [Outbound security](Reference-Security-Outbound#git-repositories)
 - [Stack troubleshooting](Troubleshooting-Stacks)
+
+## Sync refused
+
+| Reason | Cause | Fix |
+|---|---|---|
+| `restricted` or `build_administrator_only`, with `source_set_by` `standard` or `unknown` on the event | The repository uses something the user who last set the source may not deploy, or no user is recorded | An administrator reviews the repository, variables and files, opens `Edit source` and saves it. Or remove the option |

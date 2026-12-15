@@ -14,6 +14,7 @@ from app.services.host_objects import read_containers, read_networks, read_servi
 from app.services.networks import network_kind
 from app.services.object_inspector import HostClients, ObjectTooLarge, SwarmUnavailable
 from app.services.onboarding_plan import ObjectTarget, ProtectedObject
+from app.services.stack_common import concurrent
 from app.services.swarm_configs import read_configs, read_secrets
 from app.services.volume_backfill import BackfillVolume, VolumeBackfillService
 
@@ -101,9 +102,12 @@ class UncontrolledObjectScanner:
         identity = self._identity()
         client = await self._hosts.client(environment_id)
         environment = await self._hosts.environment(environment_id)
-        containers = await read_containers(client)
-        volumes = await read_volumes(client)
-        networks = await read_networks(client)
+        async with concurrent() as group:
+            containers_read = group.create_task(read_containers(client))
+            volumes_read = group.create_task(read_volumes(client))
+            networks_read = group.create_task(read_networks(client))
+        containers, volumes = containers_read.result(), volumes_read.result()
+        networks = networks_read.result()
         found: list[_Found] = [
             *(_Found("container", c.id, display_name(c.names, c.id), c.labels) for c in containers),
             *(_Found("volume", v.name, v.name, v.labels) for v in volumes),

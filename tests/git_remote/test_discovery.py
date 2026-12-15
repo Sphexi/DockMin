@@ -271,3 +271,16 @@ def test_select_ref_matches_the_full_name_of_a_branch_or_tag_exactly() -> None:
     assert select_ref(refs, "tag", "main") == refs[2]
     assert select_ref(refs, "branch", "mai") is None
     assert smart_http.ref_prefix("tag", "v1") == "refs/tags/v1"
+
+
+def test_the_largest_reference_list_within_the_byte_limit_parses_and_tiny_packets_do_not() -> None:
+    first = pktline.encode(b"0" * 40 + b" refs/heads/0\0agent=x\n")
+    line = pktline.encode(b"0" * 40 + b" refs/a\n")
+    count = (smart_http.MAX_REPLY_BYTES - len(first) - 4) // len(line)
+    lines = [pktline.encode(b"0" * 40 + b" refs/%06d\n" % n) for n in range(count * 9 // 10)]
+
+    parsed = parse_advertisement(first + b"".join(lines) + pktline.FLUSH_PACKET)
+
+    assert len(parsed.refs) == len(lines) + 1
+    with pytest.raises(GitFailure):
+        parse_advertisement(b"0004" * (smart_http.MAX_REPLY_PACKETS + 1))

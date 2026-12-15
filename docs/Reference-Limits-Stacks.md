@@ -79,7 +79,8 @@ The limits apply to everyone. The field is the Compose path.
 |Running stack operations per instance|4. Compose and Swarm stack jobs share the limit, and JSON operations count while they run|Compose and Swarm stack operations|`This server is running as many stack operations as it allows. Try again shortly.`|
 |Finished stack jobs kept|15 minutes, at most 64. Jobs are held in memory and lost on restart|Stack jobs|The job page is not found|
 |Containers named on a redeploy, restart or forced-redeploy confirmation|200|Confirmations|`and N more containers not listed`|
-|Compose processes at once|4|Compose invocation|A check waits up to 5 seconds for a slot, an operation up to 30 seconds. Then `The server is busy. Try again shortly.`|
+|Compose file checks at once|2|Compose `config`, `version`|Separate from the slots of commands that act on a host. A check waits up to 5 seconds. Then `The server is busy. Try again shortly.`|
+|Compose commands on hosts at once|4|Compose invocation|An operation waits up to 30 seconds. Then `The server is busy. Try again shortly.`|
 |Compose operation time|`DOCKMIN_COMPOSE_TIMEOUT_SECONDS` (default 600, 60 to 3600), plus 30 minutes for each image built. Version 10 seconds, check and container list 30 seconds|Compose invocation|The process is stopped and the outcome is unknown|
 |Compose standard output|8 MiB|Compose invocation|`Docker Compose produced more output than dockmin accepts.`|
 

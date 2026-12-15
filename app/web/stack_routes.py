@@ -934,6 +934,7 @@ async def _edit_page(
     status_code: int = 200,
     *,
     file_digest: str = "",
+    inputs_digest: str | None = None,
     git: GitSourceView | None = None,
 ) -> Response:
     return page_response(
@@ -943,6 +944,7 @@ async def _edit_page(
             **_form_context(request, "edit", environment_id, state, stack_name=stack_name),
             "environment_name": environment_name,
             "expected_file_digest": file_digest,
+            "expected_inputs_digest": inputs_digest,
             "compose": compose_for(stacks),
             "git": git,
         },
@@ -974,6 +976,7 @@ async def edit_form(
         edit.environment_name,
         state,
         file_digest=edit.compose_file_digest,
+        inputs_digest=edit.inputs_digest,
         git=await stacks.queries.git_source(actor, environment_id, stack_name),
     )
 
@@ -1018,6 +1021,7 @@ async def validate_existing(
         state,
         problem.status if problem else 200,
         file_digest=form.get("expected_file_digest"),
+        inputs_digest=form.scalars.get("expected_inputs_digest"),
         git=git,
     )
 
@@ -1038,6 +1042,7 @@ async def save_stack(
         form.scalars["compose_file"] = edit.compose_file
     stored = rows_from_stored(edit.variables)
     posted_digest = form.get("expected_file_digest")
+    posted_inputs = form.scalars.get("expected_inputs_digest")
     if form.adding_rows():
         return await _edit_page(
             request,
@@ -1048,6 +1053,7 @@ async def save_stack(
             edit.environment_name,
             state_from(form, name=stack_name, stored_rows=stored),
             file_digest=posted_digest,
+            inputs_digest=posted_inputs,
             git=git,
         )
     try:
@@ -1056,6 +1062,7 @@ async def save_stack(
             environment_id,
             stack_name,
             expected_file_digest=posted_digest,
+            expected_inputs_digest=posted_inputs,
             compose_text=None if git is not None else form.text(),
             variables=form.variable_inputs(),
         )
@@ -1071,6 +1078,7 @@ async def save_stack(
             state_from(form, problem=problem, name=stack_name, stored_rows=stored),
             problem.status,
             file_digest=posted_digest,
+            inputs_digest=posted_inputs,
             git=git,
         )
     if form.get("next") == "redeploy":

@@ -330,12 +330,15 @@ class HostFileReader:
     """Reads files from an environment's host; administrators only.
 
     Create, read and remove each make their own Engine request, so none may run inside a
-    database transaction.
+    database transaction. `sweep` is false for a caller that has removed the leftovers itself.
     """
 
-    def __init__(self, client: EngineClient, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, client: EngineClient, *, clock: Callable[[], float] = time.time, sweep: bool = True
+    ) -> None:
         self._client = client
         self._clock = clock
+        self._sweep = sweep
 
     @asynccontextmanager
     async def session(
@@ -350,7 +353,7 @@ class HostFileReader:
         """
         require_administrator(actor)
         check_working_directory(working_dir)
-        leftovers = await self.remove_leftovers()
+        leftovers = await self.remove_leftovers() if self._sweep else ()
         container_id = await self._create_helper(helper_body(image, working_dir))
         session = HostFileSession(self._client, container_id, leftovers)
         try:

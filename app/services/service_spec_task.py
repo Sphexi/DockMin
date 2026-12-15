@@ -8,7 +8,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
-from app.services.container_restrictions import ALLOWED_LOG_DRIVERS, ALLOWED_LOG_OPTION_KEYS
+from app.services.container_restrictions import (
+    ALLOWED_LOG_DRIVERS,
+    ALLOWED_LOG_OPTION_KEYS,
+    KNOWN_ULIMIT_NAMES,
+)
 from app.services.container_spec import (
     CAPABILITIES,
     DNS_LABEL,
@@ -51,25 +55,6 @@ MANAGED_CONTAINER_KEYS: Final[tuple[str, ...]] = (
     "Ulimits",
 )
 MANAGED_TASK_KEYS: Final[tuple[str, ...]] = ("LogDriver",)
-ULIMIT_NAMES: Final = frozenset(
-    {
-        "core",
-        "cpu",
-        "data",
-        "fsize",
-        "locks",
-        "memlock",
-        "msgqueue",
-        "nice",
-        "nofile",
-        "nproc",
-        "rss",
-        "rtprio",
-        "rttime",
-        "sigpending",
-        "stack",
-    }
-)
 HEALTH_MODES: Final = ("", "none", "cmd", "shell")
 
 _GROUP: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -503,8 +488,10 @@ def _parse_ulimits(form: FormReader) -> tuple[UlimitRow, ...]:
     for index, values in form.rows("ulimits"):
         prefix = f"ulimit-{index}"
         name = values["name"].strip()
-        if name not in ULIMIT_NAMES and not form.unchanged(f"{prefix}-name"):
-            form.fail(f"{prefix}-name", f"Name must be one of {', '.join(sorted(ULIMIT_NAMES))}.")
+        if name not in KNOWN_ULIMIT_NAMES and not form.unchanged(f"{prefix}-name"):
+            form.fail(
+                f"{prefix}-name", f"Name must be one of {', '.join(sorted(KNOWN_ULIMIT_NAMES))}."
+            )
             continue
         if name in seen:
             form.fail(f"{prefix}-name", "Each limit can be set once.")

@@ -191,7 +191,7 @@ Standard users cannot set the options below. The restriction is applied to the c
 | `links` | Container links | `HostConfig.Links`, `NetworkingConfig.EndpointsConfig[].Links` |
 | `oom_kill_disable` | Disabling the OOM killer | `HostConfig.OomKillDisable` |
 | `oom_score_adj` | A negative OOM score adjustment | `HostConfig.OomScoreAdj` |
-| `realtime_cpu` | Real-time CPU scheduling | `HostConfig.CpuRealtimePeriod`, `HostConfig.CpuRealtimeRuntime` |
+| `realtime_cpu` | Real-time CPU scheduling | `HostConfig.CpuRealtimePeriod`, `HostConfig.CpuRealtimeRuntime`, `HostConfig.Ulimits` with a non-zero `rtprio` |
 | `blkio_devices` | Per-device block I/O limits | `HostConfig.BlkioWeightDevice`, `HostConfig.BlkioDeviceReadBps`, `HostConfig.BlkioDeviceWriteBps`, `HostConfig.BlkioDeviceReadIOps`, `HostConfig.BlkioDeviceWriteIOps` |
 | `storage_opt` | Storage driver options | `HostConfig.StorageOpt` |
 | `annotations` | Runtime annotations | `HostConfig.Annotations` |

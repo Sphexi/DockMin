@@ -178,7 +178,8 @@ class StackGitService:
                 raise _as_rejection(rejected) from None
             audit.detail["commit"] = snapshot.commit
             remove = self._db.before_commit(
-                partial(self._insert_source, environment_id, checked, form, snapshot), once=True
+                partial(self._insert_source, actor, environment_id, checked, form, snapshot),
+                once=True,
             )
             try:
                 return await self._actions.create_in_scope(
@@ -193,7 +194,12 @@ class StackGitService:
                 remove()
 
     async def _insert_source(
-        self, environment_id: int, name: str, form: GitSourceForm, snapshot: Snapshot
+        self,
+        actor: Principal,
+        environment_id: int,
+        name: str,
+        form: GitSourceForm,
+        snapshot: Snapshot,
     ) -> None:
         row = await self._stacks.get(environment_id, name)
         if row is None:
@@ -206,6 +212,7 @@ class StackGitService:
             username=form.username,
         )
         await self._sources.insert(row.id, fields, token=form.token)
+        await self._sources.record_setter(row.id, actor.user_id)
         await self._sources.record_store(row.id, commit=snapshot.commit)
         await self._sources.record_check(row.id, remote_commit=snapshot.commit, code=None)
 
@@ -277,6 +284,7 @@ class StackGitService:
         async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
             row = await self._reread(environment_id, row.name)
             source = await self._required_source(row)
+            await self._actions.require_writable_project(actor, row, client)
             audit.detail["commit_after"] = snapshot.commit
             if source.stored_commit is not None:
                 audit.detail["commit_before"] = source.stored_commit
@@ -391,6 +399,7 @@ class StackGitService:
         """Change where the stack's files come from; nothing is fetched and no file changes.
 
         A changed repository address drops the stored token unless the form carries a new one.
+        An administrator who saves an unchanged source that another user set becomes its setter.
         ChangedSinceReview when the source changed since `expected_updated_at`.
         """
         audit = current_audit()
@@ -428,7 +437,17 @@ class StackGitService:
                 if not changed and not (
                     details["credential_changed"] or details["credential_cleared"]
                 ):
-                    audit.unchanged()
+                    if not actor.is_administrator or source.set_by_user_id == actor.user_id:
+                        audit.unchanged()
+                        return
+                    audit.detail["source_confirmed"] = True
+                    await retry_busy(
+                        partial(
+                            in_transaction,
+                            self._db,
+                            partial(self._confirm_source, row.id, actor.user_id),
+                        )
+                    )
                     return
                 fields = GitSourceFields(
                     repository_url=form.repository_url,
@@ -441,12 +460,24 @@ class StackGitService:
                     partial(
                         in_transaction,
                         self._db,
-                        partial(self._write_source, row.id, fields, token, expected_updated_at),
+                        partial(
+                            self._write_source,
+                            actor.user_id,
+                            row.id,
+                            fields,
+                            token,
+                            expected_updated_at,
+                        ),
                     )
                 )
 
+    async def _confirm_source(self, stack_id: int, user_id: int) -> None:
+        if not await self._sources.record_setter(stack_id, user_id):
+            raise ChangedSinceReview
+
     async def _write_source(
         self,
+        user_id: int,
         stack_id: int,
         fields: GitSourceFields,
         token: str | KeepToken | None,
@@ -457,6 +488,7 @@ class StackGitService:
         )
         if not updated:
             raise ChangedSinceReview
+        await self._sources.record_setter(stack_id, user_id)
 
     @audited(
         action="stack_git_source_removed",

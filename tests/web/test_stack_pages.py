@@ -200,6 +200,12 @@ async def test_the_editor_shows_a_stored_secret_as_set_and_keeps_it_when_left_em
     )
     checked = await seen.post(f"{base}/{NAME}/validate", data=replaced)
     scripted = await seen.post(f"{base}/{NAME}/validate", data=replaced, headers=HTMX)
+    digest = "expected_inputs_digest"
+    more_rows = await seen.post(f"{base}/{NAME}/edit", data=edited | {"rows": "variable"})
+    for page in (refused, checked, more_rows):
+        assert form_values(page.text)[digest] == fields[digest] != ""
+    stale = await seen.post(f"{base}/{NAME}/edit", data=edited | {digest: "0" * 64})
+    assert "changed since you reviewed it" in stale.text
     saved = await seen.post(f"{base}/{NAME}/edit", data=edited)
     after_save = await seen.get(location(saved))
     variables = await seen.get(f"{base}/{NAME}", params={"tab": "variables"})

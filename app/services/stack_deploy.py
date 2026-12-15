@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import posixpath
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -57,6 +58,7 @@ from app.services.pull_credentials import (
 )
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.stack_build_plan import (
+    SERVICE_LABEL,
     BuildInputs,
     BuildPlan,
     builds_digest,
@@ -65,12 +67,13 @@ from app.services.stack_build_plan import (
 )
 from app.services.stack_builds import SECRET_IN_BUILD_ARG, BuildAdmission, secret_build_arguments
 from app.services.stack_collisions import CollisionChecker, CollisionReport
-from app.services.stack_common import stronger_reason
+from app.services.stack_common import read_labelled_containers, stronger_reason
 from app.services.stack_document import (
     COMPOSE_FIELD,
     CompanionFile,
     ComposeDocumentRejected,
     FileUses,
+    path_part,
     precheck,
 )
 from app.services.stack_restrictions import (
@@ -79,11 +82,12 @@ from app.services.stack_restrictions import (
     backstop,
     limits,
     masked,
+    masked_digest,
     refused_stack_options,
     reserved_labels,
-    resolved_digest,
     resolved_refusals,
     scan,
+    volume_paths,
 )
 
 __all__ = [
@@ -105,6 +109,7 @@ __all__ = [
     "StackValidator",
     "Validated",
     "ValidationRequest",
+    "build_scrubber",
     "compose_to_stack_error",
     "delivered_sources",
     "file_digest",
@@ -418,6 +423,9 @@ def delivered_sources(uses: FileUses, files: Sequence[CompanionFile]) -> tuple[C
 
 
 _MIN_LINE_TERM: Final = 8
+_ANONYMOUS: Final = re.compile(r"[0-9a-f]{64}")
+# Above this much secret text, its spellings are worked out in a worker thread.
+INLINE_SECRET_CHARS: Final = 4096
 _ENV_KEY: Final = re.compile(r"^\s*(?:export\s+)?([^\s=:#'\"]+)\s*(?:[=:]|$)")
 
 
@@ -557,12 +565,17 @@ def secret_forms(value: str) -> frozenset[str]:
     return frozenset(form for form in forms if form)
 
 
-def make_scrubber(secrets: Sequence[str] | frozenset[str]) -> Scrubber:
+async def make_scrubber(secrets: Collection[str]) -> Scrubber:
+    """Return what `build_scrubber` does, off the event loop when there is much secret text."""
+    if sum(map(len, secrets)) <= INLINE_SECRET_CHARS:
+        return build_scrubber(secrets)
+    return await asyncio.to_thread(build_scrubber, secrets)
+
+
+def build_scrubber(secrets: Collection[str]) -> Scrubber:
     """Return a scrubber that redacts each secret value in every spelling Compose can print."""
     scrubber = Scrubber()
-    for value in secrets:
-        for form in secret_forms(value):
-            scrubber.register_secret(form)
+    scrubber.register_secrets(form for value in secrets for form in secret_forms(value))
     return scrubber
 
 
@@ -606,17 +619,22 @@ class StackValidator:
             else None
         )
         resolved, project, secrets = await self._resolve(request, admission)
-        self._everyone(resolved, request, project, admission)
+        await asyncio.to_thread(self._everyone, resolved, request, project, admission)
         environment_id = request.environment.id
         name = request.project.name
         runtime = await self._default_runtime(request.client, resolved)
-        scanned = scan(resolved, default_runtime=runtime)
+        scanned = await asyncio.to_thread(scan, resolved, default_runtime=runtime)
         found = list(scanned.findings)
         if not administrator:
-            found.extend(backstop(resolved, default_runtime=runtime, covered=found))
+            found.extend(
+                await asyncio.to_thread(
+                    backstop, resolved, default_runtime=runtime, covered=tuple(found)
+                )
+            )
             if len(found) > len(scanned.findings):
                 logger.error("stack_scan_gap", extra={"count": len(found) - len(scanned.findings)})
             errors = await self._reach(actor, environment_id, scanned, found)
+            await self._carried(actor, request, resolved, scanned, found, errors)
             if found or errors:
                 raise _restricted(found, errors)
         _check_object_names(scanned)
@@ -627,7 +645,9 @@ class StackValidator:
         )
         if hold is not None:
             await hold(scanned.project_volumes)
-        stale = await self._preexisting(environment_id, name, scanned)
+        stale = await self._preexisting(
+            environment_id, name, resolved, scanned, administrator=administrator
+        )
         references = tuple(scanned.images)
         to_pull = await self._to_pull(request, scanned)
         entries = [(reference, scanned.images[reference][0]) for reference in to_pull]
@@ -639,7 +659,7 @@ class StackValidator:
             )
         to_pull = tuple(reference for reference, _ in entries)
         pulls = await self._resolve_pulls(actor, request, entries) if request.deploy else ()
-        masked_document = masked(resolved, secrets)
+        masked_document, digest = await asyncio.to_thread(_masked_with_digest, resolved, secrets)
         return Validated(
             project=resolved,
             scan=scanned,
@@ -648,7 +668,7 @@ class StackValidator:
             networks=scanned.project_networks,
             volumes=scanned.project_volumes,
             compose_digest=file_digest(request.text),
-            resolved_digest=resolved_digest(resolved, secrets),
+            resolved_digest=digest,
             images=references,
             to_pull=to_pull,
             pulls=pulls,
@@ -708,7 +728,7 @@ class StackValidator:
             request.client,
             project=request.project.name,
             services=resolved.services,
-            scrubber=make_scrubber(secrets),
+            scrubber=await make_scrubber(secrets),
         )
         return raise_if_refused(report)
 
@@ -731,7 +751,7 @@ class StackValidator:
             sensitive=sensitive,
         )
         secrets = request.secrets | sensitive
-        scrubber = make_scrubber(secrets)
+        scrubber = await make_scrubber(secrets)
         try:
             async with request.cli.invocation(
                 project, request.target, request.values, scrubber
@@ -817,6 +837,49 @@ class StackValidator:
                 await self._reach_network(actor, environment_id, use.name, use.path, found, errors)
         return errors
 
+    async def _carried(
+        self,
+        actor: Acting,
+        request: ValidationRequest,
+        resolved: ResolvedProject,
+        scanned: StackScan,
+        found: list[StackFinding],
+        errors: dict[str, str],
+    ) -> None:
+        """Check the mounts Compose would carry over from the project's present containers.
+
+        When a service is recreated, Compose keeps the old container's mount, writable, at any
+        target the new service or its image leaves without a named source.
+        """
+        key = canonical_stack_key(request.project.name)
+        for container in await read_labelled_containers(request.client, COMPOSE_PROJECT_LABEL):
+            service = resolved.services.get(container.labels.get(SERVICE_LABEL, ""))
+            if service is None or not in_project(container.labels, key):
+                continue
+            path = f"services.{path_part(container.labels[SERVICE_LABEL])}.volumes"
+            replaced = _sourced_targets(service)
+            for mount in container.mounts:
+                if mount.type == "tmpfs" or _target(mount.destination) in replaced:
+                    continue
+                if mount.type != "volume" or not mount.name:
+                    found.append(StackFinding("bind_mount", path))
+                elif _ANONYMOUS.fullmatch(mount.name):
+                    if await self._host_backed(request.environment.id, mount.name):
+                        found.append(StackFinding("host_backed_volume", path))
+                elif mount.name not in scanned.project_volumes:
+                    await self._reach_volume(
+                        actor, request.environment.id, mount.name, path, False, found, errors
+                    )
+
+    async def _host_backed(self, environment_id: int, name: str) -> bool:
+        try:
+            volume = await self._inspector.volume(environment_id, name)
+        except ResourceNotFound:
+            return False
+        except ObjectTooLarge:
+            return True
+        return volume.driver != "local" or bool(volume.options)
+
     async def _reach_volume(
         self,
         actor: Acting,
@@ -891,9 +954,18 @@ class StackValidator:
         return await self._inspector.network_named(environment_id, key)
 
     async def _preexisting(
-        self, environment_id: int, name: str, scanned: StackScan
+        self,
+        environment_id: int,
+        name: str,
+        resolved: ResolvedProject,
+        scanned: StackScan,
+        *,
+        administrator: bool,
     ) -> tuple[str, ...]:
         """Refuse project objects that exist and are not this stack's.
+
+        Compose mounts an existing project volume with the options it was created with, whatever
+        the file says, so anyone but an administrator is refused one a plugin or host path backs.
 
         Returns the project volumes that do not exist yet but carry a control left by a volume
         removed outside the product, which the deployment replaces.
@@ -901,6 +973,8 @@ class StackValidator:
         stack = canonical_stack_key(name)
         objects: list[str] = []
         stale: list[str] = []
+        restricted: list[StackFinding] = []
+        paths = volume_paths(resolved)
         for volume_name in scanned.project_volumes:
             try:
                 volume = await self._inspector.volume(environment_id, volume_name)
@@ -920,6 +994,8 @@ class StackValidator:
                 own = in_project(volume.labels, stack)
             if not own or control is not None:
                 objects.append(f"Volume {volume_name}")
+            elif not administrator and (volume.driver != "local" or volume.options):
+                restricted.append(StackFinding("host_backed_volume", paths[volume_name]))
         for network_name in scanned.project_networks:
             try:
                 network = await self._inspector.network_named(environment_id, network_name)
@@ -931,8 +1007,14 @@ class StackValidator:
             control = await self._controls.get_for(environment_id, "network", network.id)
             if not in_project(network.labels, stack) or control is not None:
                 objects.append(f"Network {network_name}")
+            elif not administrator and network.driver != "bridge":
+                restricted.append(
+                    StackFinding("network_driver", f"networks.{path_part(network_name)}")
+                )
         if objects:
             raise PreexistingObjects(objects)
+        if restricted:
+            raise _restricted(restricted, {})
         return tuple(stale)
 
     async def _to_pull(self, request: ValidationRequest, scanned: StackScan) -> tuple[str, ...]:
@@ -1046,6 +1128,27 @@ def in_project(labels: Mapping[str, str], key: str) -> bool:
     """Report whether the labels place an object in the Compose project with this stack key."""
     value = labels.get(COMPOSE_PROJECT_LABEL)
     return bool(value) and canonical_stack_key(value or "") == key
+
+
+def _target(path: str) -> str:
+    return posixpath.normpath(path)
+
+
+def _sourced_targets(service: Mapping[str, Any]) -> frozenset[str]:
+    """Return the targets the service mounts from a source it names."""
+    mounts = service.get("volumes")
+    return frozenset(
+        _target(str(mount["target"]))
+        for mount in (mounts if isinstance(mounts, list) else ())
+        if isinstance(mount, Mapping) and mount.get("source") and mount.get("target")
+    )
+
+
+def _masked_with_digest(
+    resolved: ResolvedProject, secrets: Collection[str]
+) -> tuple[Mapping[str, Any], str]:
+    document = masked(resolved, secrets)
+    return document, masked_digest(document)
 
 
 def _restricted(found: Sequence[StackFinding], errors: Mapping[str, str]) -> StackRejected:

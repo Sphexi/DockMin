@@ -10,7 +10,7 @@ Compose binary, version and process-limit messages, the arguments dockmin passes
 | The log has `compose_binary_untrusted` with a path | The binary or its directory is not owned by root or the process user, or is writable by group or others | Correct ownership and mode. The search continues and skips that path |
 | `Docker Compose was not found on this server.` (reason `compose_unavailable`) | No binary. The banner `Docker Compose is not ready` is shown | See the first row |
 | `Docker Compose <version> is installed on this server; dockmin requires <floor> or later.` (reason `compose_version_unsupported`) | A version below the floor | See the second row |
-| `The server is busy. Try again shortly.` (reason `compose_busy`) | No Compose process slot was free. At most 4 Compose processes run at once | Retry when running operations end |
+| `The server is busy. Try again shortly.` (reason `compose_busy`) | No Compose process slot was free. At most 4 Compose commands on hosts and 2 file checks run at once | Retry when running operations end |
 
 ```bash
 docker compose exec dockmin /usr/local/libexec/docker/cli-plugins/docker-compose version

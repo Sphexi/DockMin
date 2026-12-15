@@ -6,6 +6,11 @@ from app.git_remote.pktline import Data, Marker
 
 MAX_LENGTH_HEADER = b"fff0"
 OVER_LENGTH_HEADER = b"fff1"
+MANY = 1000
+
+
+def parse(wire: bytes) -> list[pktline.Packet]:
+    return pktline.parse_packets(wire, max_packets=MANY)
 
 
 def failure_code(action: object) -> str:
@@ -41,7 +46,7 @@ def test_encode_accepts_the_largest_payload() -> None:
 def test_parse_packets_reads_data_flush_delim_and_response_end() -> None:
     wire = b"0006a\n" + b"0000" + b"0001" + b"0002" + b"0004"
 
-    assert pktline.parse_packets(wire) == [
+    assert parse(wire) == [
         Data(b"a\n"),
         Marker.FLUSH,
         Marker.DELIM,
@@ -51,7 +56,7 @@ def test_parse_packets_reads_data_flush_delim_and_response_end() -> None:
 
 
 def test_parse_packets_accepts_upper_case_hex_lengths() -> None:
-    assert pktline.parse_packets(b"000Aabcdef") == [Data(b"abcdef")]
+    assert parse(b"000Aabcdef") == [Data(b"abcdef")]
 
 
 @pytest.mark.parametrize(
@@ -60,7 +65,7 @@ def test_parse_packets_accepts_upper_case_hex_lengths() -> None:
     ids=["non-hex", "sign", "space", "prefix", "length-three", "over-length", "short", "truncated"],
 )
 def test_parse_packets_refuses_a_malformed_stream(wire: bytes) -> None:
-    assert failure_code(lambda: pktline.parse_packets(wire)) == "git_invalid_response"
+    assert failure_code(lambda: parse(wire)) == "git_invalid_response"
 
 
 def test_reader_yields_a_packet_once_its_last_byte_arrives() -> None:
@@ -82,7 +87,7 @@ def test_reader_refuses_a_bad_header_before_the_header_is_complete() -> None:
 
 
 def test_sideband_data_keeps_channel_one_and_drops_channel_two() -> None:
-    packets = pktline.parse_packets(
+    packets = parse(
         pktline.encode(b"\x02Counting objects")
         + pktline.encode(b"\x01PACK")
         + pktline.encode(b"\x01data")
@@ -93,7 +98,7 @@ def test_sideband_data_keeps_channel_one_and_drops_channel_two() -> None:
 
 
 def test_sideband_channel_three_raises_without_the_remote_text() -> None:
-    packets = pktline.parse_packets(pktline.encode(b"\x03secret repository detail"))
+    packets = parse(pktline.encode(b"\x03secret repository detail"))
 
     with pytest.raises(GitFailure) as raised:
         list(pktline.sideband_data(packets))
@@ -103,7 +108,7 @@ def test_sideband_channel_three_raises_without_the_remote_text() -> None:
 
 
 def test_sideband_channel_three_raises_the_code_the_caller_names() -> None:
-    packets = pktline.parse_packets(pktline.encode(b"\x03denied"))
+    packets = parse(pktline.encode(b"\x03denied"))
 
     with pytest.raises(GitFailure) as raised:
         list(pktline.sideband_data(packets, error_code="git_commit_not_fetchable"))
@@ -113,6 +118,15 @@ def test_sideband_channel_three_raises_the_code_the_caller_names() -> None:
 
 @pytest.mark.parametrize("payload", [b"", b"\x09x"], ids=["empty", "unknown-channel"])
 def test_sideband_data_refuses_an_empty_or_unknown_channel(payload: bytes) -> None:
-    packets = pktline.parse_packets(pktline.encode(payload))
+    packets = parse(pktline.encode(payload))
 
     assert failure_code(lambda: list(pktline.sideband_data(packets))) == "git_invalid_response"
+
+
+def test_parse_packets_stops_at_the_packet_limit_before_the_rest_is_decoded() -> None:
+    wire = b"0004" * 3 + b"zzzz"
+
+    assert failure_code(lambda: pktline.parse_packets(wire, max_packets=2)) == (
+        "git_invalid_response"
+    )
+    assert len(pktline.parse_packets(b"0004" * 2, max_packets=2)) == 2

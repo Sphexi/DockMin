@@ -1,6 +1,7 @@
 """Tests for app/services/stack_restrictions.py over resolved `config --format json` models."""
 
 import copy
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -210,6 +211,7 @@ RESTRICTED_KEYS = {
     "cpu_rt_runtime": (1000, "realtime_cpu"),
     "annotations": ({"a": "b"}, "annotations"),
     "oom_score_adj": (-500, "oom_score_adj"),
+    "ulimits": ({"nofile": 1024, "rtprio": 99}, "realtime_cpu"),
     "runtime": ("nvidia", "runtime"),
     "isolation": ("hyperv", "isolation"),
     "ipc": ("host", "ipc_namespace"),
@@ -1836,3 +1838,19 @@ class TestSwarmRefusals:
         doc = swarm_section(section, {"c": {"name": "shop_c", "environment": variable}})
 
         assert sr.swarm_refusals(model(doc)) == {f"{section}.c.environment": message}
+
+
+@pytest.mark.parametrize(
+    ("secrets", "shown"), [((), "pa$$word"), (("pa$word",), REDACTED)], ids=["none", "masked"]
+)
+def test_the_digest_is_of_the_compact_sorted_json_with_secrets_masked(
+    secrets: tuple[str, ...], shown: str
+) -> None:
+    service = {"image": "nginx:1", "environment": {"K": "pa$$word"}}
+    document = {"name": "shop", "services": {"web": service}}
+    web = f'{{"environment":{{"K":"{shown}"}},"image":"nginx:1"}}'
+    canonical = f'{{"name":"shop","services":{{"web":{web}}}}}'
+
+    assert sr.resolved_digest(model(document), secrets) == (
+        hashlib.sha256(canonical.encode()).hexdigest()
+    )

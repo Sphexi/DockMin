@@ -92,10 +92,14 @@ class PacketReader:
         return length
 
 
-def parse_packets(data: bytes) -> list[Packet]:
-    """Decode a complete buffer; a truncated trailing packet raises."""
+def parse_packets(data: bytes, *, max_packets: int) -> list[Packet]:
+    """Decode a complete buffer; a truncated trailing packet or one over the limit raises."""
     reader = PacketReader()
-    packets = list(reader.feed(data))
+    packets: list[Packet] = []
+    for packet in reader.feed(data):
+        if len(packets) >= max_packets:
+            raise GitFailure("git_invalid_response")
+        packets.append(packet)
     if reader.pending:
         raise GitFailure("git_invalid_response")
     return packets

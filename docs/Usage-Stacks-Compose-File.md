@@ -112,7 +112,7 @@ The model is read after Compose has merged in the values of `env_file` and `labe
 
 Allowed:
 
-- `image`, `command`, `entrypoint`, `environment`, `env_file`, `label_file`, `working_dir`, `user`, `hostname`, `domainname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `mac_address`, `shm_size`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `ulimits`, `cap_drop`, `ports`, `expose`, `tmpfs`, `labels`, `container_name`, `platform`, `profiles`, `depends_on`, `scale`, `pull_policy`, `attach`, `x-*`
+- `image`, `command`, `entrypoint`, `environment`, `env_file`, `label_file`, `working_dir`, `user`, `hostname`, `domainname`, `tty`, `stdin_open`, `init`, `read_only`, `stop_signal`, `stop_grace_period`, `healthcheck`, `restart`, `mac_address`, `shm_size`, `group_add`, `dns`, `dns_opt`, `dns_search`, `extra_hosts`, `cap_drop`, `ports`, `expose`, `tmpfs`, `labels`, `container_name`, `platform`, `profiles`, `depends_on`, `scale`, `pull_policy`, `attach`, `x-*`
 - `mem_limit`, `mem_reservation`, `memswap_limit`, `mem_swappiness`, `cpus`, `cpu_shares`, `cpu_period`, `cpu_quota`, `cpuset`, `cpu_count`, `cpu_percent`, `pids_limit`
 
 Refused when the value is not empty, false or zero: `privileged`, `cap_add`, `devices`, `device_cgroup_rules`, `gpus`, `volumes_from`, `links`, `external_links`, `cgroup_parent`, `userns_mode`, `uts`, `sysctls`, `storage_opt`, `oom_kill_disable`, `cpu_rt_period`, `cpu_rt_runtime`, `annotations`. Any other key, including `use_api_socket` and `credential_spec`, is refused.
@@ -122,6 +122,7 @@ Allowed with conditions:
 | Key | Allowed | Refused |
 |---|---|---|
 | `oom_score_adj` | Zero or positive | Negative |
+| `ulimits` | Every limit except a non-zero `rtprio` | A non-zero `rtprio`, which grants real-time scheduling |
 | `volumes` | `type: volume` (anonymous, a project volume or an [external volume](#external-volumes-and-networks)) with `read_only`, `consistency`, `volume.nocopy`, `volume.subpath`; `type: tmpfs` with `tmpfs.size`, `tmpfs.mode` | Bind mounts, other mount types, other mount keys |
 | `networks` | Per network: `aliases`, `ipv4_address`, `ipv6_address`, `mac_address`, `priority`, `gw_priority` | `driver_opts`, a network named `host`, `container:` networks |
 | `network_mode` | Absent, `bridge`, `none` | `host`, `service:*`, `container:*` |
@@ -152,7 +153,7 @@ Administrators are not checked; Compose fails at deployment when an external obj
 |---|---|
 | External volume (`external: true`) | Must exist. Needs write access, or read access when every mount of it is read-only. Missing or not accessible: `No volume with this name is available to you.` A non-`local` driver or driver options: refused |
 | External network | Looked up by id when the value is an id, otherwise by name. Needs write access. Missing or not accessible: `No network with this name is available to you.` A network with the `host` driver is refused |
-| Volumes and networks the project creates | No access check. See [Objects that already exist](Usage-Stacks-Compose-File-Checks#objects-that-already-exist) |
+| Volumes and networks the project creates | No access check. A volume that already exists with a driver other than `local` or with driver options is refused, whatever the file says. See [Objects that already exist](Usage-Stacks-Compose-File-Checks#objects-that-already-exist) |
 
 ### Profiles
 

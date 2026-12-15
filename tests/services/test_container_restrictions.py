@@ -215,6 +215,20 @@ OPTION_CASES: list[tuple[str, dict[str, Any], str, str, str | None]] = [
     ),
     ("negative-oom-score", host(OomScoreAdj=-500), "oom_score_adj", "HostConfig.OomScoreAdj", None),
     (
+        "look-alike-ulimit",
+        host(Ulimits=[{"Name": "rtpr\u0131o", "Soft": 1, "Hard": 1}]),
+        "unknown_option",
+        "HostConfig.Ulimits[0]",
+        None,
+    ),
+    (
+        "realtime-ulimit",
+        host(Ulimits=[{"Name": "rtprio", "Soft": 0, "Hard": 99}]),
+        "realtime_cpu",
+        "HostConfig.Ulimits[0]",
+        None,
+    ),
+    (
         "realtime-cpu",
         host(CpuRealtimeRuntime=1000),
         "realtime_cpu",

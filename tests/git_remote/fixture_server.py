@@ -185,7 +185,7 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         lines = [
             packet.payload.decode().removesuffix("\n")
-            for packet in pktline.parse_packets(body)
+            for packet in pktline.parse_packets(body, max_packets=1000)
             if isinstance(packet, Data)
         ]
         if "command=ls-refs" in lines:

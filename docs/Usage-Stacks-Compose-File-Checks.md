@@ -102,6 +102,8 @@ Compose reuses a network or volume whose name matches one the project would crea
 | Checked | Each volume the project creates (not `external`), by its resolved name; each network the project creates, and `{name}_default` when a service uses the default network |
 | Absent | Accepted |
 | Present | Accepted only when its `com.docker.compose.project` label equals the stack name and it has no access control of its own |
+| Volume present with a driver other than `local` or with driver options, or network present with a driver other than `bridge` | Refused for a standard user. Compose mounts an existing volume with the options it was created with, even when the file no longer names them |
+| Mount of a present container, at a target the service leaves without a named source | Compose carries it into the new container. Refused for a standard user when it is a host path, a host-backed volume, or a volume the user may not write |
 | Otherwise | Refused: `Volume shop_data already exists and does not belong to this stack.` Several are joined with `; ` |
 | Volume that does not exist but has a control | The control is stale. It is released when the project creates the volume |
 | Locks | The project's volume names are held from this check until `up` returns. A volume create or remove of the same name answers busy |

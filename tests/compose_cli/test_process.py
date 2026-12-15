@@ -30,7 +30,7 @@ from app.compose_cli.process import (
 )
 from app.compose_cli.target import ComposeTarget, TargetMaterial
 from app.logging import REDACTED, Scrubber
-from app.services.stack_deploy import make_scrubber
+from app.services.stack_deploy import build_scrubber
 
 Records = Callable[[], list[dict[str, Any]]]
 Sample = Callable[[str], bytes]
@@ -332,7 +332,7 @@ async def test_pump_cuts_each_line_at_the_limit_it_is_given() -> None:
 
 
 def collector(secret: str | None = None, on_event: Any = None) -> _Collector:
-    scrubber = make_scrubber([secret]) if secret is not None else None
+    scrubber = build_scrubber([secret]) if secret is not None else None
     return _Collector(on_event, scrubber.scrub_text if scrubber else None)
 
 

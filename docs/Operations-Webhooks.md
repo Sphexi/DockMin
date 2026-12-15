@@ -47,6 +47,8 @@ The `action` setting decides what a run does to every target.
 | Settings | `verify_seconds` and `require_healthy` are ignored |
 | Activity | `stack_redeployed` with `trigger` `git`, `commit_before` and `commit_after` |
 
+- The repository's content is also checked as the content of the user who last set the stack's Git source ([Whose rights a sync has](Usage-Stacks-Git#whose-rights-a-sync-has)).
+
 ## Settings
 
 | Setting | Accepted values | Default |

@@ -15,6 +15,7 @@ from app.services.container_restrictions import (
     Finding,
     is_blank,
     is_empty,
+    ulimit_option,
 )
 
 __all__ = [
@@ -342,7 +343,12 @@ class _Walker:
         for ordinal, ulimit in enumerate(
             self.items(f"{_CONTAINER}.Ulimits", container.get("Ulimits"))
         ):
-            self.node(f"{_CONTAINER}.Ulimits[{ordinal}]", ulimit, KNOWN_ULIMIT_KEYS)
+            path = f"{_CONTAINER}.Ulimits[{ordinal}]"
+            entry = self.node(path, ulimit, KNOWN_ULIMIT_KEYS)
+            if entry is not None and (
+                option := ulimit_option(entry.get("Name"), entry.get("Soft"), entry.get("Hard"))
+            ):
+                self.add(option, path)
         self._references(container.get("Secrets"), "Secrets", KNOWN_SECRET_REFERENCE_KEYS)
         self._references(container.get("Configs"), "Configs", KNOWN_CONFIG_REFERENCE_KEYS)
         self._mounts(container.get("Mounts"))

@@ -876,3 +876,34 @@ async def test_a_redeploy_of_a_stored_file_reading_a_disclosing_variable_never_r
     assert by_administrator.value.fields == {"compose_file": expected}
     assert by_owner.value.fields == {"compose_file": expected}
     assert read_records(record) == []
+
+
+async def test_a_save_is_refused_when_the_inputs_changed_or_a_container_is_not_the_users_to_change(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    await create_then_deploy(
+        rig.fresh().actions, STANDARD, ENV_A, name=SHOP, compose_text=SHOP_FILE
+    )
+    edit = await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)
+
+    async def save(inputs: str) -> None:
+        await rig.fresh().actions.update(
+            STANDARD,
+            ENV_A,
+            SHOP,
+            expected_file_digest=edit.compose_file_digest,
+            expected_inputs_digest=inputs,
+            variables=form_variables(("A", "1", False)),
+        )
+
+    with pytest.raises(ChangedSinceReview):
+        await save("stale")
+    [member] = [c for c in rig.host.boxes if rig.host.boxes[c]]
+    key = ResourceKey(ENV_A, "container", member)
+    await rig.access.controls.create(ADMIN, key, ControlSpec("write"), expected_digest="")
+    with pytest.raises(StackRejected) as foreign:
+        await save(edit.inputs_digest)
+
+    assert foreign.value.reason == "restricted"
+    assert (await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)).variables == ()

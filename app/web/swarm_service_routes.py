@@ -25,6 +25,7 @@ from app.services.container_logs import (
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
     ALLOWED_LOG_OPTION_KEYS,
+    KNOWN_ULIMIT_NAMES,
     option_label,
 )
 from app.services.environments import EnvironmentSummary
@@ -41,7 +42,6 @@ from app.services.pull_credentials import (
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL
 from app.services.service_spec import ROW_CAPS, ROW_PREFIX, SCALAR_FIELDS
-from app.services.service_spec_task import ULIMIT_NAMES
 from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_service_queries import MODE_FILTERS
 from app.services.swarm_service_views import (
@@ -134,7 +134,7 @@ SERVICE_FIELDS: Final = frozenset(SCALAR_FIELDS) | CONTROL_FIELDS
 SERVICE_ROW: Final = re.compile(
     r"(env|label|network|port|mount|config|secret|ulimit|logopt)-([0-9]{1,4})-([a-z_]+)"
 )
-ULIMIT_CHOICES: Final = sorted(ULIMIT_NAMES)
+ULIMIT_CHOICES: Final = sorted(KNOWN_ULIMIT_NAMES)
 STANDARD_LOG_DRIVERS: Final = sorted(ALLOWED_LOG_DRIVERS)
 STANDARD_LOG_OPTIONS: Final = ["", *sorted(ALLOWED_LOG_OPTION_KEYS)]
 

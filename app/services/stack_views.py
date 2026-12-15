@@ -13,6 +13,7 @@ from app.db.repositories.stack import StackKind, StackRepository, StackStatus, V
 from app.db.repositories.stack_git_source import RefKind
 from app.services.compose_setup import ComposeStatus
 from app.services.container_actions import BusyView
+from app.services.git_authority import SetterRole
 from app.services.image_jobs import JobProgress
 from app.services.secret_mask import MASK, mask
 from app.services.stack_deploy import ServiceSummary, StackRejected
@@ -314,7 +315,8 @@ class ServiceView:
 class GitSourceView:
     """Where a Git-backed stack's files come from; the token is never carried.
 
-    `username` is set only for a viewer who may write the stack.
+    `username` is set only for a viewer who may write the stack, and `set_by` only for an
+    administrator. `set_by_role` is the role an automated sync counts the source as set by.
     """
 
     repository: str
@@ -330,6 +332,8 @@ class GitSourceView:
     remote_commit: str | None = None
     has_token: bool = False
     username: str | None = None
+    set_by_role: SetterRole = "unknown"
+    set_by: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,6 +412,7 @@ class StackEdit:
     row: StackRow
     compose_file: str = field(repr=False)
     compose_file_digest: str
+    inputs_digest: str
     variables: tuple[VariableView, ...]
     environment_name: str
     compose: ComposeStatus

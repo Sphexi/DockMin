@@ -1,7 +1,7 @@
 """Stack reads: host projects, listings, details and the confirmations that precede a change."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -58,6 +58,7 @@ from app.services.compose_setup import ComposeRuntime, ComposeStatus, build_targ
 from app.services.container_actions import BusyView
 from app.services.container_health import read_health
 from app.services.containers import AccessPanel, build_access_panel, display_name, short_id
+from app.services.git_authority import setter_role
 from app.services.grantees import GranteeDirectory
 from app.services.guards import require_administrator
 from app.services.host_objects import (
@@ -421,6 +422,7 @@ class StackQueryService:
         self._listing = listing
         self._poke = poke
         self._validator = validator
+        self._users = users
         self.grantees = GranteeDirectory(users, teams)
         self._runtime = runtime
         self._tls = tls
@@ -533,19 +535,35 @@ class StackQueryService:
             client, environment_id, self._poke, compose_projects=compose_projects
         )
 
-    async def require_adoptable(self, environment_id: int, name: str, client: EngineClient) -> None:
+    async def require_adoptable(
+        self,
+        environment_id: int,
+        name: str,
+        client: EngineClient,
+        *,
+        projects: Collection[str] | None = None,
+        namespaces: Collection[str] | None = None,
+    ) -> None:
         """Raise unless a Compose project of this name is on the host and nothing else covers it.
 
-        A stack row, or a Swarm namespace of the same folded name, covers it.
+        A stack row, or a Swarm namespace of the same folded name, covers it. `projects` and
+        `namespaces` are the folded names on the host when the caller has already read them.
         """
         if await self._stacks.get_folded(environment_id, name) is not None:
             raise StackNameInUse
         key = canonical_stack_key(name)
-        if key not in await host_projects(client, namespaces=False):
+        if projects is None:
+            projects = await host_projects(client, namespaces=False)
+        if key not in projects:
             raise StackRejected(
                 {"name": "No Compose project has this name on this environment."}, "invalid"
             )
-        if await self._namespace_taken(environment_id, key, client, compose_projects=False):
+        taken = (
+            await self._namespace_taken(environment_id, key, client, compose_projects=False)
+            if namespaces is None
+            else key in namespaces
+        )
+        if taken:
             raise StackNameInUse
 
     async def variable_set(
@@ -989,7 +1007,7 @@ class StackQueryService:
             contexts=(
                 await context_views(self._stacks.contexts, stack) if actor.is_administrator else ()
             ),
-            git=await self._git_view(stack, can_write),
+            git=await self._git_view(actor, stack, can_write),
         )
 
     async def git_source(
@@ -997,14 +1015,21 @@ class StackQueryService:
     ) -> GitSourceView | None:
         """Return a stack's Git source for a reader, from stored rows only; no host is contacted."""
         stack = await self.require_stack(actor, environment_id, name, "read")
-        return await self._git_view(stack, await self._may_write(actor, environment_id, name))
+        return await self._git_view(
+            actor, stack, await self._may_write(actor, environment_id, name)
+        )
 
-    async def _git_view(self, stack: StoredStack, can_write: bool) -> GitSourceView | None:
+    async def _git_view(
+        self, actor: Principal, stack: StoredStack, can_write: bool
+    ) -> GitSourceView | None:
         if self._git_sources is None:
             return None
         source = await self._git_sources.get(stack.id)
         if source is None:
             return None
+        setter = (
+            None if source.set_by_user_id is None else await self._users.get(source.set_by_user_id)
+        )
         return GitSourceView(
             repository=source.repository_url,
             ref_kind=source.ref_kind,
@@ -1019,6 +1044,8 @@ class StackQueryService:
             remote_commit=source.remote_commit,
             has_token=source.has_token,
             username=source.username if can_write else None,
+            set_by_role=setter_role(setter),
+            set_by=setter.username if setter is not None and actor.is_administrator else None,
         )
 
     async def files_panel(self, actor: Principal, environment_id: int, name: str) -> FilesPanel:
@@ -1086,6 +1113,7 @@ class StackQueryService:
             row=_row_of(stack),
             compose_file=stack.compose_file,
             compose_file_digest=stack.compose_file_digest,
+            inputs_digest=stack.inputs_digest or "",
             variables=await variable_views(self._stacks, stack.id, actor, open_masks=False),
             environment_name=environment.name,
             compose=self.compose_status(),
@@ -1409,7 +1437,7 @@ class StackQueryService:
             client,
             project=stack.name,
             services=model.resolved.services,
-            scrubber=make_scrubber(model.secrets),
+            scrubber=await make_scrubber(model.secrets),
         )
         return tuple(report.fields.items()), report.warnings
 
@@ -1579,7 +1607,7 @@ class StackQueryService:
         async with self.scratch(
             stack.name, stack.compose_file, kind=stack.kind, files=companions, builds=builds
         ) as project:
-            scrubber = make_scrubber(secrets)
+            scrubber = await make_scrubber(secrets)
             try:
                 async with cli.invocation(project, target, values.values, scrubber) as run:
                     resolved = await run.config(slot_wait=CONFIG_SLOT_WAIT_SECONDS)

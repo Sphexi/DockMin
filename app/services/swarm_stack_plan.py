@@ -3,7 +3,7 @@
 import asyncio
 import copy
 import hashlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -781,14 +781,30 @@ class SwarmStackPlanner:
         """Describe Compose from what is already known; it never starts a process."""
         return self._queries.compose_status()
 
-    async def require_adoptable(self, environment_id: int, name: str, client: EngineClient) -> None:
-        """Raise unless a Swarm namespace spelled exactly `name` is on the host, uncovered."""
+    async def require_adoptable(
+        self,
+        environment_id: int,
+        name: str,
+        client: EngineClient,
+        *,
+        projects: Collection[str] | None = None,
+        members: NamespaceMembers | None = None,
+    ) -> None:
+        """Raise unless a Swarm namespace spelled exactly `name` is on the host, uncovered.
+
+        `projects` and `members` are the Compose projects on the host and the namespace's own
+        objects when the caller has already read them.
+        """
         key = canonical_stack_key(name)
         if await self._stacks.get_folded(environment_id, name) is not None:
             raise StackNameInUse
-        if key in await host_projects(client, namespaces=False):
+        if projects is None:
+            projects = await host_projects(client, namespaces=False)
+        if key in projects:
             raise StackNameInUse
-        spellings = (await read_namespace(client, environment_id, self._poke, key)).spellings
+        if members is None:
+            members = await read_namespace(client, environment_id, self._poke, key)
+        spellings = members.spellings
         if not spellings:
             raise StackRejected(
                 {"name": "No Swarm stack has this name on this environment."}, "invalid"
@@ -866,7 +882,7 @@ class SwarmStackPlanner:
         environment, client, stack = loaded.environment, loaded.client, loaded.stack
         project, directory, delivery = await self._config(loaded)
         _everyone(project, actor, delivery)
-        scanned = scan(project, default_runtime=None, kind="swarm")
+        scanned = await asyncio.to_thread(scan, project, default_runtime=None, kind="swarm")
         checks = _Checks(findings=list(scanned.findings))
         translation = _translation(
             actor,
@@ -910,7 +926,8 @@ class SwarmStackPlanner:
             else ()
         )
         pins = await self._pins(actor, environment.id, client, translation, choices, resolve_images)
-        return self._assemble(
+        return await asyncio.to_thread(
+            self._assemble,
             loaded=loaded,
             project=hide_keys(project, delivery.secret_keys),
             translation=translation,
@@ -937,7 +954,7 @@ class SwarmStackPlanner:
             loaded.client,
             namespace=loaded.name,
             services=[(item.key, item.spec) for item in translation.services],
-            scrubber=make_scrubber(secrets),
+            scrubber=await make_scrubber(secrets),
             poke=self._poke,
         )
         return raise_if_refused(report)
@@ -951,7 +968,7 @@ class SwarmStackPlanner:
         target = await build_target(loaded.environment, self._tls)
         sensitive = file_secret_values(loaded.files, uses)
         secrets = loaded.values.secrets | sensitive
-        scrubber = make_scrubber(secrets)
+        scrubber = await make_scrubber(secrets)
         async with self._queries.scratch(
             canonical_stack_key(loaded.name), loaded.text, kind="swarm", files=loaded.files
         ) as project:

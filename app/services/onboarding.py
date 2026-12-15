@@ -51,7 +51,7 @@ from app.services.onboarding_plan import (
 from app.services.pull_credentials import CredentialChoice
 from app.services.resource_controls import ControlChanged, ControlSpec, ResourceControlService
 from app.services.stack_deploy import ChangedSinceReview, StackNameInUse, StackRejected
-from app.services.stack_host_read import StackHostReader
+from app.services.stack_host_read import HostListing, StackHostReader
 from app.services.stack_queries import StackQueryService
 from app.services.stacks import StackService
 from app.services.swarm_stack_adopt import SwarmStackAdopter
@@ -287,13 +287,24 @@ class OnboardingService:
         targets: list[StackTarget] = []
         protected: list[ProtectedObject] = []
         projects, dismissed = await self._stack_queries.undismissed_unmanaged(actor, environment_id)
+        shared: list[HostListing | None] = []
+
+        async def listing() -> HostListing | None:
+            if not shared:
+                shared.append(await self._listing(actor, environment_id))
+            return shared[0]
+
         for project in projects:
             if canonical_stack_key(project.name) in own:
                 protected.append(ProtectedObject("stack", project.name, project.name))
             elif not project.adoptable:
                 targets.append(StackTarget("compose", project.name, reason="invalid_name"))
             else:
-                targets.append(await self._read_one(actor, environment_id, "compose", project.name))
+                targets.append(
+                    await self._read_one(
+                        actor, environment_id, "compose", project.name, await listing()
+                    )
+                )
         if environment_type == "swarm":
             page = await self._swarm_queries.page(actor, environment_id, show_dismissed=False)
             dismissed += page.dismissed_hidden
@@ -303,20 +314,40 @@ class OnboardingService:
                 if canonical_stack_key(row.name) in own:
                     protected.append(ProtectedObject("stack", row.name, row.name))
                 elif row.adoptable:
-                    targets.append(await self._read_one(actor, environment_id, "swarm", row.name))
+                    targets.append(
+                        await self._read_one(
+                            actor, environment_id, "swarm", row.name, await listing()
+                        )
+                    )
                 else:
                     reason = "name_in_use" if row.compose_stack else "invalid_name"
                     targets.append(StackTarget("swarm", row.name, reason=reason))
         return tuple(targets), tuple(protected), dismissed
 
+    async def _listing(self, actor: Principal, environment_id: int) -> HostListing | None:
+        """Read the host once for every stack, or None to let each stack's read report why not."""
+        try:
+            return await self._reader.listing(actor, environment_id)
+        except EnvironmentUnavailable:
+            raise
+        except ProductError:
+            return None
+
     async def _read_one(
-        self, actor: Principal, environment_id: int, kind: str, name: str
+        self,
+        actor: Principal,
+        environment_id: int,
+        kind: str,
+        name: str,
+        listing: HostListing | None,
     ) -> StackTarget:
         try:
             if kind == "compose":
-                report = await self._reader.read_compose(actor, environment_id, name)
+                report = await self._reader.read_compose(
+                    actor, environment_id, name, listing=listing
+                )
             else:
-                report = await self._reader.read_swarm(actor, environment_id, name)
+                report = await self._reader.read_swarm(actor, environment_id, name, listing=listing)
         except EnvironmentUnavailable:
             raise
         except ObjectBusy:

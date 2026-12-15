@@ -143,6 +143,7 @@ The option ids are those of [Options restricted to administrators](Usage-Contain
 | Specification path | Option id | Standard user |
 |---|---|---|
 | `TaskTemplate.ContainerSpec.Mounts[].Type` `bind` | `bind_mount` | Refused |
+| `TaskTemplate.ContainerSpec.Ulimits[]` `rtprio`, not zero | `realtime_cpu` | Refused |
 | `TaskTemplate.ContainerSpec.Mounts[].Type` other than `volume`, `tmpfs`, `bind` (`npipe`, `cluster`, `image`, any other) | `mount_type` | Refused |
 | `…Mounts[].Source` of a `volume` mount that is not a volume name | `bind_mount` | Refused |
 | `…Mounts[].BindOptions` | `bind_mount` | Refused |
@@ -167,7 +168,7 @@ The option ids are those of [Options restricted to administrators](Usage-Contain
 | Allowed for standard users |
 |---|
 | Mount types `volume` and `tmpfs`, with `ReadOnly`, `Consistency`, `VolumeOptions.NoCopy`, `VolumeOptions.Labels`, `VolumeOptions.Subpath`, and `TmpfsOptions.SizeBytes`, `Mode`, `Options` |
-| `NoNewPrivileges`; `CapabilityDrop`, `Ulimits`, `Init`, `ReadOnly`, `Hosts`, `DNSConfig`, `Groups`, `User`, `Hostname`, `Dir`, `Env`, `Command`, `Args`, `Image`, `StopSignal`, `StopGracePeriod`, `Healthcheck`, `TTY`, `OpenStdin` |
+| `NoNewPrivileges`; `CapabilityDrop`, `Ulimits` (except a non-zero `rtprio`), `Init`, `ReadOnly`, `Hosts`, `DNSConfig`, `Groups`, `User`, `Hostname`, `Dir`, `Env`, `Command`, `Args`, `Image`, `StopSignal`, `StopGracePeriod`, `Healthcheck`, `TTY`, `OpenStdin` |
 | Limits `NanoCPUs`, `MemoryBytes`, `Pids` and reservations `NanoCPUs`, `MemoryBytes` |
 | `Placement` (managers included), `RestartPolicy`, `ForceUpdate`, `Mode` (replicated, global, and the job modes), `UpdateConfig`, `RollbackConfig` |
 | `EndpointSpec.Mode` (`vip`, `dnsrr`) and `EndpointSpec.Ports[]` in any publish mode |

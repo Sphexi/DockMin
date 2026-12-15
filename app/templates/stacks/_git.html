@@ -169,7 +169,12 @@
     <dt>Credentials</dt>
     <dd>{% if git.has_token %}Token stored{% if git.username %} for <span class="mono">{{ git.username }}</span>{% endif %}{% else %}None{% endif %}</dd>
     {% endif %}
+    <dt>Source set by</dt>
+    <dd>{% if git.set_by %}<span class="mono cell-wrap">{{ git.set_by|visible_text }}</span> ({{ {"administrator": "administrator", "standard": "standard user"}[git.set_by_role] }}){% else %}{{ {"administrator": "An administrator", "standard": "A standard user", "unknown": "Not recorded"}[git.set_by_role] }}{% endif %}</dd>
   </dl>
+  {% if git.set_by_role != "administrator" and not git.pinned %}
+  <p class="field__help">An automated sync refuses options only an administrator may use, whoever owns the automation, because the user who last set this source is not an enabled administrator or is not recorded. To allow them, an administrator reviews the repository, variables and files, then opens Edit source and saves it.</p>
+  {% endif %}
   {% if detail.can_write %}
   <div class="row-actions">
     <form method="post" action="{{ route_path('environment_stack_git_pull', **args) }}" data-submit-once>
@@ -190,6 +195,9 @@
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="expected_file_digest" value="{{ expected_file_digest }}">
+  {% if expected_inputs_digest is not none %}
+  <input type="hidden" name="expected_inputs_digest" value="{{ expected_inputs_digest }}">
+  {% endif %}
 
   <section class="panel create-section" aria-labelledby="stack-title">
     <h2 class="create-section__title" id="stack-title">Stack</h2>

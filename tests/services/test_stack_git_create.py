@@ -56,6 +56,7 @@ async def test_creating_from_a_branch_stores_the_stack_files_and_source_without_
     assert created.stack_id == row.id and row.deployed_file_digest is None
     assert row.compose_file == snapshot().compose_text and held == {PLAIN_FILE: False}
     assert (source.repository_url, source.ref_kind, source.ref) == (REPOSITORY, "branch", "main")
+    assert source.set_by_user_id == ADMIN.user_id
     assert (source.stored_commit, source.remote_commit, source.deployed_commit) == (
         COMMIT_A,
         COMMIT_A,

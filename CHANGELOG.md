@@ -2,6 +2,22 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- An automatic or webhook sync checks a repository's content as the content of the user who last set the stack's Git source, as well as under the automation's owner. Sources set before this release count as set by a standard user. **Upgrade note:** a synced stack that uses options only administrators may use, or a `build`, is refused until an administrator opens `Edit source` and saves it. So is one that uses an external volume or network, or whose existing project volume has driver options or another driver. [Usage-Stacks-Git](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Git).
+- Compose file checks have their own two process slots, so commands running on slow hosts no longer make them answer `The server is busy`.
+- The onboarding review reads the host once instead of once for each project.
+
+### Security
+
+- A standard user's Compose stack is refused when a volume it would create already exists with driver options or another driver, such as one bound to a host path. Removing the options from the file no longer passes the check.
+- A standard user's Compose stack is refused when Compose would carry a host path or a host-backed volume from the present container into the new one, as it does for a volume entry without a source. The carried mount became writable.
+- A non-zero `rtprio` ulimit needs an administrator in containers, Compose stacks and Swarm services. It granted real-time scheduling. Limit names other than the Engine's own are refused.
+- Saving a Compose stack's file or variables needs write access to every container of the project, as editing its companion files does, and is refused when the variables or files changed since the page was opened.
+- Large secret files and crafted Git server replies no longer stop the server from answering while they are processed.
+
 ## 0.4.6 - 2026-12-06
 
 ### Fixed

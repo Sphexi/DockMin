@@ -107,7 +107,7 @@ A failed fetch stores nothing, writes a failure row with the `git_*` reason, and
 |---|---|
 | Fields | The fields of [Create from a repository](#create-from-a-repository), except the name and variables |
 | Result | `Source saved. Nothing was fetched or changed on the host: pull to store the repository's files, then redeploy.` |
-| Nothing changed | No row |
+| Nothing changed | No row. An administrator who saves a source another user set becomes the user who set it, with a row |
 | Bound to the page | `expected_updated_at`. A source edited meanwhile: `This stack changed since you reviewed it; nothing was changed.` |
 | Token | [Token rules](#token-rules) |
 
@@ -187,6 +187,20 @@ The automation type `stack-git-syncer` and the webhook action `sync` redeploy a 
 - A redeploy that fails leaves the previous file and files stored.
 - The redeploy writes `stack_redeployed` by the subsystem, with `trigger` `git`, `commit_before` and `commit_after` ([Compose stacks](Reference-Activity-Events-Stacks#compose-stacks)).
 - A run over patterns examines at most 200 stacks, starting from a point that moves with each run.
+
+### Whose rights a sync has
+
+The repository's content is checked as the content of the user who last set the source, not only as the automation owner's. The `Source` panel shows `Source set by`.
+
+| Source set by | Restricted options and `build` | External volumes and networks, and registry credentials |
+|---|---|---|
+| An enabled administrator | As the automation's owner | As the automation's owner |
+| A standard user, or a disabled or demoted administrator | Refused | Both users need access |
+| `Not recorded`: no user is recorded, or the account is gone | Refused | Volumes and networks refused. Credentials as the automation's owner |
+
+- Creating from a repository and every change on `Edit source` record the user who made it. A standard user who changes the stack's variables or files becomes the user who set the source, because the repository's file reads them.
+- A user recorded as setting the source needs write access to the stack and to every container of its project, or the sync is refused.
+- A refused sync ends `failed` with reason `restricted` or `build_administrator_only` and changes nothing. To allow the options, an administrator opens `Edit source`, reviews the repository and saves it.
 
 ## JSON API
 

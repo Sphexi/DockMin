@@ -10,6 +10,7 @@ import pytest
 from app.compose_cli.binary import ComposeBinary
 from app.compose_cli.parsers import FLOOR, ComposeVersion, ResolvedProject
 from app.logging import REDACTED
+from app.services import stack_deploy, stack_restrictions
 from app.services.access import ResourceKey
 from app.services.container_provisioning import NETWORK_UNAVAILABLE, VOLUME_UNAVAILABLE
 from app.services.image_bindings import BindingPullCredentials
@@ -585,3 +586,94 @@ def test_hiding_keys_masks_them_in_environment_and_labels_only() -> None:
     assert hidden.services == expected
     assert hidden.document["services"] == expected
     assert project.services["web"]["environment"]["TOKEN"] == "t"
+
+
+async def test_a_host_backed_project_volume_is_refused_to_a_standard_user_though_the_file_hides_it(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    await rig.services.actions.create(STANDARD, ENV_A, name="shop", compose_text=SHOP_STACK)
+    options = {"type": "none", "o": "bind", "device": "/srv/data"}
+    labels = {PROJECT_LABEL: "shop"}
+    rig.host.add_volume("shop_data", options=options, labels=labels)
+
+    with pytest.raises(StackRejected) as refused:
+        await rig.fresh().actions.deploy(STANDARD, ENV_A, "shop")
+    await rig.fresh().actions.deploy(ADMIN, ENV_A, "shop")
+    rig.host.add_volume("shop_data", labels=labels)
+    await rig.fresh().actions.redeploy(STANDARD, ENV_A, "shop")
+
+    assert refused.value.restricted == ("host_backed_volume",)
+    assert list(refused.value.fields) == ["volumes.data"]
+
+
+async def test_a_validation_masks_the_resolved_document_once(
+    stack_rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    forms = stack_restrictions._secret_forms
+
+    def counted(secrets: Any) -> Any:
+        calls.append(1)
+        return forms(secrets)
+
+    monkeypatch.setattr(stack_restrictions, "_secret_forms", counted)
+
+    await stack_rig.services.actions.create(ADMIN, ENV_A, name="shop", compose_text=SHOP_STACK)
+
+    assert calls == [1]
+
+
+WITH_ANONYMOUS = """
+services:
+  web:
+    image: nginx:1
+    volumes:
+      - type: volume
+        target: /data
+"""
+WITH_OWN = """
+services:
+  web:
+    image: nginx:1
+    volumes:
+      - own:/data
+volumes:
+  own: {}
+"""
+CARRIED = "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("mount", "option"),
+    [
+        ({"Type": "bind", "Source": "/srv", "Destination": "/data"}, "bind_mount"),
+        ({"Type": "volume", "Name": CARRIED, "Destination": "/data"}, "host_backed_volume"),
+    ],
+)
+async def test_a_mount_compose_would_carry_over_is_refused_to_a_standard_user_until_replaced(
+    stack_rig: Rig, mount: dict[str, str], option: str
+) -> None:
+    rig = stack_rig
+    await create_then_deploy(
+        rig.services.actions, STANDARD, ENV_A, name="shop", compose_text=SHOP_STACK
+    )
+    rig.host.add_volume(CARRIED, options={"type": "nfs"})
+    [box] = list(rig.host.boxes.values())
+    box.mounts = [mount]
+
+    with pytest.raises(StackRejected) as refused:
+        await rig.fresh().actions.redeploy(STANDARD, ENV_A, "shop", compose_text=WITH_ANONYMOUS)
+    await rig.fresh().actions.redeploy(STANDARD, ENV_A, "shop", compose_text=WITH_OWN)
+
+    assert refused.value.restricted == (option,)
+    assert list(refused.value.fields) == ["services.web.volumes"]
+
+
+async def test_a_large_secret_set_gives_the_same_scrubber_as_a_small_one() -> None:
+    secrets = frozenset({f'line-{n}-"quoted"' for n in range(stack_deploy.INLINE_SECRET_CHARS)})
+
+    scrubber = await stack_deploy.make_scrubber(secrets)
+
+    shown = scrubber.scrub_text(json.dumps({"m": 'line-7-"quoted" failed'}))
+    assert json.loads(shown) == {"m": f"{REDACTED} failed"}

@@ -99,13 +99,12 @@ async def run(
     finally:
         await uninterrupted(release(proc, readers, clean=clean))
 
+    stderr = await asyncio.to_thread(collector.stderr_text)
     if timed_out:
-        raise ComposeTimedOut(
-            invocation.command, proc.returncode, collector.stderr_text(), tuple(collector.events)
-        )
+        raise ComposeTimedOut(invocation.command, proc.returncode, stderr, tuple(collector.events))
     assert proc.returncode is not None
     captured = b"" if invocation.stdout_events else stdout_task.result()
-    return Completed(proc.returncode, captured, tuple(collector.events), collector.stderr_text())
+    return Completed(proc.returncode, captured, tuple(collector.events), stderr)
 
 
 async def uninterrupted(work: Awaitable[None], *, event: str = "compose_cleanup_failed") -> None:

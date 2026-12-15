@@ -13,6 +13,8 @@ from app.git_remote.pktline import Data, Marker, Packet
 from app.git_remote.transport import USER_AGENT, GitHttp, Reply
 
 MAX_REPLY_BYTES: Final = 1024 * 1024
+# A ref line is over 45 bytes, so the largest ref list within the byte limit is far below this.
+MAX_REPLY_PACKETS: Final = 32_768
 DISCOVERY_TIMEOUT: Final = 20.0
 LS_REFS_TIMEOUT: Final = 20.0
 FETCH_TIMEOUT: Final = 60.0
@@ -62,7 +64,7 @@ async def discover(http: GitHttp) -> Advertisement:
     )
     if reply.content_type != ADVERTISEMENT_TYPE:
         raise GitFailure("git_protocol_unsupported")
-    return parse_advertisement(reply.body)
+    return await asyncio.to_thread(parse_advertisement, reply.body)
 
 
 async def ls_refs(http: GitHttp, *, prefix: str) -> tuple[RemoteRef, ...]:
@@ -88,14 +90,14 @@ async def ls_refs(http: GitHttp, *, prefix: str) -> tuple[RemoteRef, ...]:
         max_bytes=MAX_REPLY_BYTES,
         timeout=LS_REFS_TIMEOUT,
     )
-    return parse_ls_refs(reply)
+    return await asyncio.to_thread(parse_ls_refs, reply)
 
 
 def parse_ls_refs(reply: Reply) -> tuple[RemoteRef, ...]:
     """Parse an ls-refs reply: one ref per line up to the flush packet."""
     if reply.content_type != RESULT_TYPE:
         raise GitFailure("git_invalid_response")
-    packets = pktline.parse_packets(reply.body)
+    packets = pktline.parse_packets(reply.body, max_packets=MAX_REPLY_PACKETS)
     if not packets or packets[-1] is not Marker.FLUSH:
         raise GitFailure("git_invalid_response")
     refs: list[RemoteRef] = []
@@ -119,7 +121,7 @@ def ref_prefix(ref_kind: str, name: str) -> str:
 
 def parse_advertisement(body: bytes) -> Advertisement:
     """Parse a version 2 capability list or a version 0 ref advertisement."""
-    packets = pktline.parse_packets(body)
+    packets = pktline.parse_packets(body, max_packets=MAX_REPLY_PACKETS)
     lines = _data_lines(packets)
     if not lines:
         raise GitFailure("git_invalid_response")

@@ -106,7 +106,7 @@ The subsystems that act on containers, stacks and services: `container-updater`,
 - Failure reasons: the `git_*` codes ([Git sources](Troubleshooting-Stacks-Git)), `secret_unreadable`, and the reasons a pasted file is refused with.
 - Fetches: 2 at once for the owner and 4 across the instance, shared with users' creates and pulls and with webhook `sync` ([Git fetches](Reference-Limits-Stacks#git-fetches)).
 - Activity rows: `stack_redeployed` with the rule and the run, `trigger` `git`, `commit_before` and `commit_after`. A skip and a failed fetch write no stack row.
-- Access checks: the owner needs write access to each stack and to the containers of its project, as for `stack-restarter`.
+- Access checks: the owner needs write access to each stack and to the containers of its project, as for `stack-restarter`. The user who last set the stack's Git source is checked too ([Whose rights a sync has](Usage-Stacks-Git#whose-rights-a-sync-has)).
 
 ## See also
 

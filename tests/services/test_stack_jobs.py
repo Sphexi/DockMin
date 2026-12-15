@@ -476,13 +476,13 @@ async def test_an_update_waits_for_a_compose_slot_for_a_bounded_time(
     waits: list[float | None] = []
     real_slot = rig.sim.slot
 
-    def brief(wait: float | None) -> object:
+    def brief(wait: float | None, *, offline: bool = False) -> object:
         waits.append(wait)
-        return real_slot(None if wait is None else SLOT_WAIT)
+        return real_slot(None if wait is None else SLOT_WAIT, offline=offline)
 
     monkeypatch.setattr(rig.sim, "slot", brief)
 
-    async with real_slot(None):
+    async with real_slot(None, offline=True), real_slot(None, offline=True):
         async with asyncio.timeout(10):
             with pytest.raises(StackBusy):
                 await rig.fresh().actions.update(

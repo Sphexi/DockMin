@@ -136,6 +136,17 @@ ALLOWED_AND_REFUSED = [
     ("ulimits allowed", container(Ulimits=[{"Name": "nofile", "Soft": 1, "Hard": 2}]), []),
     ("fields the form carries are allowed", FULLY_LOADED, []),
     ("container labels allowed", container(Labels={"a": "b"}), []),
+    (
+        "realtime ulimit refused",
+        container(Ulimits=[{"Name": "rtprio", "Soft": 1, "Hard": 1}]),
+        ["realtime_cpu"],
+    ),
+    (
+        "look-alike ulimit refused",
+        container(Ulimits=[{"Name": "rtpr\u0131o", "Soft": 1, "Hard": 1}]),
+        ["unknown_option"],
+    ),
+    ("zero realtime ulimit allowed", container(Ulimits=[{"Name": "rtprio"}]), []),
     ("negative oom score refused", container(OomScoreAdj=-100), ["oom_score_adj"]),
     ("zero oom score allowed", container(OomScoreAdj=0), []),
     ("positive oom score allowed", container(OomScoreAdj=100), []),

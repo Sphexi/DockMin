@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -21,6 +21,9 @@ from app.auth.token_format import WEBHOOK_TOKEN_MARK, token_remnant_pattern
 from app.paths import HEALTH_PATH, READY_PATH
 
 REDACTED = "[REDACTED]"
+# Above this many registered values, texts are searched through an index.
+INDEXED_VALUES: Final = 64
+_PREFIX_CHARS: Final = 4
 REQUEST_ID_HEADER = "x-request-id"
 LOG_INTERVAL_SECONDS = 60.0
 WEBSOCKETS_PACKAGE_DIRECTORY = f"{os.sep}websockets{os.sep}"
@@ -149,14 +152,48 @@ _STANDARD_RECORD_FIELDS = frozenset(
 )
 
 
+class _ValueIndex:
+    """Finds any of many values in a text without trying each one over the whole text."""
+
+    def __init__(self, values: Iterable[str]) -> None:
+        self._by_prefix: dict[str, dict[int, set[str]]] = {}
+        self._short: dict[int, set[str]] = {}
+        for value in values:
+            if len(value) < _PREFIX_CHARS:
+                self._short.setdefault(len(value), set()).add(value)
+            else:
+                lengths = self._by_prefix.setdefault(value[:_PREFIX_CHARS], {})
+                lengths.setdefault(len(value), set()).add(value)
+
+    def _longest_at(self, text: str, start: int) -> int:
+        lengths = self._by_prefix.get(text[start : start + _PREFIX_CHARS], {})
+        found = [n for n, values in lengths.items() if text[start : start + n] in values]
+        found += [n for n, values in self._short.items() if text[start : start + n] in values]
+        return max(found, default=0)
+
+    def redact(self, text: str) -> str:
+        """Replace every stretch covered by a value, overlapping values as one."""
+        parts: list[str] = []
+        copied = covered = 0
+        for start in range(len(text)):
+            length = self._longest_at(text, start)
+            if not length:
+                continue
+            if start >= covered:
+                parts += (text[copied:start], REDACTED)
+            copied = covered = max(covered, start + length)
+        return "".join((*parts, text[copied:]))
+
+
 class Scrubber:
     """Redact values stored under sensitive field names, and registered key material anywhere."""
 
     def __init__(self, extra_names: Collection[str] = ()) -> None:
         self._names = EXTRA_SENSITIVE_NAMES | {self._normalise(n) for n in extra_names}
-        self._permanent_values: tuple[str, ...] = ()
+        self._permanent_values: frozenset[str] = frozenset()
         self._scoped_counts: dict[str, int] = {}
         self._secret_values: tuple[str, ...] = ()
+        self._index: _ValueIndex | None = None
         self._secret_lock = threading.Lock()
 
     def register_secret(self, value: str) -> None:
@@ -165,12 +202,15 @@ class Scrubber:
         For key material only: redacting a short user-chosen value by content would corrupt
         unrelated log lines.
         """
-        if not value:
-            return
+        self.register_secrets((value,))
+
+    def register_secrets(self, values: Iterable[str]) -> None:
+        """Register many values at once; each call sorts every value held, so batch them."""
+        added = {value for value in values if value}
         with self._secret_lock:
-            if value in self._permanent_values:
+            if added <= self._permanent_values:
                 return
-            self._permanent_values = (*self._permanent_values, value)
+            self._permanent_values |= added
             self._rebuild_secret_values()
 
     @contextmanager
@@ -200,8 +240,12 @@ class Scrubber:
         self._secret_values = tuple(
             sorted({*self._permanent_values, *self._scoped_counts}, key=len, reverse=True)
         )
+        many = len(self._secret_values) > INDEXED_VALUES
+        self._index = _ValueIndex(self._secret_values) if many else None
 
     def _redact_values(self, text: str) -> str:
+        if self._index is not None:
+            return self._index.redact(text)
         for secret in self._secret_values:
             if secret in text:
                 text = text.replace(secret, REDACTED)

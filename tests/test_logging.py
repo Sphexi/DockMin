@@ -16,6 +16,7 @@ from app.config import Settings
 from app.logging import (
     ACCESS_LOGGER,
     ACCESS_PATH_LIMIT,
+    INDEXED_VALUES,
     PINNED_CLIENT_LOGGERS,
     PINNED_WEBSOCKET_LOGGERS,
     REDACTED,
@@ -565,3 +566,47 @@ def test_a_scoped_secret_never_removes_a_registered_one(scrubber: Scrubber) -> N
 def test_a_scoped_secret_ignores_an_empty_value(scrubber: Scrubber) -> None:
     with scrubber.scoped_secret(""):
         assert scrubber.scrub_text("plain text") == "plain text"
+
+
+def test_registering_values_together_sorts_once_and_redacts_like_registering_each(
+    scrubber: Scrubber, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = [f"value-{number:04}" for number in range(500)] + ["value-0001-longer", ""]
+    one_by_one = Scrubber()
+    for value in values:
+        one_by_one.register_secret(value)
+    sorts: list[int] = []
+    rebuild = Scrubber._rebuild_secret_values
+
+    def counted(self: Scrubber) -> None:
+        sorts.append(1)
+        rebuild(self)
+
+    monkeypatch.setattr(Scrubber, "_rebuild_secret_values", counted)
+
+    scrubber.register_secrets(values)
+    scrubber.register_secrets(values)
+
+    text = "value-0001-longer then value-0499 then value-9999"
+    assert sorts == [1]
+    assert scrubber.scrub_text(text) == one_by_one.scrub_text(text)
+    assert scrubber.scrub_text(text) == "[REDACTED] then [REDACTED] then value-9999"
+
+
+@pytest.mark.parametrize("count", [INDEXED_VALUES, INDEXED_VALUES + 1])
+def test_few_and_many_values_redact_alike_and_overlapping_values_leave_no_remainder(
+    scrubber: Scrubber, count: int
+) -> None:
+    filler = [f"filler-value-{number}" for number in range(count - 4)]
+    scrubber.register_secrets([*filler, "alpha-long-one", "alpha-long", "xy", "filler-value-1"])
+
+    text = "alpha-long-one, alpha-long, xy, filler-value-10 and alpha"
+
+    assert scrubber.scrub_text(text) == ("[REDACTED], [REDACTED], [REDACTED], [REDACTED] and alpha")
+
+
+def test_many_overlapping_values_are_redacted_as_one_stretch(scrubber: Scrubber) -> None:
+    scrubber.register_secrets([f"filler-value-{n}" for n in range(INDEXED_VALUES)])
+    scrubber.register_secrets(["abcdef", "defghi"])
+
+    assert scrubber.scrub_text("1 abcdefghi 2") == "1 [REDACTED] 2"
