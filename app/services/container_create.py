@@ -86,7 +86,7 @@ class ContainerCreateService(ProvisioningBase):
         ResourceNotFound or PermissionDenied when the caller may not create in the environment or
         may not read the source. A standard user's prefill follows the detail page's redaction.
         """
-        await self._authoriser.require_create(actor, environment_id)
+        environment_id = await self._authoriser.require_create(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         is_local = environment.connection_kind == "unix_socket"
         if source_id is None:

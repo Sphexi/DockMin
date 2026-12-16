@@ -21,6 +21,7 @@ from app.services.activity import ActivityRecorder
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectKey
 from app.services.swarm_stack_restart import PlannedMember, StackRestartOutcome, member_kind
@@ -55,7 +56,6 @@ from app.subsystems.pattern_targets import (
     visible_stack_names,
 )
 from app.subsystems.run_listing import RunListing, guarding
-from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     ContainerPatternTarget,
     ContainerTarget,
@@ -71,6 +71,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
 )
 from app.subsystems.target_previews import preview_matches
+from app.wiring.runs import RunServices, check_target, run_services
 
 NAME: Final = "stack-restarter"
 TARGET_MISSING: Final = "The automation's target was not found."
@@ -162,7 +163,7 @@ class StackRestarter(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:
@@ -327,7 +328,7 @@ class StackRestarter(Subsystem):
         context: RunContext,
         services: RunServices,
         host: RunListing,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         selector: Selector,
         name: str,
         single: bool,
@@ -342,7 +343,7 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         selector: ContainerPatternTarget | StackPatternTarget | ServicePatternTarget,
     ) -> list[str]:
         """Return the names the patterns match that the rule's owner can see, sorted."""
@@ -379,7 +380,7 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         single: bool,
     ) -> _Planned:
@@ -475,7 +476,7 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         single: bool,
     ) -> _Planned:

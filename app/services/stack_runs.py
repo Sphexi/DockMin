@@ -83,6 +83,7 @@ from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, build_target
 from app.services.container_actions import retrieve_exception
 from app.services.containers import ContainerListTooLarge
+from app.services.environment_pass import EnvironmentPass
 from app.services.git_authority import SourceAuthority
 from app.services.git_source import GIT_MESSAGES, Snapshot
 from app.services.host_objects import (
@@ -330,7 +331,7 @@ class StackPlan:
     record: StackOperation | None
     action: str
     actor: Acting
-    environment_id: int
+    environment_id: EnvironmentPass
     stack: StoredStack
     client: EngineClient
     cli: ComposeCli
@@ -480,15 +481,14 @@ class StackRunner:
 
     async def automation_stack(
         self, authority: AutomationAuthority, environment_id: int, name: str
-    ) -> StoredStack:
+    ) -> tuple[EnvironmentPass, StoredStack]:
         await self._hosts.environment(environment_id)
         if STACK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
         row = await self._stacks.get(environment_id, name)
         if row is None or row.kind != "compose":
             raise ResourceNotFound("not found")
-        await authority.authorise(stack_key(environment_id, row.name))
-        return row
+        return await authority.authorise(stack_key(environment_id, row.name)), row
 
     async def authorise_members(
         self,
@@ -621,9 +621,11 @@ class StackRunner:
             audit.detail.update(note)
         with named_reasons():
             if isinstance(actor, AutomationAuthority):
-                row = await self.automation_stack(actor, environment_id, name)
+                environment_id, row = await self.automation_stack(actor, environment_id, name)
             else:
-                row = await self._queries.require_stack(actor, environment_id, name, "write")
+                environment_id, row = await self._queries.reach_stack(
+                    actor, environment_id, name, "write"
+                )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             self.refuse_self(environment_id, row.name)
@@ -705,6 +707,7 @@ class StackRunner:
                     validated = await self._validator.validate(
                         content_actor,
                         validation_request(
+                            environment_id=environment_id,
                             environment=environment,
                             client=client,
                             cli=cli,
@@ -780,7 +783,9 @@ class StackRunner:
     ) -> StackOutcome:
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             if operation == "stop":

@@ -405,7 +405,7 @@ async def test_creating_a_duplicate_records_the_source_and_lands_on_the_new_cont
     assert created.status_code == SEE_OTHER
     assert value_of(reviewed.text, "from") == SOURCE
     assert source.verbs() == ["create", "start"]
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT detail FROM activity_event WHERE action = 'container_created'", (), limit=5
         )
@@ -577,7 +577,7 @@ async def test_the_recreate_confirmation_names_the_container_and_posting_it_land
         recreate_path(world), data=hidden_inputs(confirm.text) | {"pull": "on"}
     )
     job_id = urlsplit(recreated.headers["location"]).path.rpartition("/")[2]
-    await asyncio.wait({world.app.state.engine.image_jobs._jobs[job_id].task})
+    await asyncio.wait({world.app.state.runtime.engine.image_jobs._jobs[job_id].task})
     landed = await admin_client.get(recreated.headers["location"])
 
     assert f'href="{new_path(world)}"' in listing.text
@@ -650,7 +650,7 @@ async def test_a_failed_recreate_shows_why_with_a_way_back_and_no_engine_text(
 ) -> None:
     monkeypatch.setattr(recreate_settlement, "SETTLE_READ_SECONDS", 0.0)
     holder = LockHolder(UserActor(999), "someone-else", "restart")
-    async with world.app.state.engine.locks.hold(
+    async with world.app.state.runtime.engine.locks.hold(
         ObjectKey(world.remote_id, "container", OLD), holder
     ):
         busy = await admin_client.post(

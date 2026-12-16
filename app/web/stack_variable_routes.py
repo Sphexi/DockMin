@@ -5,24 +5,12 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, Response
 
-from app.auth.dependencies import (
-    CurrentUser,
-    get_activity,
-    get_runtime,
-    remote_address,
-    require_user,
-)
+from app.auth.dependencies import CurrentUser, remote_address, require_user
 from app.auth.errors import NotFound, ResourceNotFound, ValidationFailed
 from app.auth.passwords import MAX_PASSWORD_LENGTH, HashingBusy
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
-from app.db.engine import Session, get_session
-from app.db.repositories.stack import StackKind, StackRepository, StoredStack
-from app.db.repositories.user_session import UserSessionRepository
-from app.services.activity import ActivityRecorder
-from app.services.assembly import Stacks, get_engine_runtime
-from app.services.engine_setup import EngineRuntime
-from app.services.reveal_access import RevealAccess, get_reveal_access
+from app.db.repositories.stack import StackKind
+from app.services.reveal_access import RevealAccess
 from app.services.secret_mask import MASK
 from app.services.stack_variable_reveal import (
     CHANGED_SINCE_REVIEW,
@@ -46,6 +34,7 @@ from app.web.object_pages import (
 from app.web.stack_routes import StackName
 from app.web.swarm_routes import Namespace, swarm_path, swarm_router
 from app.web.templating import is_htmx_request
+from app.wiring.providers.hosts import Reveals, RevealWindow
 
 __all__ = ["router", "swarm"]
 
@@ -79,36 +68,6 @@ REFUSALS: Final = {
 
 ExpectedName = Annotated[str, Form(max_length=NAME_MAX)]
 Password = Annotated[str, Form(max_length=PASSWORD_FIELD_MAX)]
-
-
-async def get_stack_variable_reveal(
-    stacks: Stacks,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> StackVariableReveal:
-    """Provide the reveal service bound to this request's session and recorder."""
-
-    async def compose(actor: Principal, environment_id: int, name: str) -> StoredStack:
-        return await stacks.queries.require_stack(actor, environment_id, name, "read")
-
-    async def cluster(actor: Principal, environment_id: int, name: str) -> StoredStack:
-        return await stacks.swarm_planner.require_stack(actor, environment_id, name, "read")
-
-    return StackVariableReveal(
-        db=db,
-        stacks=StackRepository(db, engine.vault, runtime.clock),
-        sessions=UserSessionRepository(db, runtime.clock),
-        compose=compose,
-        swarm=cluster,
-        activity=activity,
-        clock=runtime.clock,
-    )
-
-
-Reveals = Annotated[StackVariableReveal, Depends(get_stack_variable_reveal)]
-Access = Annotated[RevealAccess, Depends(get_reveal_access)]
 
 
 def _administrators_only(actor: Principal) -> None:
@@ -365,7 +324,7 @@ async def _row(
 )
 async def reveal_variable(
     request: Request,
-    access: Access,
+    access: RevealWindow,
     service: Reveals,
     actor: CurrentUser,
     environment_id: PathId,
@@ -413,7 +372,7 @@ async def variable_row(
 )
 async def reveal_swarm_variable(
     request: Request,
-    access: Access,
+    access: RevealWindow,
     service: Reveals,
     actor: CurrentUser,
     environment_id: PathId,

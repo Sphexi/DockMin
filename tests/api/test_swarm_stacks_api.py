@@ -317,7 +317,7 @@ async def test_a_redeploy_while_the_users_operation_slots_are_taken_answers_429_
     url = base(world)
     await create_shop(admin_client, world)
     planned = await plan_of(admin_api, url)
-    jobs = world.app.state.engine.stack_jobs
+    jobs = world.app.state.runtime.engine.stack_jobs
     swarm_host.requests.clear()
 
     with jobs.reserve(ADMIN), jobs.reserve(ADMIN):
@@ -383,7 +383,7 @@ async def test_an_image_with_two_credential_sets_is_a_409_naming_both_until_one_
         },
     )
     await settle_stack_job(world.app, job_id_of(created))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM image_credential_binding")
 
     asked = await admin_api.post(f"{url}/Reg/plan", json={})
@@ -459,7 +459,7 @@ async def test_every_stack_route_answers_404_alike_for_a_name_that_is_not_a_mana
     world: World,
     swarm_host: SwarmEngine,  # noqa: F811
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, (COMPOSE_TWIN, "compose"))
     swarm_host.add_service(namespaced_service(f"{UNMANAGED}_app", UNMANAGED))
     swarm_host.requests.clear()
@@ -488,7 +488,7 @@ async def test_the_list_pages_by_name_filters_and_leaves_out_compose_stacks_and_
     world: World,
     swarm_host: SwarmEngine,  # noqa: F811
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(
             db,
             world.remote_id,
@@ -521,7 +521,7 @@ async def test_a_body_with_an_unknown_field_or_a_malformed_digest_is_refused_bef
     world: World,
     swarm_host: SwarmEngine,  # noqa: F811
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, ("alpha", "swarm"))
     swarm_host.requests.clear()
     url = f"{base(world)}/alpha"

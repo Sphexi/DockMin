@@ -14,7 +14,8 @@ from httpx import AsyncClient
 
 from app.docker_engine.registry import EngineClientRegistry
 from app.services.container_files import ContainerFileSlots
-from app.web.container_file_routes import DownloadResponse, open_service
+from app.web.container_file_routes import DownloadResponse
+from app.wiring.containers import open_container_files
 from tests.access_support import ADMIN, container_id
 from tests.archive_support import (
     END_OF_ARCHIVE,
@@ -46,7 +47,7 @@ DIRECTORY_PATH = "/srv/site"
 async def host(world: World) -> AsyncIterator[ContainerEngine]:
     fake = ContainerEngine()
     add_container(fake, 1, "web", state="running")
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
     yield fake
@@ -72,7 +73,7 @@ def download_path(world: World, path: str, container: str = CONTAINER) -> str:
 
 
 async def rows(world: World, action: str) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if r["action"] == action]
 
 
@@ -171,7 +172,7 @@ async def test_a_busy_environment_answers_429_and_the_slot_is_free_afterwards(
     admin_client: AsyncClient, world: World, host: ContainerEngine
 ) -> None:
     serve_file(host)
-    slots: ContainerFileSlots = world.app.state.container_file_slots
+    slots: ContainerFileSlots = world.app.state.runtime.container_file_slots
     held = slots.acquire_download(world.remote_id)
 
     refused = await admin_client.get(download_path(world, FILE_PATH))
@@ -199,7 +200,7 @@ async def test_a_client_that_disconnects_mid_download_records_an_unfinished_row(
             gone.set()
 
     stack = AsyncExitStack()
-    service = await stack.enter_async_context(open_service(world.app))
+    service = await stack.enter_async_context(open_container_files(world.app.state.runtime))
     stream = await service.download(ADMIN, world.remote_id, CONTAINER, FILE_PATH)
     response = DownloadResponse(stream, stack)
 

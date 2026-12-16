@@ -255,7 +255,7 @@ async def test_every_compose_stack_form_keeps_its_plain_textarea_and_works_witho
     assert "file-0-name" not in pages["edit"].text
     assert more.status_code == OK and "The file is valid" not in more.text
     assert len(editor_ids(facts(more.text))) > len(editor_ids(found["new"]))
-    assert len(world.app.state.engine.stack_jobs) == 0
+    assert len(world.app.state.runtime.engine.stack_jobs) == 0
 
 
 async def test_every_swarm_stack_form_keeps_its_plain_textarea(

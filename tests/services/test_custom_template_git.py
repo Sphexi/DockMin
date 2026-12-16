@@ -18,12 +18,13 @@ from app.git_remote.client import GitRemote
 from app.git_remote.slots import GitFetchSlots
 from app.registry_client.tls import SystemTrustUnavailable, no_trust_context
 from app.services.activity import ActivityRecorder
-from app.services.custom_template_git import CustomTemplateGitService, build_custom_template_git
+from app.services.custom_template_git import CustomTemplateGitService
 from app.services.custom_templates import CustomTemplateService, TemplateRejected
 from app.services.git_snapshot import GitSnapshots
 from app.services.git_source import GitSourceForm
 from app.services.git_sync import LazyGitSnapshots
 from app.services.stack_document import VariableInput
+from app.wiring.templates import build_custom_template_git
 from tests.crypto.helpers import FIRST_KEY, SECOND_KEY, vault_with
 from tests.git_support import FakeGitRemote, conformance_drift
 from tests.job_support import ADMIN, STANDARD

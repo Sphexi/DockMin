@@ -1,13 +1,11 @@
 """Custom templates sourced from a Git repository: create, refresh, edit the source, detach."""
 
-import ssl
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
 from app.crypto.vault import Vault
 from app.db.engine import Session
 from app.db.repositories.clocked import Clock
@@ -38,13 +36,11 @@ from app.services.custom_templates import (
 )
 from app.services.git_snapshot import GitSnapshots
 from app.services.git_source import GIT_MESSAGES, GitSourceForm
-from app.services.git_sync import GitSlots, LazyGitSnapshots
 from app.services.stack_document import ComposeDocumentRejected, VariableInput
 
 __all__ = [
     "CustomTemplateGitService",
     "TemplateGitSourceView",
-    "build_custom_template_git",
 ]
 
 UNREADABLE_TOKEN: Final = "The stored token cannot be read. Enter a new one."
@@ -400,16 +396,3 @@ class CustomTemplateGitService:
 
 def _may_manage(actor: Principal, stored: StoredCustomTemplate) -> bool:
     return actor.is_administrator or stored.owner_user_id == actor.user_id
-
-
-def build_custom_template_git(
-    db: Session,
-    runtime: AuthRuntime,
-    vault: Vault,
-    activity: ActivityRecorder,
-    slots: GitSlots,
-    trust: ssl.SSLContext | None = None,
-) -> CustomTemplateGitService:
-    """Wire the service around a session; the system trust store verifies unless trust is given."""
-    snapshots = LazyGitSnapshots(slots, trust=trust)
-    return CustomTemplateGitService(db, vault, runtime.clock, activity, snapshots)

@@ -148,7 +148,7 @@ async def test_the_restarter_refuses_an_environment_or_labels_target(
 async def test_a_compose_only_subsystem_refuses_a_swarm_stack_with_the_reason_given(
     started_app: FastAPI, world: World, shared_host: ContainerEngine
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO stack (environment_id, name, kind, origin, project_directory, "
             "compose_file, compose_file_digest, created_at, updated_at) "

@@ -21,6 +21,7 @@ from app.services.git_snapshot import GitSnapshots
 from app.services.git_source import GIT_MESSAGES, GitSourceForm, Snapshot
 from app.services.stack_document import VariableInput
 from app.web import template_forms, template_routes
+from app.wiring.providers import instance as instance_providers
 from tests.auth_support import csrf_form
 from tests.git_support import FakeGitSnapshots
 from tests.job_support import ADMIN, STANDARD
@@ -79,7 +80,7 @@ def git(monkeypatch: pytest.MonkeyPatch) -> GitRig:
             db, vault, runtime.clock, activity, cast(GitSnapshots, rig.snapshots)
         )
 
-    monkeypatch.setattr(template_routes, "build_custom_template_git", builder)
+    monkeypatch.setattr(instance_providers, "build_custom_template_git", builder)
     return rig
 
 
@@ -97,8 +98,8 @@ async def seed(
     shared: bool = False,
     variables: tuple[Any, ...] = (variable("MODE", "fast"),),
 ) -> int:
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         service = CustomTemplateService(db, clock, ActivityRecorder(db, clock))
         template_id: int = await service.create(
             owner,
@@ -116,11 +117,11 @@ async def seed(
 async def seed_git(
     app: FastAPI, rig: GitRig, owner: Principal, title: str, *, shared: bool = False
 ) -> int:
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         service = CustomTemplateGitService(
             db,
-            app.state.vault,
+            app.state.runtime.vault,
             clock,
             ActivityRecorder(db, clock),
             cast(GitSnapshots, rig.snapshots),
@@ -149,7 +150,7 @@ async def seed_git(
 
 
 async def events(app: FastAPI, action: str) -> list[dict[str, Any]]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT detail FROM activity_event WHERE action = ? AND result = 'success'",
             (action,),
@@ -159,7 +160,7 @@ async def events(app: FastAPI, action: str) -> list[dict[str, Any]]:
 
 
 async def scalar(app: FastAPI, sql: str, params: tuple[Any, ...] = ()) -> Any:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(sql, params, limit=1)
     return rows[0][0] if rows else None
 
@@ -466,7 +467,7 @@ async def test_creating_from_a_repository_stores_the_text_and_the_source_and_sho
 
     assert created.status_code == SEE_OTHER
     assert git.snapshots.calls[0][0] == "compose_only"
-    assert all(each is world.app.state.git_fetch_slots for each in git.built) and git.built
+    assert all(each is world.app.state.runtime.git_fetch_slots for each in git.built) and git.built
     assert REPOSITORY in page.text and FIRST_COMMIT in page.text
     assert "cannot be edited here" in text_of(page) and "readonly" in page.text
     assert "Refresh from the repository" in page.text
@@ -711,8 +712,8 @@ async def test_without_fetch_slots_the_repository_form_and_refresh_say_so_and_fe
     standard_client: AsyncClient, world: World, git: GitRig
 ) -> None:
     template_id = await seed_git(world.app, git, STANDARD, "Repo")
-    slots = world.app.state.git_fetch_slots
-    world.app.state.git_fetch_slots = None
+    slots = world.app.state.runtime.git_fetch_slots
+    world.app.state.runtime.git_fetch_slots = None
     try:
         blank = await standard_client.get(f"{LIST}/new")
         create = await post(
@@ -734,7 +735,7 @@ async def test_without_fetch_slots_the_repository_form_and_refresh_say_so_and_fe
         edit = await standard_client.get(edit_path(template_id))
         source = await standard_client.get(f"{LIST}/{template_id}/git/source")
     finally:
-        world.app.state.git_fetch_slots = slots
+        world.app.state.runtime.git_fetch_slots = slots
 
     assert (
         "Git sources unavailable" in text_of(blank) and "Fetch and save template" not in blank.text
@@ -780,9 +781,11 @@ async def test_the_binding_carries_a_custom_template_only_when_the_viewer_may_us
             query_params=SimpleNamespace(getlist=lambda name: [text]),
             state=SimpleNamespace(),
         )
-        async with world.app.state.database.session() as db:
+        async with world.app.state.runtime.database.session() as db:
             customs = CustomTemplateService(
-                db, world.app.state.auth.clock, ActivityRecorder(db, world.app.state.auth.clock)
+                db,
+                world.app.state.runtime.auth.clock,
+                ActivityRecorder(db, world.app.state.runtime.auth.clock),
             )
             await template_forms.resolve_request_template(
                 cast(Any, request),

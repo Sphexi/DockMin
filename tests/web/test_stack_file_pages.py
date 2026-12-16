@@ -139,7 +139,7 @@ async def test_a_file_row_the_form_refuses_is_reported_on_its_own_field_and_a_se
     admin_client: AsyncClient, world: World, stack_host: ContainerEngine
 ) -> None:
     base = stacks_path(world)
-    started = len(world.app.state.engine.stack_jobs)
+    started = len(world.app.state.runtime.engine.stack_jobs)
     nameless = csrf_form(
         admin_client,
         name=NAME,
@@ -177,7 +177,7 @@ async def test_a_file_row_the_form_refuses_is_reported_on_its_own_field_and_a_se
     assert SECRET_BODY.strip() not in refused_nameless.text
     assert "This name is used by Compose for its own files." in flat(refused_reserved)
     assert "Use either the text box or a file, not both." in flat(refused_both)
-    assert stored == [] and len(world.app.state.engine.stack_jobs) == started
+    assert stored == [] and len(world.app.state.runtime.engine.stack_jobs) == started
 
 
 async def test_an_unmanaged_project_is_adopted_with_its_file_rows(
@@ -407,9 +407,9 @@ async def test_a_git_backed_stack_refuses_a_plain_file_on_the_page_and_stores_no
 ) -> None:
     base = stacks_path(world)
     stack_id = await seed_stack(world.app, world.remote_id, SHOP, SIMPLE)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await StackGitSourceRepository(
-            db, world.app.state.vault, world.app.state.auth.clock
+            db, world.app.state.runtime.vault, world.app.state.runtime.auth.clock
         ).insert(
             stack_id,
             GitSourceFields(

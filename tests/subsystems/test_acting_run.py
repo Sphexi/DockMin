@@ -12,6 +12,7 @@ from app.scheduler.suppression import SuppressionRegistry
 from app.services.acting import AutomationAuthority
 from app.services.activity import UserActor
 from app.services.containers import ContainerListTooLarge
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import StackRejected
@@ -299,7 +300,7 @@ async def test_the_owner_is_asked_before_the_work_runs(rig: Rig) -> None:
 
 async def test_an_unreachable_host_during_the_owner_check_fails_the_object(rig: Rig) -> None:
     class Down(Gate):
-        async def authorise(self, key: ObjectKey) -> None:
+        async def authorise(self, key: ObjectKey) -> EnvironmentPass:
             raise EnvironmentUnavailable("unreachable")
 
     async with rig.database.session() as db:
@@ -316,7 +317,7 @@ async def test_an_unreachable_host_during_the_owner_check_propagates_without_a_t
     rig: Rig,
 ) -> None:
     class Down(Gate):
-        async def authorise(self, key: ObjectKey) -> None:
+        async def authorise(self, key: ObjectKey) -> EnvironmentPass:
             raise EnvironmentUnavailable("unreachable")
 
     async with rig.database.session() as db:
@@ -543,7 +544,7 @@ def test_a_failed_objects_reason_is_the_one_the_error_states_else_one_from_its_c
 
 
 class TooLarge(Gate):
-    async def authorise(self, key: ObjectKey) -> None:
+    async def authorise(self, key: ObjectKey) -> EnvironmentPass:
         raise ContainerListTooLarge()
 
 

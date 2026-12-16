@@ -11,7 +11,6 @@ from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import TargetAdmin
 from app.services.object_storage_admin import (
     CREDENTIAL_ADVICE,
     DEFAULT_ACTIVITY_LOG_PREFIX,
@@ -34,6 +33,7 @@ from app.web.object_pages import redirect, route
 from app.web.origins import RequestOrigin
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import TargetAdmin
 
 router = APIRouter(prefix="/object-storage", dependencies=[Depends(require_administrator)])
 

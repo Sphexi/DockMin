@@ -9,7 +9,6 @@ from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import Environments, EnvironmentServices
 from app.services.environments import DashboardFilters
 from app.web.environment_routes import grant_arguments
 from app.web.flash import Flash
@@ -17,6 +16,8 @@ from app.web.identifiers import BoundedId, PathId, QueryId
 from app.web.navigation import no_store, redirect
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.environments import EnvironmentServices
+from app.wiring.providers.hosts import Environments
 
 router = APIRouter(prefix="/groups", dependencies=[Depends(require_administrator)])
 

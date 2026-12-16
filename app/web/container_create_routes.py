@@ -12,14 +12,9 @@ from pydantic import StringConstraints
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
+from app.runtime import runtime_of
 from app.self_identity import source_of
-from app.services.assembly import Containers, ContainerServices
-from app.services.container_actions import (
-    BusyView,
-    ContainerGone,
-    ContainerStateConflict,
-)
-from app.services.container_import_assembly import PreparedContainers
+from app.services.container_actions import BusyView, ContainerGone, ContainerStateConflict
 from app.services.container_import_store import PreparedContainerStore
 from app.services.container_jobs import start_container_create_job, start_container_recreate_job
 from app.services.container_joiners import JoinerReport, joiner_flags
@@ -78,13 +73,10 @@ from app.web.object_pages import administrator_detail, busy_message
 from app.web.problems import unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.results import show_result
-from app.web.template_forms import (
-    RequestTemplate,
-    bound_ref,
-    container_panel,
-    container_values,
-)
+from app.web.template_forms import RequestTemplate, bound_ref, container_panel, container_values
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.containers import ContainerServices, container_job_host
+from app.wiring.providers.hosts import Containers, PreparedContainers
 
 router = APIRouter(
     prefix="/environments/{environment_id}/containers",
@@ -684,7 +676,7 @@ async def create_container(
             actor, environment_id, form, credential_choice=choice
         ):
             job_id = start_container_create_job(
-                request.app,
+                container_job_host(runtime_of(request)),
                 actor,
                 environment_id,
                 {name: value for name, value in form.items() if isinstance(value, str)},
@@ -854,7 +846,7 @@ async def _confirm_page(
             back_label="Back to containers",
             status_code=503,
         )
-    if source_of(request.app)().protects_container(container_id):
+    if source_of(runtime_of(request))().protects_container(container_id):
         return _problem(
             request,
             heading="Recreate container",
@@ -881,7 +873,7 @@ async def _confirm_page(
             "confirmation": confirmation,
             "offer": offer,
             "joiners": await containers.joiners.preview(
-                actor, environment_id, confirmation.container_id, confirmation.name
+                actor, confirmation.environment_id, confirmation.container_id, confirmation.name
             ),
             "selected": "" if offer is None else selected_choice(offer, submitted),
             "choice_error": (fields or {}).get(CHOICE_FIELD),
@@ -1030,7 +1022,7 @@ async def recreate_container(
                 credential_choice=choice,
             )
             job_id = start_container_recreate_job(
-                request.app,
+                container_job_host(runtime_of(request)),
                 actor,
                 environment_id,
                 container_id,

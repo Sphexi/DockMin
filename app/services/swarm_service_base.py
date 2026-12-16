@@ -37,6 +37,7 @@ from app.services.containers import (
     parse_engine_time,
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import RebindRefused
 from app.services.object_inspector import (
     EngineObjectInspector,
@@ -533,12 +534,12 @@ class SwarmServiceBase:
     async def _manager_node_id(self, client: EngineClient, environment_id: int) -> str | None:
         return await manager_node_id(client, environment_id, self._poke)
 
-    async def _network(self, environment_id: int, key: str) -> Network:
+    async def _network(self, environment_id: EnvironmentPass, key: str) -> Network:
         return await resolve_network(self._inspector, environment_id, key)
 
     async def _file_object(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         kind: Literal["config", "secret"],
         key: str,
     ) -> tuple[str, str]:
@@ -547,7 +548,7 @@ class SwarmServiceBase:
     async def _resolve(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         service: ServiceInput,
         held: ServiceReferences | None,
@@ -603,7 +604,7 @@ class SwarmServiceBase:
     async def _resolve_file(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         kind: Literal["config", "secret"],
         slot: int,
         name: str,
@@ -631,11 +632,11 @@ class SwarmServiceBase:
     async def _volume_reach(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         before: Mapping[str, Any] | None,
         spec: Mapping[str, Any],
         manager_node_id: str | None,
-        node_environment: int | None,
+        node_environment: EnvironmentPass | None,
         slots: Mapping[str, Sequence[int]],
     ) -> tuple[list[Finding], dict[str, str]]:
         async def access(key: ResourceKey, level: Literal["read", "write"]) -> None:
@@ -655,11 +656,11 @@ class SwarmServiceBase:
     async def _volume_node(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         before: Mapping[str, Any] | None,
         spec: Mapping[str, Any],
         manager: str | None,
-    ) -> tuple[int | None, dict[str, str]]:
+    ) -> tuple[EnvironmentPass | None, dict[str, str]]:
         return await volume_node_environment(
             actor,
             self._authoriser,
@@ -701,7 +702,7 @@ class SwarmServiceBase:
     async def _assemble(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         form: ServiceInput,
         *,
@@ -755,7 +756,7 @@ class SwarmServiceBase:
     async def _rollback_checks(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         current: Mapping[str, Any],
         previous: Mapping[str, Any],
@@ -838,14 +839,14 @@ async def volume_node_environment(
     authoriser: Authoriser,
     hosts: HostClients,
     environments: EnvironmentRepository | None,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     before: Mapping[str, Any] | None,
     spec: Mapping[str, Any],
     manager: str | None,
     *,
     strict: bool,
-    known: dict[str, int | None] | None = None,
-) -> tuple[int | None, dict[str, str]]:
+    known: dict[str, EnvironmentPass | None] | None = None,
+) -> tuple[EnvironmentPass | None, dict[str, str]]:
     """Return the environment of the node a volume-mounting spec is pinned to, and field errors.
 
     None with no error when the spec mounts no named volume or is pinned to the connected

@@ -27,12 +27,14 @@ from app.services.container_recreate import (
     _health_bound,
     _healthcheck_of,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_jobs import JobProgress
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.pull_credentials import CredentialChoice
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.automation_support import Gate, authority_context, event_rows
 from tests.docker_engine.container_engine import Box, ContainerEngine, created_id
+from tests.environment_passes import passed
 from tests.provisioning_support import OLD, ResolverStub, seed_recreatable
 from tests.services.conftest import ContainerRig
 from tests.updater_support import HEALTH_NS, Replay
@@ -710,8 +712,8 @@ class _StandardOwner(Gate):
     def is_administrator(self) -> bool:
         return False
 
-    async def authorise_read(self, key: ObjectKey) -> None:
-        return None
+    async def authorise_read(self, key: ObjectKey) -> EnvironmentPass:
+        return passed(key.environment_id)
 
 
 async def test_a_standard_owner_is_held_to_the_restriction_set(

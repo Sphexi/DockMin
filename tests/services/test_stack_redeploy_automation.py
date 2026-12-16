@@ -15,12 +15,14 @@ from app.scheduler.suppression import SuppressionRegistry
 from app.services.acting import AutomationAuthority
 from app.services.activity import UserActor
 from app.services.container_provisioning import VOLUME_UNAVAILABLE
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import NotDeployed, PendingChanges, StackRejected, file_digest
 from app.services.stack_runs import _binding_actor
 from app.services.stack_views import NotRunning, PartlyStopped
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import RULE_NAME, authority_context, event_rows
+from tests.environment_passes import passed
 from tests.stack_support import (
     Rig,
     create_then_deploy,
@@ -260,13 +262,15 @@ async def test_a_read_only_external_volume_needs_read_and_a_writable_one_needs_w
     await deployed(stack_rig, record, text)
     seen: list[tuple[str, str]] = []
 
-    async def write(key: ObjectKey) -> None:
+    async def write(key: ObjectKey) -> EnvironmentPass:
         seen.append(("write", key.object_type))
         if key.object_type == "volume":
             raise PermissionDenied("insufficient access")
+        return passed(key.environment_id)
 
-    async def read(key: ObjectKey) -> None:
+    async def read(key: ObjectKey) -> EnvironmentPass:
         seen.append(("read", key.object_type))
+        return passed(key.environment_id)
 
     _, base = await authority(stack_rig)
     standard = dataclasses.replace(

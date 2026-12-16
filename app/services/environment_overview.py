@@ -18,6 +18,7 @@ from app.docker_engine.models import SwarmService
 from app.services.access import SWARM_NAMESPACE_LABEL, ResourceRef
 from app.services.authorisation import Authoriser
 from app.services.containers import ContainerBrief, ContainerListing, ContainerService
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import read_services
 from app.services.image_queries import ImageQueryService
 from app.services.object_inspector import EnvironmentUnavailable, HostClients, ObjectTooLarge
@@ -145,7 +146,7 @@ class EnvironmentOverview:
         ResourceNotFound when the caller may not see it. A host that cannot be read is reported
         in `host`, never raised.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         names = await self._stacks.managed_names(actor, environment_id, limit=MAX_PAGE_SIZE)
         wants_services = environment.type == "swarm" and any(n.kind == "swarm" for n in names)
@@ -284,7 +285,7 @@ class EnvironmentOverview:
             return None
 
     async def _read_services(
-        self, actor: Principal, environment_id: int, *, wanted: bool
+        self, actor: Principal, environment_id: EnvironmentPass, *, wanted: bool
     ) -> list[SwarmService] | None:
         if not wanted:
             return None

@@ -53,6 +53,7 @@ from app.services.container_restrictions import refused_options
 from app.services.containers import (
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import (
     SettleStep,
     audited_client,
@@ -103,7 +104,7 @@ from app.services.swarm_common import (
     pinned_text,
     split_service_image,
 )
-from app.services.swarm_gate import require_swarm
+from app.services.swarm_gate import require_swarm, require_swarm_type
 from app.services.swarm_service_base import (
     MAX_NAME,
     CreateRun,
@@ -225,7 +226,7 @@ class SwarmServiceActions(SwarmServiceBase):
         ServiceNameInUse, ServiceRefused, EnvironmentUnavailable.
         """
         audit = current_audit()
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authoriser.require_create(actor, environment_id)
         client = await audited_client(self._hosts, environment_id)
         with guarded():
@@ -286,7 +287,7 @@ class SwarmServiceActions(SwarmServiceBase):
         ObjectBusy, ServiceInvalid, RestrictedService, CredentialChoiceRequired.
         """
         audit = current_audit()
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "update"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -378,7 +379,7 @@ class SwarmServiceActions(SwarmServiceBase):
         ServiceChangedSinceReview when the version or the count differs from the review.
         """
         audit = current_audit()
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         try:
             parse_replicas_for(actor, replicas)
         except ValidationFailed:
@@ -434,7 +435,7 @@ class SwarmServiceActions(SwarmServiceBase):
         audit = current_audit()
         if note is not None and not isinstance(actor, AutomationAuthority):
             raise ValueError("only an automation run attaches a note")
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "force_update"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -495,7 +496,7 @@ class SwarmServiceActions(SwarmServiceBase):
             raise ValueError("an automated rollback names the images it undoes")
         if not automated and (expected_image is not None or expected_previous_image is not None):
             raise ValueError("only an automation run names the images a rollback undoes")
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "rollback"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -572,7 +573,7 @@ class SwarmServiceActions(SwarmServiceBase):
         if _DIGEST.fullmatch(remote_digest) is None:
             audit.reason = "invalid_digest"
             raise ValueError("remote_digest must be sha256: followed by 64 lower-case hex digits")
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "update_image"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -687,7 +688,7 @@ class SwarmServiceActions(SwarmServiceBase):
         if not isinstance(actor, AutomationAuthority):
             raise TypeError("a credential refresh is made by an automation run")
         require_binding(credentials)
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "refresh_credentials"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -759,7 +760,7 @@ class SwarmServiceActions(SwarmServiceBase):
         the release fails the removal still counts and the row records control_released as false.
         """
         audit = current_audit()
-        client = await self._authorise_write(actor, environment_id, service_id)
+        environment_id, client = await self._authorise_write(actor, environment_id, service_id)
         async with self._hold(actor, environment_id, service_id, "remove"):
             document = await self._fresh(environment_id, service_id)
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
@@ -813,16 +814,19 @@ class SwarmServiceActions(SwarmServiceBase):
 
     async def _authorise_write(
         self, actor: Acting, environment_id: int, service_id: str
-    ) -> EngineClient:
+    ) -> tuple[EnvironmentPass, EngineClient]:
         audit = current_audit()
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        if isinstance(actor, Principal):
+            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        else:
+            await require_swarm_type(self._hosts, environment_id)
         if not is_canonical_id("service", service_id):
             raise ResourceNotFound("not found")
         try:
             if isinstance(actor, AutomationAuthority):
-                await actor.authorise(ObjectKey(environment_id, "service", service_id))
+                checked = await actor.authorise(ObjectKey(environment_id, "service", service_id))
             else:
-                await self._authoriser.require_access(
+                checked = await self._authoriser.require_access(
                     actor, ResourceKey(environment_id, "service", service_id), "write"
                 )
         except (EnvironmentUnavailable, ObjectTooLarge):
@@ -831,9 +835,9 @@ class SwarmServiceActions(SwarmServiceBase):
         if self._self_identity().protects_service(environment_id, service_id):
             audit.reason = SELF_PROTECTED_REASON
             raise SelfProtected.service()
-        return await audited_client(self._hosts, environment_id)
+        return checked, await audited_client(self._hosts, checked)
 
-    async def _fresh(self, environment_id: int, service_id: str) -> Any:
+    async def _fresh(self, environment_id: EnvironmentPass, service_id: str) -> Any:
         audit = current_audit()
         self._inspector.forget_service(environment_id, service_id)
         try:
@@ -848,7 +852,9 @@ class SwarmServiceActions(SwarmServiceBase):
             audit.reason = "too_large"
             raise
 
-    async def _inspect_fresh(self, environment_id: int, service_id: str) -> SwarmService:
+    async def _inspect_fresh(
+        self, environment_id: EnvironmentPass, service_id: str
+    ) -> SwarmService:
         audit = current_audit()
         self._inspector.forget_service(environment_id, service_id)
         try:
@@ -1092,7 +1098,7 @@ class SwarmServiceActions(SwarmServiceBase):
         self._inspector.forget_service(environment_id, service_id)
 
     async def _create_failure(
-        self, error: EngineError, environment_id: int, plan: Plan
+        self, error: EngineError, environment_id: EnvironmentPass, plan: Plan
     ) -> ProductError:
         audit = current_audit()
         logger.warning(
@@ -1115,7 +1121,7 @@ class SwarmServiceActions(SwarmServiceBase):
         return ServiceRefused(engine_detail(error))
 
     async def _missing_reference(
-        self, environment_id: int, spec: Mapping[str, Any]
+        self, environment_id: EnvironmentPass, spec: Mapping[str, Any]
     ) -> tuple[str, str] | None:
         held = references(spec)
         for object_id, _name, _file in held.configs:

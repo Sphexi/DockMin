@@ -122,7 +122,9 @@ class SwarmStackAdopter(SwarmStackFiles):
             compose_text, variables, files = adoption_inputs(prepared)
         audit = current_audit()
         with named_reasons():
-            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+            environment_id = await require_swarm(
+                self._authoriser, self._hosts, actor, environment_id
+            )
             require_administrator(actor)
             checked = _checked_name(namespace)
             audit.target_id = checked

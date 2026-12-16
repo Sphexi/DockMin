@@ -9,12 +9,12 @@ import app.services.network_attachments as attachments_module
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
-from app.services.assembly import NetworkServices
 from app.services.container_actions import ContainerGone
 from app.services.network_attachments import AttachInvalid, AttachRefused, DetachRefused
 from app.services.networks import NetworkGone
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
+from app.wiring.networks import NetworkServices
 from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, container_id, control
 from tests.docker_engine.container_engine import (
     BRIDGE_ID,

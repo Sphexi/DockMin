@@ -10,7 +10,6 @@ from app.auth.dependencies import CurrentUser
 from app.auth.errors import SelfProtected, ValidationFailed
 from app.auth.principal import Principal
 from app.services.swarm import NODE_REFUSALS, NodeDetail
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.web.identifiers import PathId
 from app.web.object_pages import (
     FORM_ROW,
@@ -38,6 +37,8 @@ from app.web.swarm_routes import (
     swarm_router,
     version_of,
 )
+from app.wiring.providers.hosts import Swarm
+from app.wiring.swarm import SwarmServices
 
 router = swarm_router()
 

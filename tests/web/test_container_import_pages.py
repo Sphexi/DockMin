@@ -63,10 +63,10 @@ ACTION = "container_imported"
 @pytest.fixture
 async def import_host(world: World) -> AsyncIterator[ImportHost]:
     fake = ImportHost()
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     yield fake
     fake.release_gates()
@@ -104,12 +104,12 @@ async def reviewed(client: AsyncClient, world: World, archive: bytes | None = No
 
 
 def spooled(world: World) -> list[Path]:
-    directory = world.app.state.settings.data_dir / SPOOL_DIRECTORY
+    directory = world.app.state.runtime.settings.data_dir / SPOOL_DIRECTORY
     return sorted(directory.glob("*")) if directory.exists() else []
 
 
 async def rows(world: World, action: str = ACTION) -> list[dict[str, object]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if r["action"] == action]
 
 
@@ -276,7 +276,7 @@ async def test_environment_values_and_the_passphrase_reach_no_url_log_line_or_ro
     )
 
     urls = [location, str(response.headers["location"])]
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         stored = str(await activity_rows(db))
     pages = [review.text, unlock_failure.text, form.text]
     assert unlock_failure.status_code == UNPROCESSABLE
@@ -572,7 +572,7 @@ async def test_a_form_that_mounts_dockmins_own_volume_is_refused_to_an_administr
     admin_client: AsyncClient, world: World, import_host: ImportHost
 ) -> None:
     import_host.add_volume(SELF_VOLUME)
-    world.app.state.self_identity = home_identity(world.remote_id, volumes=(SELF_VOLUME,))
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, volumes=(SELF_VOLUME,))
     archive = await container_archive(
         form={"mount-0-source": SELF_VOLUME, "network_mode": "bridge", "network-0-name": ""},
         networks=(),

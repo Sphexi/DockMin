@@ -138,7 +138,7 @@ The pages are in `templates/backups/`, `templates/object_storage/` and `template
 | `restore/progress.html`, `_progress.html` | Steps and outcome (`#restore-progress`) | `restore_progress(progress, labels, paused, can_resume, page=false)` |
 | `restore/_banner.html`, `restore/offline.html` | The banner for the gate's current state (import with context); the offline page | `gate_banner(live=false)` |
 
-- `base.html` wraps `gate_banner()` in `<div id="restore-banner">` on every page. The banner comes from `request.app.state.restore_gate`: `engaged` links administrators to the restore page, `swapping` to the progress page, `failed` shows no link and the `danger` tone, and an open gate with automation paused shows a `Resume automation` form.
+- `base.html` wraps `gate_banner()` in `<div id="restore-banner">` on every page. The banner comes from `request.app.state.runtime.restore_gate`: `engaged` links administrators to the restore page, `swapping` to the progress page, `failed` shows no link and the `danger` tone, and an open gate with automation paused shows a `Resume automation` form.
 - `restore_progress` polls itself with `hx-trigger="every 2s"` while the outcome is `running`; a finished restore renders without `hx-get`, which stops the poll.
 - The polled fragment of a finished restore also carries `<div id="restore-banner" hx-swap-oob="true">` holding `gate_banner(true)`, so the banner changes without navigation. `restore/progress.html` passes `page=true`, which omits that copy from the full page.
 - The upload form on `restore/index.html` is `multipart/form-data`. The hidden `csrf_token` input comes before the file input; the route reads the token from the first part ([Upload](Administration-Backups-Restore#upload)).

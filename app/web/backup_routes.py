@@ -10,14 +10,14 @@ from starlette.background import BackgroundTask
 from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import CurrentAdministrator, require_administrator
-from app.config import Settings
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import Backups, TargetAdmin
+from app.runtime import runtime_of
 from app.services.backups import BackupFailed, DownloadStream, ProductionBusy
 from app.web.navigation import no_store
 from app.web.object_pages import Failure, problem_page, route
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import Backups, TargetAdmin
 
 router = APIRouter(prefix="/backups", dependencies=[Depends(require_administrator)])
 
@@ -101,7 +101,7 @@ async def list_backups(
                 targets=names,
             )
         )
-    settings: Settings = request.app.state.settings
+    settings = runtime_of(request).settings
     key_file = settings.managed_key_file or settings.secret_key_file
     return _page(
         request,
@@ -110,7 +110,7 @@ async def list_backups(
             "columns": COLUMNS,
             "pager": pager,
             "targets": names,
-            "key_fingerprint": request.app.state.vault.key_fingerprint(),
+            "key_fingerprint": runtime_of(request).require_vault().key_fingerprint(),
             "key_source": settings.key_source,
             "key_file": str(key_file) if key_file is not None else None,
         },

@@ -51,7 +51,7 @@ TIMES = re.compile(r'<time datetime="([^"]+)"')
 @pytest.fixture
 def ticking(started_app: FastAPI) -> Iterator[FakeClock]:
     """Run the application on a clock that moves only when told to."""
-    runtime = started_app.state.auth
+    runtime = started_app.state.runtime.auth
     original = runtime.clock
     runtime.clock = FakeClock(datetime.now(UTC).replace(microsecond=0))
     yield runtime.clock
@@ -94,7 +94,7 @@ async def hold(
     container_id: str,
     name: str,
 ) -> None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await ActivityRecorder(db, clock).record_failure(
             SubsystemActor(HEALTH_CHECKER, rule.id, None, rule.name),
             action=EXHAUSTED_ACTION,
@@ -121,8 +121,8 @@ async def record_run(
     app: FastAPI, rule: AutomationRule, *, trigger: RunTrigger, detail: dict[str, Any]
 ) -> int:
     job = await job_of_rule(app, rule.id)
-    async with app.state.database.session() as db:
-        runs = JobRunRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        runs = JobRunRepository(db, app.state.runtime.auth.clock)
         run = await runs.start(job["id"], trigger=trigger, scheduled_for=None)
         await runs.finish(run.id, outcome="success", detail=detail)
     return run.id
@@ -138,7 +138,7 @@ async def test_the_rule_page_lists_each_held_container_with_its_times_and_a_rele
     rule = await make_rule(started_app, world, ticking)
     await hold(started_app, world, ticking, rule, DB, "db")
     await hold(started_app, world, ticking, rule, WEB, "web")
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await RestartHoldRepository(db, ticking).note_unhealthy(rule.id, world.remote_id, DB)
 
     page = await admin_client.get(f"/automation/rules/{rule.id}")

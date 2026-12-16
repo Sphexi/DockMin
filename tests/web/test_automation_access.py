@@ -313,14 +313,14 @@ async def test_the_restarter_form_embeds_no_stack_names_and_its_suggestions_list
 
 async def seed_runs(world: World, rule: int) -> dict[str, int]:
     """Finish one skipped run per kind of holder and leave one run in flight."""
-    app, clock = world.app, world.app.state.auth.clock
+    app, clock = world.app, world.app.state.runtime.auth.clock
     holders = {
         "admin": ("user", "admin-user"),
         "self": ("user", "standard-user"),
         "subsystem": ("subsystem", RESTARTER),
     }
     ids: dict[str, int] = {}
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         job = await ScheduledJobRepository(db, clock).get_for_rule(rule)
         assert job is not None
         runs = JobRunRepository(db, clock)
@@ -390,8 +390,8 @@ async def test_run_dry_run_and_delete_are_refused_while_a_run_is_in_flight(
         f"/automation/rules/{rule}/enable", data=await enable_data(admin_client, rule)
     )
     reviewed = await reviewed_run_data(admin_client, f"/automation/rules/{rule}/run")
-    app, clock = world.app, world.app.state.auth.clock
-    async with app.state.database.session() as db:
+    app, clock = world.app, world.app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         job = await ScheduledJobRepository(db, clock).get_for_rule(rule)
         assert job is not None
         await JobRunRepository(db, clock).start(

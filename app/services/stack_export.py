@@ -42,6 +42,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.container_actions import FORCEABLE_STATES
+from app.services.environment_pass import EnvironmentPass
 from app.services.export_archive_writer import ExportArchiveStream, VolumeSource
 from app.services.export_build import (
     ContextInput,
@@ -170,6 +171,7 @@ def _name_argument(arguments: Arguments) -> str:
 
 @dataclass(slots=True)
 class _Survey:
+    environment_id: EnvironmentPass
     environment: Environment
     row: StoredStack
     client: EngineClient
@@ -326,9 +328,10 @@ class StackExportService:
         unavailable and list-too-large errors when the host cannot be read in full.
         """
         require_administrator(actor)
-        environment, row = await self._stack(actor, environment_id, kind, name)
+        environment_id, row = await self._stack(actor, environment_id, kind, name)
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
-        survey = await self._survey(environment, row, client)
+        survey = await self._survey(environment_id, environment, row, client)
         self._refuse_protected(environment_id, survey)
         variables = await self._stacks.variables(row.id)
         files = await self._stacks.files.files(row.id)
@@ -435,11 +438,12 @@ class StackExportService:
     ) -> StackExportStream:
         audit = current_audit()
         require_administrator(actor)
-        environment, row = await self._stack(actor, environment_id, kind, name)
+        environment_id, row = await self._stack(actor, environment_id, kind, name)
+        environment = await self._hosts.environment(environment_id)
         audit.target_id = row.name
         audit.detail.update(stack_kind=kind, format_version=FORMAT_VERSION)
         client = await audited_client(self._hosts, environment_id)
-        survey = await audited_list_read(self._survey(environment, row, client))
+        survey = await audited_list_read(self._survey(environment_id, environment, row, client))
         try:
             self._refuse_protected(environment_id, survey)
         except SelfProtected:
@@ -484,7 +488,7 @@ class StackExportService:
         slot: ExportSlot,
     ) -> StackExportStream:
         audit = current_audit()
-        environment_id = survey.environment.id
+        environment_id = survey.environment_id
         holder = LockHolder(UserActor.of(actor), actor.username, "export")
         keys = [
             ObjectKey(environment_id, "stack", canonical_stack_key(survey.row.name)),
@@ -536,7 +540,7 @@ class StackExportService:
 
     async def _volume_manifests(self, survey: _Survey, chosen: list[str]) -> list[VolumeManifest]:
         audit = current_audit()
-        environment_id = survey.environment.id
+        environment_id = survey.environment_id
         manifests: list[VolumeManifest] = []
         for name in chosen:
             self._inspector.forget_volume(environment_id, name)
@@ -742,35 +746,41 @@ class StackExportService:
 
     async def _stack(
         self, actor: Principal, environment_id: int, kind: StackKind, name: str
-    ) -> tuple[Environment, StoredStack]:
+    ) -> tuple[EnvironmentPass, StoredStack]:
         if kind == "compose":
-            await self._authoriser.require_environment(actor, environment_id)
-            environment = await self._hosts.environment(environment_id)
+            environment_id = await self._authoriser.require_environment(actor, environment_id)
+            await self._hosts.environment(environment_id)
             if STACK_NAME.fullmatch(name) is None:
                 raise ResourceNotFound("not found")
             row = await self._stacks.get(environment_id, name)
         else:
-            environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+            environment_id = await require_swarm(
+                self._authoriser, self._hosts, actor, environment_id
+            )
             if NAMESPACE_ROUTE.fullmatch(name) is None:
                 raise ResourceNotFound("not found")
             row = await self._stacks.get_folded(environment_id, name)
         if row is None or row.kind != kind:
             raise ResourceNotFound("not found")
-        return environment, row
+        return environment_id, row
 
     async def _survey(
-        self, environment: Environment, row: StoredStack, client: EngineClient
+        self,
+        environment_id: EnvironmentPass,
+        environment: Environment,
+        row: StoredStack,
+        client: EngineClient,
     ) -> _Survey:
-        host = await read_project_host(client, row.kind, environment.id, row.name)
+        host = await read_project_host(client, row.kind, environment_id, row.name)
         offers: dict[str, Volume | None] = dict(host.labelled_volumes)
         for name in sorted(host.mounted_volumes - offers.keys()):
             try:
-                offers[name] = await self._inspector.volume(environment.id, name)
+                offers[name] = await self._inspector.volume(environment_id, name)
             except ResourceNotFound:
                 continue
             except ObjectTooLarge:
                 offers[name] = None
-        return _Survey(environment, row, client, host, offers)
+        return _Survey(environment_id, environment, row, client, host, offers)
 
     def _offers(self, environment_id: int, survey: _Survey) -> list[ExportVolumeOffer]:
         users = volume_users(survey.host.containers)

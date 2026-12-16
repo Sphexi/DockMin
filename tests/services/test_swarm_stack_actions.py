@@ -14,10 +14,11 @@ from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.services.access import ResourceKey
 from app.services.acting import AutomationAuthority
 from app.services.activity import SubsystemActor, UserActor
-from app.services.assembly import start_stack_job
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import ChangedSinceReview, StackNameInUse, StackRejected
 from app.services.swarm_stack_outcomes import SwarmStackOutcome
+from app.wiring.stacks import start_stack_job
 from tests import stack_support
 from tests.access_support import (
     ADMIN,
@@ -32,6 +33,7 @@ from tests.access_support import (
 )
 from tests.docker_engine.container_engine import Publish
 from tests.docker_engine.swarm_engine import MANAGER, ServicePort
+from tests.environment_passes import passed
 from tests.environment_support import RecordingPoker
 from tests.image_support import REFERENCE, REFERENCE_KEY, binding_rows, decode_auth, register
 from tests.object_support import drain_background
@@ -195,7 +197,7 @@ class TestCreateAndDeploy:
     ) -> None:
         await create_stack(swarm_stack_rig)
         job = start_stack_job(
-            swarm_stack_rig.app,
+            swarm_stack_rig.app_runtime,
             ADMIN,
             ENV_A,
             "create",
@@ -808,7 +810,7 @@ class TestNamesAcrossKinds:
             "swarm_control_available = 1 WHERE id = 1"
         )
         stack_daemon.named_service("Taken_web", labels={NAMESPACE_LABEL: "Taken"})
-        client = await rig.inspector.hosts.client(ENV_A)
+        client = await rig.inspector.hosts.client(passed(ENV_A))
 
         with pytest.raises(StackNameInUse):
             await rig.fresh().queries.require_free(ENV_A, "taken", client)
@@ -819,7 +821,7 @@ class TestNamesAcrossKinds:
         from app.services.object_inspector import EnvironmentUnavailable
 
         stack_daemon.outage.add("services")
-        client = await swarm_stack_rig.inspector.hosts.client(ENV_A)
+        client = await swarm_stack_rig.inspector.hosts.client(passed(ENV_A))
 
         with pytest.raises(EnvironmentUnavailable):
             await swarm_stack_rig.fresh().queries.require_free(ENV_A, "anything", client)
@@ -1231,7 +1233,7 @@ class TestCollisionChecks:
             rig,
             ADMIN,
             start_stack_job(
-                rig.app,
+                rig.app_runtime,
                 ADMIN,
                 ENV_A,
                 "create",
@@ -1274,7 +1276,10 @@ class TestCollisionChecks:
     async def test_an_automation_redeploy_cannot_ask_for_the_check(
         self, swarm_stack_rig: Rig
     ) -> None:
-        async def allow(*_: Any) -> None:
+        async def allow(*_: Any) -> EnvironmentPass:
+            return passed(ENV_A)
+
+        async def allow_set(_: int) -> None:
             return None
 
         authority = AutomationAuthority(
@@ -1284,7 +1289,8 @@ class TestCollisionChecks:
             lock_wait=1.0,
             authorise_read=allow,
             owner_is_administrator=True,
-            authorise_credential_set=lambda _: allow(),
+            authorise_credential_set=allow_set,
+            environment_pass=passed,
         )
 
         with pytest.raises(ValueError):

@@ -13,13 +13,14 @@ from starlette.types import Receive, Scope, Send
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import app_image_services
+from app.runtime import runtime_of
 from app.services.image_jobs import ImageJobRegistry, JobView
-from app.services.object_locks import StreamSlot, StreamSlots, TooManyStreams
+from app.services.object_locks import StreamSlot, TooManyStreams
 from app.web.identifiers import PathId
 from app.web.image_helpers import PREFIX, JobId
 from app.web.navigation import no_store
 from app.web.templating import render_fragment, render_partial
+from app.wiring.images import app_image_services
 
 router = APIRouter(prefix=PREFIX, tags=["images"], dependencies=[Depends(require_user)])
 
@@ -111,9 +112,9 @@ async def job_stream(
     request: Request, actor: CurrentUser, environment_id: PathId, job_id: JobId
 ) -> Response:
     """Stream a pull or push as server-sent events; only its starter or an administrator."""
-    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
-    slots: StreamSlots = request.app.state.engine.stream_slots
-    async with app_image_services(request.app) as images:
+    jobs = runtime_of(request).require_engine().image_jobs
+    slots = runtime_of(request).require_engine().stream_slots
+    async with app_image_services(runtime_of(request)) as images:
         await images.queries.require_visible(actor, environment_id)
     first = jobs.view(job_id, actor)
     if first.environment_id != environment_id or first.kind not in TRANSFER_KINDS:

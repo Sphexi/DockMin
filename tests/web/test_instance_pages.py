@@ -17,7 +17,8 @@ from app.services.instance import (
     RESTART_SEND_DELAY_SECONDS,
     RestartDispatcher,
 )
-from app.services.self_update import UPDATE_REFUSALS, finish_updates
+from app.services.self_update import UPDATE_REFUSALS
+from app.wiring.instance import finish_updates
 from tests.auth_support import csrf_form
 from tests.docker_engine.container_engine import ContainerEngine
 from tests.updater.hosting import (
@@ -85,7 +86,7 @@ async def running(
 
 @pytest.fixture
 async def restoring(world: World) -> AsyncIterator[None]:
-    gate = world.app.state.restore_gate
+    gate = world.app.state.runtime.restore_gate
     gate.engage("restore-1", datetime.now(UTC), purpose="restore")
     yield
     gate.reopen()
@@ -96,7 +97,7 @@ def restart_form(client: AsyncClient, page_boot_id: str, **fields: str) -> dict[
 
 
 def boot_id_of(app: FastAPI) -> str:
-    return str(app.state.boot.boot_id)
+    return str(app.state.runtime.boot.boot_id)
 
 
 async def test_a_standard_user_is_refused_every_instance_route(
@@ -255,7 +256,7 @@ async def test_a_restart_whose_record_cannot_be_written_answers_503_and_sends_no
     running: tuple[RestartDispatcher, Pauses],
 ) -> None:
     dispatcher, _ = running
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "CREATE TRIGGER refuse_restart_row BEFORE INSERT ON activity_event "
             "WHEN NEW.action = 'instance_restart_requested' "
@@ -585,7 +586,7 @@ class TestConfirmation:
         assert hidden_values(page, "target_tag") == [TARGET_TAG]
         assert hidden_values(page, "target_digest") == [TARGET_DIGEST]
         assert hidden_values(page, "helper_digest") == [HELPER_DIGEST]
-        assert hidden_values(page, "boot_id") == [str(selfhost.app.state.boot.boot_id)]
+        assert hidden_values(page, "boot_id") == [str(selfhost.app.state.runtime.boot.boot_id)]
         assert hidden_values(page, "confirm") == ["yes"]
         assert selfhost.host.verbs() == []
         assert await selfhost.rows(UPDATE_REQUESTED) == []
@@ -687,7 +688,7 @@ class TestRequest:
     ) -> None:
         selfhost.dispatcher()
         page = await confirmation(admin_client)
-        async with selfhost.app.state.database.session() as db:
+        async with selfhost.app.state.runtime.database.session() as db:
             await db.execute(
                 "CREATE TRIGGER refuse_update_row BEFORE INSERT ON activity_event "
                 "WHEN NEW.action = 'instance_update_requested' "
@@ -700,7 +701,7 @@ class TestRequest:
         assert UPDATE_REFUSALS["record_failed"] in text_of(refused)
         assert selfhost.host.verbs() == []
         assert selfhost.update_ids() == []
-        assert not selfhost.app.state.update_dispatcher.busy()
+        assert not selfhost.app.state.runtime.update_dispatcher.busy()
 
     async def test_restart_is_refused_while_an_update_is_in_progress(
         self, admin_client: AsyncClient, selfhost: Hosting
@@ -714,7 +715,7 @@ class TestRequest:
                 admin_client,
                 confirm="yes",
                 container_id=SELF_ID,
-                boot_id=str(selfhost.app.state.boot.boot_id),
+                boot_id=str(selfhost.app.state.runtime.boot.boot_id),
             ),
         )
 
@@ -759,7 +760,7 @@ class TestStatusAndOutcome:
             reason="health_timeout",
             excerpt=("starting up", f"the key is {SECRET_IN_LOG}", "still starting"),
         )
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         page = await admin_client.get(INSTANCE)
 
@@ -774,7 +775,7 @@ class TestStatusAndOutcome:
     ) -> None:
         selfhost.dispatcher()
         seed_update(selfhost, outcome="rollback_failed", reason="exited")
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         page = await admin_client.get(INSTANCE)
 
@@ -787,7 +788,7 @@ class TestStatusAndOutcome:
         selfhost.dispatcher()
         directory = seed_update(selfhost)
         copy_database(directory)
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         page = text_of(await admin_client.get(INSTANCE))
 
@@ -803,7 +804,7 @@ class TestStatusAndOutcome:
     ) -> None:
         selfhost.dispatcher()
         directory = seed_update(selfhost)
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
         shutil.rmtree(directory)
 
         page = text_of(await admin_client.get(INSTANCE))
@@ -816,7 +817,7 @@ class TestStatusAndOutcome:
     ) -> None:
         selfhost.dispatcher()
         seed_update(selfhost)
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         status = text_of(await admin_client.get(f"{REQUEST}/{UPDATE_ID}"))
 

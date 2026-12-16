@@ -6,37 +6,13 @@ from typing import Annotated, Final
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
-from app.auth.dependencies import CurrentUser, get_activity, get_runtime, require_user
+from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
-from app.db.engine import Session, get_session
 from app.services.access import is_canonical_id
-from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    AccessServices,
-    Jobs,
-    get_access_services,
-    get_container_services,
-    get_engine_runtime,
-    get_object_inspector,
-    get_stack_services,
-)
-from app.services.authorisation import ObjectInspector
-from app.services.automation_quick_add import (
-    OBJECT_WORDS,
-    STACK_KINDS,
-    ObjectKind,
-    QuickAddObject,
-)
-from app.services.engine_setup import EngineRuntime
-from app.services.object_inspector import (
-    EngineObjectInspector,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-)
+from app.services.automation_quick_add import OBJECT_WORDS, STACK_KINDS, ObjectKind, QuickAddObject
+from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.stack_document import STACK_NAME, SWARM_STACK_NAME
-from app.services.swarm_assembly import get_swarm_services
 from app.web.automation_routes import (
     FIELD_MAX,
     RETURN_MAX,
@@ -49,6 +25,13 @@ from app.web.automation_routes import (
 from app.web.flash import Flash
 from app.web.job_routes import html_page
 from app.web.object_pages import Failure, problem_page, query_of, redirect, route
+from app.wiring.providers.hosts import (
+    container_services_for,
+    stack_services_for,
+    swarm_services_for,
+)
+from app.wiring.providers.instance import Jobs
+from app.wiring.providers.request import Parts, RequestParts
 
 router = APIRouter(prefix="/automation", dependencies=[Depends(require_user)])
 
@@ -63,62 +46,37 @@ Text = Annotated[str, Form(max_length=FIELD_MAX)]
 class ObjectReader:
     """Resolves an object under the viewer's read access through the pages' own read paths."""
 
-    request: Request
-    db: Session
-    runtime: AuthRuntime
-    engine: EngineRuntime
-    access: AccessServices
-    inspector: EngineObjectInspector
-    activity: ActivityRecorder
+    parts: RequestParts
 
     async def read(
         self, actor: Principal, environment_id: int, kind: ObjectKind, key: str
     ) -> QuickAddObject:
         """Return the object as the host reports it; ResourceNotFound unless readable."""
-        arguments = (
-            self.request,
-            self.db,
-            self.runtime,
-            self.engine,
-            self.access,
-            self.inspector,
-            self.activity,
-        )
         match kind:
             case "container":
-                containers = await get_container_services(*arguments)
+                containers = container_services_for(self.parts)
                 detail = await containers.queries.detail(actor, environment_id, key)
                 labels = {label.key: label.value for label in detail.labels}
                 return QuickAddObject(environment_id, kind, detail.id, detail.name, labels)
             case "stack":
-                stacks = await get_stack_services(*arguments)
+                stacks = stack_services_for(self.parts)
                 name = await stacks.queries.origin_name(actor, environment_id, key)
                 return QuickAddObject(environment_id, kind, name, name)
             case "swarm_stack":
-                swarm = await get_swarm_services(*arguments)
+                swarm = swarm_services_for(self.parts)
                 managed = await swarm.stacks.managed_detail(actor, environment_id, key)
                 if managed is None:
                     raise ResourceNotFound("not found")
                 return QuickAddObject(environment_id, kind, managed.stack.name, managed.stack.name)
             case "service":
-                swarm = await get_swarm_services(*arguments)
+                swarm = swarm_services_for(self.parts)
                 name = await swarm.services.origin_name(actor, environment_id, key)
                 return QuickAddObject(environment_id, kind, key, name)
 
 
-async def get_object_reader(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    access: Annotated[AccessServices, Depends(get_access_services)],
-    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> ObjectReader:
+async def get_object_reader(parts: Parts) -> ObjectReader:
     """Provide the reader that resolves the object a quick add names."""
-    if not isinstance(inspector, EngineObjectInspector):
-        raise RuntimeError("the Engine runtime has not been started")
-    return ObjectReader(request, db, runtime, engine, access, inspector, activity)
+    return ObjectReader(parts)
 
 
 Reader = Annotated[ObjectReader, Depends(get_object_reader)]

@@ -57,6 +57,7 @@ from app.services.automation_quick_add import (
     qualify,
 )
 from app.services.containers import ContainerService
+from app.services.environment_pass import EnvironmentPass
 from app.services.history_detach import HistoryDetacher, detached_note
 from app.services.jobs import (
     NOT_AVAILABLE,
@@ -1343,11 +1344,11 @@ class AutomationRuleService:
         parameters: str,
     ) -> None:
         try:
-            await self._authoriser.require_create(actor, obj.environment_id)
+            environment_id = await self._authoriser.require_create(actor, obj.environment_id)
         except PermissionDenied:
             raise PermissionDenied(NO_CREATE_ACCESS) from None
         try:
-            await handler.authorise_target(actor, obj.environment_id, selector, self._authoriser)
+            await handler.authorise_target(actor, environment_id, selector, self._authoriser)
             await self._require_compose_stacks(
                 actor, handler, obj.environment_id, selector, parameters
             )
@@ -1591,12 +1592,13 @@ class AutomationRuleService:
         selector: str,
         parameters: str,
     ) -> None:
+        checked: EnvironmentPass | None = None
         if environment_id is None:
             if not actor.is_administrator:
                 raise PermissionDenied(ADMINISTRATOR_ONLY)
         else:
-            await self._authoriser.require_create(actor, environment_id)
-        await handler.authorise_target(actor, environment_id, selector, self._authoriser)
+            checked = await self._authoriser.require_create(actor, environment_id)
+        await handler.authorise_target(actor, checked, selector, self._authoriser)
         await self._require_compose_stacks(actor, handler, environment_id, selector, parameters)
 
     async def _require_compose_stacks(

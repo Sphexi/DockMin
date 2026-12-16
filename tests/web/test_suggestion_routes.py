@@ -81,8 +81,8 @@ def shape(response: Response) -> tuple[int, str, str, str, bytes]:
 async def seed_stack(
     app: FastAPI, environment_id: int, name: str, kind: StackKind = "compose"
 ) -> None:
-    async with app.state.database.session() as db:
-        await StackRepository(db, app.state.vault, app.state.auth.clock).insert(
+    async with app.state.runtime.database.session() as db:
+        await StackRepository(db, app.state.runtime.vault, app.state.runtime.auth.clock).insert(
             environment_id=environment_id,
             name=name,
             kind=kind,
@@ -95,8 +95,8 @@ async def seed_stack(
 
 
 async def seed_team(app: FastAPI, name: str) -> None:
-    async with app.state.database.session() as db:
-        await TeamRepository(db, app.state.auth.clock).create(name)
+    async with app.state.runtime.database.session() as db:
+        await TeamRepository(db, app.state.runtime.auth.clock).create(name)
 
 
 def stock_each_kind(host: SwarmEngine, prefix: str, number: int) -> dict[str, str]:

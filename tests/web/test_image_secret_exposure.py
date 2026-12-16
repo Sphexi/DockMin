@@ -48,7 +48,7 @@ class Traffic:
 
 
 async def settled(world: World, job_id: str) -> None:
-    await asyncio.wait({world.app.state.engine.image_jobs._jobs[job_id].task})
+    await asyncio.wait({world.app.state.runtime.engine.image_jobs._jobs[job_id].task})
 
 
 async def exercise(
@@ -110,8 +110,8 @@ async def exercise(
         responses.append(await admin.get(started.headers["location"]))
         streamed = await read_stream(world.app, admin, f"{images_path(world)}/jobs/{job_id}/events")
         streams.append(streamed.body)
-        states.append(repr(world.app.state.engine.image_jobs.view(job_id, ADMIN)))
-    states.append(repr(world.app.state.engine.image_jobs._jobs))
+        states.append(repr(world.app.state.runtime.engine.image_jobs.view(job_id, ADMIN)))
+    states.append(repr(world.app.state.runtime.engine.image_jobs._jobs))
     headers = [
         request.headers["x-registry-auth"]
         for request in host.requests
@@ -131,11 +131,11 @@ async def test_no_registry_secret_reaches_a_response_a_stream_a_job_a_log_or_an_
 ) -> None:
     caplog.set_level("DEBUG")
     manifests = ScriptedManifests()
-    world.app.state.registries.manifests = manifests
+    world.app.state.runtime.registries.manifests = manifests
 
     traffic = await exercise(admin_client, standard_client, world, container_host, manifests)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         events = await read_events(db)
     raw_records = [
         f"{record.getMessage()} {json.dumps(record.__dict__, default=str)}"

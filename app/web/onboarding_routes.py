@@ -9,14 +9,13 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments
+from app.runtime import runtime_of
 from app.services.environments import EnvironmentSummary
 from app.services.image_jobs import ImageJobRegistry, JobView, TooManyJobs
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.onboarding import OnboardingChanged
-from app.services.onboarding_assembly import Onboarding, start_onboarding_review
 from app.services.onboarding_plan import OnboardingReview
-from app.services.onboarding_store import TOKEN, OnboardingReviewStore
+from app.services.onboarding_store import TOKEN
 from app.services.stack_read_result import mask_secret_values
 from app.web.identifiers import PathId
 from app.web.image_helpers import JobId
@@ -40,6 +39,8 @@ from app.web.problems import unreachable_copy
 from app.web.results import show_result
 from app.web.stack_read_pages import SOURCES
 from app.web.templating import is_htmx_request
+from app.wiring.onboarding import start_onboarding_review
+from app.wiring.providers.hosts import Environments, Onboarding
 
 router = APIRouter(
     prefix="/environments/{environment_id}/onboarding",
@@ -97,7 +98,7 @@ def _review_href(request: Request, environment_id: int, token: str) -> str:
 
 
 def _held(request: Request, actor: Principal, environment_id: int, token: str) -> OnboardingReview:
-    store: OnboardingReviewStore = request.app.state.engine.onboarding_reviews
+    store = runtime_of(request).require_engine().onboarding_reviews
     review = store.get(token, actor.user_id, environment_id)
     if review is None:
         raise ResourceNotFound("not found")
@@ -143,7 +144,7 @@ async def start_review(
             environment_name=environment.name,
         )
     try:
-        job_id = start_onboarding_review(request.app, actor, environment_id)
+        job_id = start_onboarding_review(runtime_of(request), actor, environment_id)
     except TooManyJobs as refused:
         return _failed(
             request,
@@ -160,7 +161,7 @@ async def start_review(
 def _own_job(
     request: Request, actor: Principal, environment_id: int, job_id: str
 ) -> tuple[ImageJobRegistry, JobView]:
-    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
+    jobs = runtime_of(request).require_engine().image_jobs
     job = jobs.view(job_id, actor)
     if (
         job.kind != "onboarding_review"
@@ -245,7 +246,7 @@ async def review_page(
     """Show everything the review found, each target ticked or not by its default."""
     _administrators_only(actor)
     environment = (await environments.environments.get(actor, environment_id)).summary
-    store: OnboardingReviewStore = request.app.state.engine.onboarding_reviews
+    store = runtime_of(request).require_engine().onboarding_reviews
     review = store.get(token, actor.user_id, environment_id)
     if review is None:
         return _failed(request, environment_id, EXPIRED, environment_name=environment.name)

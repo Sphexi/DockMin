@@ -21,7 +21,6 @@ from app.registry_client.ecr import DerivedSecretSource
 from app.registry_client.errors import TokenExchangeKind
 from app.registry_client.providers import PROVIDERS
 from app.services.activity import ActivityRecorder, audited
-from app.services.assembly import build_registry_resolver
 from app.services.pull_credentials import PullCredentials
 from app.services.registry_resolution import (
     FAILURE_BACKOFF,
@@ -29,6 +28,7 @@ from app.services.registry_resolution import (
     DerivedSecretCache,
     RegistryCredentialResolver,
 )
+from app.wiring.registries import build_registry_resolver
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.auth_support import STANDARD_ID
 from tests.registry_support import (

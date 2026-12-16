@@ -92,7 +92,7 @@ def log_paths(host: ContainerEngine | SwarmEngine) -> list[str]:
 
 
 async def seed_shop(world: World, host: ContainerEngine) -> dict[str, Any]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, (SHOP, "compose"))
     boxes = {
         "web1": member(host, 1, "web"),
@@ -123,18 +123,18 @@ def records_of(response: Response) -> list[dict[str, Any]]:
 
 
 async def share_stack_with_standard_user(world: World, name: str = SHOP) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await plant(
-            ResourceControlRepository(db, world.app.state.auth.clock),
+            ResourceControlRepository(db, world.app.state.runtime.auth.clock),
             ResourceKey(world.remote_id, "stack", name),
             owner=STANDARD_ID,
         )
 
 
 async def hide_from_standard_users(world: World, resource_type: Any, resource_id: str) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await plant(
-            ResourceControlRepository(db, world.app.state.auth.clock),
+            ResourceControlRepository(db, world.app.state.runtime.auth.clock),
             ResourceKey(world.remote_id, resource_type, resource_id),
             administrators_only=True,
         )
@@ -276,7 +276,7 @@ async def test_the_tab_reports_a_stack_whose_logs_cannot_be_read_and_a_full_envi
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
     boxes = await seed_shop(world, container_host)
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
     held = [slots.acquire_stack(1, world.remote_id, is_administrator=True) for _ in range(3)]
     busy = await admin_client.get(f"{stack_url(world)}?tab=logs&recent=1")
     for slot in held:
@@ -323,7 +323,7 @@ async def test_the_stream_sends_the_merged_tail_as_typed_events_and_ends_when_me
     ]
     assert sent[-1] == ("end", None, ["finished"])
     assert response.text.split("\n").count("event: end") == 1
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_one_unreadable_member_is_a_notice_event_and_all_of_them_end_the_stream(
@@ -363,8 +363,8 @@ async def test_a_live_line_reaches_the_browser_and_leaving_releases_everything(
 
     assert captured.status == 200
     assert events(captured.body) == [("out", str(ns(9)), [f"{clock_text(9)} web.1 live-line"])]
-    assert world.app.state.engine.stream_slots.open_count == 0
-    assert world.app.state.engine.stream_slots.stack_open_count(world.remote_id) == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.stack_open_count(world.remote_id) == 0
     assert await leftover_tasks(before) == set()
 
 
@@ -373,7 +373,7 @@ async def test_the_stream_refuses_a_bad_query_a_missing_stack_and_a_full_environ
 ) -> None:
     await seed_shop(world, container_host)
     url = stack_url(world)
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
     invalid = {
         query: await admin_client.get(f"{url}/logs/stream?{query}") for query in INVALID_QUERIES
     }
@@ -409,7 +409,7 @@ async def test_a_text_download_is_a_safe_attachment_of_the_prefixed_merged_lines
         f"stdout {clock_text(2)} web.2 w2",
         f"stdout {clock_text(3)} db d1",
     ]
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_an_ndjson_download_of_one_service_has_typed_records_with_the_container_name(
@@ -463,14 +463,14 @@ async def test_a_download_refuses_a_bad_query_a_missing_stack_and_hosts_that_can
     assert {query: response.status_code for query, response in invalid.items()} == INVALID_QUERIES
     assert missing.status_code == 404
     assert unavailable.status_code == 503 and UNAVAILABLE in unavailable.text
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_a_merged_download_gives_its_slot_back_when_the_browser_leaves_before_it_is_read(
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
     await seed_shop(world, container_host)
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
     scope = request_scope(admin_client, f"{stack_url(world)}/logs/download", query="tail=10")
     requests: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     requests.put_nowait({"type": "http.request", "body": b"", "more_body": False})
@@ -507,8 +507,8 @@ async def test_a_download_holding_a_slot_gives_it_back_when_the_browser_leaves(
     )
 
     assert "first-line" in captured.body
-    assert world.app.state.engine.stream_slots.open_count == 0
-    assert world.app.state.engine.stream_slots.stack_open_count(world.remote_id) == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.stack_open_count(world.remote_id) == 0
     assert await leftover_tasks(before) == set()
 
 
@@ -534,7 +534,7 @@ async def test_the_swarm_namespace_and_managed_stack_pages_both_carry_the_logs_t
 ) -> None:
     namespace_page = await admin_client.get(f"{swarm_url(world)}?tab=logs")
     swarm_host.add_service(plain_spec("Managed_api", Labels={NAMESPACE_LABEL: "Managed"}))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, ("Managed", "swarm"))
     managed_page = await admin_client.get(f"{swarm_url(world, 'Managed')}?tab=logs")
 
@@ -575,7 +575,7 @@ async def test_the_swarm_stream_and_downloads_merge_the_services_with_slot_prefi
         *swarm_stack["worker"],
     }
     assert all("container_name" not in row for row in rows)
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_a_standard_user_sees_the_swarm_services_they_may_read_and_a_count_of_the_rest(

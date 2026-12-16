@@ -11,8 +11,10 @@ from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.db.repositories.user import UserRepository
 from app.services.acting import AutomationAuthority
 from app.services.activity import ActivityRecorder, SubsystemActor, UserActor, audited
+from app.services.environment_pass import EnvironmentPass
 from tests.activity.support import RecordingSession, read_rows
 from tests.db.helpers import PASSWORD_HASH
+from tests.environment_passes import passed
 
 RESTARTER = "stack-restarter"
 REFRESHER = "environment-snapshot-refresher"
@@ -114,7 +116,10 @@ class Service:
 
 
 async def authority_of(actor: SubsystemActor) -> AutomationAuthority:
-    async def authorise(_key: object) -> None:
+    async def authorise(_key: object) -> EnvironmentPass:
+        return passed(1)
+
+    async def authorise_credential_set(_set_id: int) -> None:
         return None
 
     return AutomationAuthority(
@@ -124,7 +129,8 @@ async def authority_of(actor: SubsystemActor) -> AutomationAuthority:
         lock_wait=1.0,
         authorise_read=authorise,
         owner_is_administrator=True,
-        authorise_credential_set=authorise,
+        authorise_credential_set=authorise_credential_set,
+        environment_pass=passed,
     )
 
 

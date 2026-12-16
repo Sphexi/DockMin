@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
-from app.services.assembly import JobServices
 from app.services.authorisation import Authoriser
 from app.services.automation_quick_add import QuickAddObject
 from app.services.automation_rules import (
@@ -20,6 +19,7 @@ from app.services.automation_rules import (
     PanelRules,
 )
 from app.subsystems.base import Subsystem
+from app.wiring.automation import JobServices
 from tests.access_support import service_id
 from tests.auth_support import ADMIN_ID, STANDARD_ID
 from tests.container_support import CACHE, DB, JOB, STACK, WORKER
@@ -521,7 +521,7 @@ async def test_an_add_is_refused_when_the_automation_changes_after_the_access_ch
 ) -> None:
     rule_id = await seed(started_app, "health", HEALTH, WORKER_SELECTOR, world.remote_id)
     cache = object_of(world.remote_id, "container", CACHE, "cache")
-    handler = started_app.state.scheduler.handlers.get(HEALTH)
+    handler = started_app.state.runtime.scheduler.handlers.get(HEALTH)
     assert isinstance(handler, Subsystem)
     authorise = handler.authorise_target
 

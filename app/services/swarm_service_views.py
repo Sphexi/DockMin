@@ -15,6 +15,7 @@ from app.services.container_restrictions import Finding, refused_options
 from app.services.containers import (
     LabelView,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.service_spec import (
     MAX_REPLICAS,
     ServiceInput,
@@ -325,7 +326,7 @@ class ServiceDetail:
 class ServiceEditOffer:
     """The edit form: the stored spec as form values, with every withheld value left empty."""
 
-    environment_id: int
+    environment_id: EnvironmentPass
     environment_name: str
     service_id: str
     name: str

@@ -456,7 +456,9 @@ class SwarmStackActions(SwarmStackFiles):
         if template is not None:
             audit.detail["template"] = template
         with named_reasons():
-            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+            environment_id = await require_swarm(
+                self._authoriser, self._hosts, actor, environment_id
+            )
             await self._authoriser.require_create(actor, environment_id)
             checked = _checked_name(name)
             audit.target_id = checked
@@ -767,7 +769,9 @@ class SwarmStackActions(SwarmStackFiles):
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._planner.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._planner.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail.update(kind="swarm", stack_id=row.id)
             self._release_imported(environment_id, row.name)
@@ -948,7 +952,9 @@ class SwarmStackActions(SwarmStackFiles):
         if note:
             audit.detail.update(note)
         with named_reasons():
-            row = await self._planner.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._planner.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail.update(kind="swarm", stack_id=row.id, remove_orphans=remove_orphans)
             await self._queries.ready()

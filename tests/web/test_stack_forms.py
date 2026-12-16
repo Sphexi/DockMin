@@ -138,7 +138,7 @@ async def test_a_refused_new_stack_form_says_why_keeps_the_input_and_never_echoe
     admin_client: AsyncClient, world: World, stack_host: object
 ) -> None:
     base = stacks_path(world)
-    started = len(world.app.state.engine.stack_jobs)
+    started = len(world.app.state.runtime.engine.stack_jobs)
     checked = {
         label: await post_new(
             admin_client, base, "/-/validate", files=files, **(fields | SECRET_ROW)
@@ -170,7 +170,7 @@ async def test_a_refused_new_stack_form_says_why_keeps_the_input_and_never_echoe
     assert scripted.status_code == BAD_REQUEST and "<html" not in scripted.text
     assert "services.a.build" in text_of(scripted)
     assert page.status_code == BAD_REQUEST and "<html" in page.text
-    assert len(world.app.state.engine.stack_jobs) == started
+    assert len(world.app.state.runtime.engine.stack_jobs) == started
 
 
 PLAIN_FILE = COMPOSE_FILE + "      - PLAIN=${PLAIN}\n"
@@ -305,7 +305,7 @@ async def test_removing_or_redeploying_with_orphans_needs_the_force_marker_to_ac
     add_stray(stack_host, BLOG)
     removal = form_values((await admin_client.get(f"{base}/{BLOG}/remove")).text)
     redeploy = form_values((await admin_client.get(f"{base}/{BLOG}/redeploy")).text)
-    jobs_before = len(world.app.state.engine.stack_jobs)
+    jobs_before = len(world.app.state.runtime.engine.stack_jobs)
 
     unmarked_removal = await admin_client.post(
         f"{base}/{BLOG}/remove", data=removal | {"remove_orphans": "yes"}
@@ -313,7 +313,7 @@ async def test_removing_or_redeploying_with_orphans_needs_the_force_marker_to_ac
     unmarked_redeploy = await admin_client.post(
         f"{base}/{BLOG}/redeploy", data=redeploy | {"remove_orphans": "yes"}
     )
-    refused_jobs = len(world.app.state.engine.stack_jobs)
+    refused_jobs = len(world.app.state.runtime.engine.stack_jobs)
     marked = await admin_client.post(
         f"{base}/{BLOG}/remove",
         data=removal | {"remove_orphans": "yes", "confirm_force": "yes"},
@@ -341,7 +341,7 @@ async def test_a_stale_confirmation_changes_nothing_and_a_current_one_acts_on_wh
     with_volumes = form_values(volumes_page.text)
     forgetting = form_values(forget_page.text)
     containers_before = set(stack_host.boxes)
-    jobs_before = len(world.app.state.engine.stack_jobs)
+    jobs_before = len(world.app.state.runtime.engine.stack_jobs)
 
     stale_redeploys = await stale_posts(
         admin_client,
@@ -370,7 +370,7 @@ async def test_a_stale_confirmation_changes_nothing_and_a_current_one_acts_on_wh
         admin_client, f"{base}/{CACHE}/forget", forgetting, "expected_stack_id"
     )
     survivors = [await admin_client.get(f"{base}/{name}") for name in (BLOG, CACHE)]
-    jobs_after = len(world.app.state.engine.stack_jobs)
+    jobs_after = len(world.app.state.runtime.engine.stack_jobs)
     recorded = await failures(world)
     stale_volumes = await admin_client.post(
         f"{base}/{BLOG}/remove", data=with_volumes | {"expected_volumes": WRONG_DIGEST}
@@ -453,7 +453,7 @@ async def test_a_standard_user_is_not_offered_an_action_on_containers_they_canno
     await plant_control(
         world.app, world.remote_id, "container", READ_ONLY_CONTAINER, public=True, level="read"
     )
-    jobs_before = len(world.app.state.engine.stack_jobs)
+    jobs_before = len(world.app.state.runtime.engine.stack_jobs)
 
     pages = {
         path: await standard_client.get(f"{base}/{MINE}{path}")
@@ -481,7 +481,7 @@ async def test_a_standard_user_is_not_offered_an_action_on_containers_they_canno
     assert 'name="expected_stack_id"' in admin_pages["/remove"].text
     assert {path: r.status_code for path, r in refused.items()} == dict.fromkeys(refused, 403)
     assert [path for path, r in refused.items() if REFUSAL not in text_of(r)] == []
-    assert len(world.app.state.engine.stack_jobs) == jobs_before
+    assert len(world.app.state.runtime.engine.stack_jobs) == jobs_before
     assert await failures(world) == [
         ("stack_redeployed", MINE, "restricted"),
         ("stack_removed", MINE, "restricted"),
@@ -510,7 +510,7 @@ async def test_a_restricted_option_is_named_in_words_and_a_standard_user_is_refu
         scripted
     )
     assert "<html" not in scripted.text
-    assert len(world.app.state.engine.stack_jobs) == 0
+    assert len(world.app.state.runtime.engine.stack_jobs) == 0
     assert await failures(world) == [("stack_created", NAME, "restricted")]
 
 
@@ -583,11 +583,11 @@ async def test_a_busy_stack_refuses_each_operation_and_records_the_failure_the_a
     await create(admin_client, world, BLOG, SIMPLE_FILE)
     redeploy = form_values((await admin_client.get(f"{base}/{BLOG}/redeploy")).text)
     removal = form_values((await admin_client.get(f"{base}/{BLOG}/remove")).text)
-    jobs_before = len(world.app.state.engine.stack_jobs)
+    jobs_before = len(world.app.state.runtime.engine.stack_jobs)
     holder = LockHolder(UserActor(HOLDER_ID), HOLDER_NAME, "redeploy")
     key = ObjectKey(world.remote_id, "stack", BLOG)
 
-    async with world.app.state.engine.locks.hold(key, holder):
+    async with world.app.state.runtime.engine.locks.hold(key, holder):
         refused = {
             "start": await admin_client.post(f"{base}/{BLOG}/start", data=csrf_form(admin_client)),
             "stop": await admin_client.post(f"{base}/{BLOG}/stop", data=csrf_form(admin_client)),
@@ -597,7 +597,7 @@ async def test_a_busy_stack_refuses_each_operation_and_records_the_failure_the_a
 
     assert {name: r.status_code for name, r in refused.items()} == dict.fromkeys(refused, CONFLICT)
     assert [name for name, r in refused.items() if "This stack is busy" not in text_of(r)] == []
-    assert len(world.app.state.engine.stack_jobs) == jobs_before
+    assert len(world.app.state.runtime.engine.stack_jobs) == jobs_before
     assert await failures(world) == [
         ("stack_started", BLOG, BUSY_REASON),
         ("stack_stopped", BLOG, BUSY_REASON),
@@ -706,7 +706,7 @@ async def test_every_stack_post_needs_the_csrf_token_and_every_stack_route_needs
         if not p.endswith((STREAMED_UPLOAD, STREAMED_IMPORT))
     ]
     gets = [filled(p, environment_id=world.remote_id) for p in stack_paths(world.app, "get")]
-    started = len(world.app.state.engine.stack_jobs)
+    started = len(world.app.state.runtime.engine.stack_jobs)
 
     without = {path: (await admin_client.post(path, data={})).status_code for path in posts}
     wrong = {
@@ -725,7 +725,7 @@ async def test_every_stack_post_needs_the_csrf_token_and_every_stack_route_needs
     assert {r.status_code for r in signed_out_posts.values()} == {SEE_OTHER}
     assert {r.status_code for r in signed_out_gets.values()} == {SEE_OTHER}
     assert {r.headers["location"].split("?")[0] for r in signed_out_gets.values()} == {"/login"}
-    assert len(world.app.state.engine.stack_jobs) == started
+    assert len(world.app.state.runtime.engine.stack_jobs) == started
 
 
 async def test_stacks_named_like_the_fixed_routes_are_reachable_and_malformed_names_are_not(
@@ -836,7 +836,7 @@ async def test_creating_flashes_the_warnings_and_a_running_holder_stops_the_crea
 ) -> None:
     base = stacks_path(world)
     hold_ports(stack_host)
-    started = len(world.app.state.engine.stack_jobs)
+    started = len(world.app.state.runtime.engine.stack_jobs)
 
     created = await post_new(
         admin_client, base, "/-/new", name=BLOG, compose_file=publishing(STOPPED_PORT)
@@ -851,7 +851,7 @@ async def test_creating_flashes_the_warnings_and_a_running_holder_stops_the_crea
     assert refused.status_code == CONFLICT
     assert text_of(refused).count(RUNNING_MESSAGE) == 1
     assert [r["name"] for r in await rows(world, "SELECT name FROM stack")] == [BLOG]
-    assert len(world.app.state.engine.stack_jobs) == started + 1
+    assert len(world.app.state.runtime.engine.stack_jobs) == started + 1
 
 
 async def test_the_redeploy_page_blocks_on_conflicts_and_a_refused_post_shows_them_once(

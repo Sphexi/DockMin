@@ -40,10 +40,10 @@ READ_TOKEN = re.compile(r'name="read_token" value="([^"]+)"')
 @pytest.fixture
 async def container_host(world: World) -> AsyncIterator[ReaderEngine]:
     fake = ReaderEngine()
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     yield fake
     fake.release_gates()
@@ -52,7 +52,7 @@ async def container_host(world: World) -> AsyncIterator[ReaderEngine]:
 
 @pytest.fixture
 async def files_compose(world: World, stack_host: ReaderEngine) -> None:
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     compose.use_binary(
         ComposeBinary((sys.executable, "-I", str(FILES_COMPOSE), str(SCRIPTED_COMPOSE)))
     )

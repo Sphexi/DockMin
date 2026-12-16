@@ -8,10 +8,8 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, StackServices
 from app.services.host_read_stash import HostReadStash
 from app.services.stack_host_read import HostReadReport
-from app.services.swarm_assembly import Swarm
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import (
@@ -30,6 +28,8 @@ from app.web.stack_routes import problem_of as stack_problem
 from app.web.swarm_routes import UNAVAILABLE as SWARM_UNAVAILABLE
 from app.web.swarm_routes import Namespace, swarm_path, swarm_router
 from app.web.swarm_stack_manage_routes import SWARM_ERRORS
+from app.wiring.providers.hosts import Environments, Stacks, Swarm
+from app.wiring.stacks import StackServices
 
 __all__ = ["router", "swarm"]
 

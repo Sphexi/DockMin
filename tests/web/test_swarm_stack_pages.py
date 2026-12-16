@@ -504,7 +504,7 @@ async def test_a_reference_with_two_credential_sets_asks_which_one_and_the_redep
     await settle_stack_job(world.app, job_id)
     assert "Succeeded" in (await browser.get(f"{root}/-/jobs/{job_id}")).text
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM image_credential_binding")
     asked = await browser.get(f"{root}/Reg/redeploy")
     assert asked.status_code == OK and "credential-0-reference" in asked.text
@@ -640,7 +640,7 @@ async def test_an_unready_compose_blocks_the_forms_and_leaves_remove_available(
     await create_shop(browser, world)
     script = tmp_path / "old_compose.py"
     script.write_text(OLD_COMPOSE, encoding="utf-8")
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     compose.use_binary(ComposeBinary((sys.executable, "-I", str(script))))
     await compose.detect()
 
@@ -875,7 +875,7 @@ async def test_a_swarm_custom_template_fills_the_swarm_form_and_is_recorded_on_t
         "not available to you" in wrong_kind.text and 'name="template_ref"' not in wrong_kind.text
     )
     assert created.status_code == SEE_OTHER
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         found = await db.fetch_limited(
             "SELECT json_extract(detail, '$.template') AS template FROM activity_event "
             "WHERE action = 'stack_created' AND result = 'success'",

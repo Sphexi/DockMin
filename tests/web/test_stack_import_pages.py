@@ -39,7 +39,7 @@ RENAMED = "copy"
 async def import_host(world: World) -> AsyncIterator[StackImportEngine]:
     fake = StackImportEngine()
     fake.add_image("nginx:1")
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
     await install_scripted_compose(engine.compose, fake)
@@ -83,12 +83,12 @@ async def upload(
 
 
 def spooled(world: World) -> list[Path]:
-    directory = world.app.state.settings.data_dir / SPOOL_DIRECTORY
+    directory = world.app.state.runtime.settings.data_dir / SPOOL_DIRECTORY
     return sorted(directory.glob("*")) if directory.exists() else []
 
 
 async def rows(world: World, action: str) -> list[dict[str, object]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if r["action"] == action]
 
 

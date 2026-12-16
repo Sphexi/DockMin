@@ -14,6 +14,7 @@ from app.scheduler.suppression import SuppressionRegistry
 from app.services import swarm_common, swarm_stack_plan
 from app.services.acting import AutomationAuthority
 from app.services.activity import UserActor
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import BindingPullCredentials
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.pull_credentials import (
@@ -29,6 +30,7 @@ from app.services.swarm_stack_plan import (
 )
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import authority_context, event_rows
+from tests.environment_passes import passed
 from tests.image_support import REFERENCE, digest, register
 from tests.object_support import drain_background
 from tests.stack_support import Rig
@@ -573,9 +575,10 @@ async def test_an_owner_who_may_not_write_a_member_is_refused_as_restricted(
     _, acting = await authority(rig)
     before = len(daemon.mutating())
 
-    async def deny(key: ObjectKey) -> None:
+    async def deny(key: ObjectKey) -> EnvironmentPass:
         if key.object_type == "service":
             raise PermissionDenied("insufficient access")
+        return passed(key.environment_id)
 
     standard = dataclasses.replace(acting, owner_is_administrator=False, authorise=deny)
 
@@ -596,8 +599,9 @@ async def test_a_standard_owner_with_access_to_every_object_redeploys_and_each_i
     _, acting = await authority(rig)
     seen: list[ObjectKey] = []
 
-    async def record(key: ObjectKey) -> None:
+    async def record(key: ObjectKey) -> EnvironmentPass:
         seen.append(key)
+        return passed(key.environment_id)
 
     standard = dataclasses.replace(
         acting, owner_is_administrator=False, authorise=record, authorise_read=record

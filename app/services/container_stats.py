@@ -16,6 +16,7 @@ from app.docker_engine.models import ContainerStats
 from app.services.access import ResourceKey
 from app.services.authorisation import Authoriser
 from app.services.containers import parse_engine_time
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import EngineObjectInspector, unavailable_from
 from app.services.object_locks import StreamSlot, StreamSlots
 
@@ -222,7 +223,7 @@ class ContainerStatsService:
 
         ResourceNotFound when the container is removed before the sample is read.
         """
-        await self._require_running(actor, environment_id, container_id)
+        environment_id = await self._require_running(actor, environment_id, container_id)
         client = await self._hosts.client(environment_id)
         try:
             frame = await client.containers.stats_once(container_id)
@@ -238,16 +239,17 @@ class ContainerStatsService:
         TooManyStreams when the user or the process has no free slot. The slot is claimed last,
         so a refused caller never takes one.
         """
-        await self._require_running(actor, environment_id, container_id)
+        environment_id = await self._require_running(actor, environment_id, container_id)
         client = await self._hosts.client(environment_id)
         slot = self._slots.acquire(actor.user_id, is_administrator=actor.is_administrator)
         return StatsStream(client, container_id, slot, self._limits)
 
     async def _require_running(
         self, actor: Principal, environment_id: int, container_id: str
-    ) -> None:
+    ) -> EnvironmentPass:
         key = ResourceKey(environment_id, "container", container_id)
-        await self._authoriser.require_access(actor, key, "read")
+        environment_id = await self._authoriser.require_access(actor, key, "read")
         inspected = await self._inspector.inspect(environment_id, container_id)
         if inspected.state.status != "running":
             raise ContainerNotRunning
+        return environment_id

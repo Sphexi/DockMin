@@ -24,8 +24,8 @@ from app.db.repositories.activity_event import ActivityFilter
 from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.db.repositories.job_run import JobRunRepository
 from app.db.repositories.scheduled_job import ScheduledJobRepository
-from app.services.assembly import app_activity_log_service
 from app.web.activity_routes import _ExportResponse
+from app.wiring.administration import app_activity_log_service
 from tests.auth_support import ADMIN_ID, csrf_form
 from tests.container_support import STACK_LABEL, SWARM_LABEL, WEB
 from tests.docker_engine.container_engine import ContainerEngine
@@ -140,7 +140,7 @@ def event_row(
 
 
 def insert_events(app: FastAPI, rows: list[tuple[Any, ...]]) -> list[str]:
-    connection = app.state.database.connect()
+    connection = app.state.runtime.database.connect()
     try:
         connection.execute("BEGIN")
         ids = [str(connection.execute(INSERT_EVENT, row).lastrowid) for row in rows]
@@ -152,8 +152,8 @@ def insert_events(app: FastAPI, rows: list[tuple[Any, ...]]) -> list[str]:
 
 async def seed(app: FastAPI, world: World) -> Seeded:
     """63 events: 60 of a user's, one of a subsystem's, a failed login and an environment's own."""
-    async with app.state.database.session() as db, db.transaction():
-        clock = app.state.auth.clock
+    async with app.state.runtime.database.session() as db, db.transaction():
+        clock = app.state.runtime.auth.clock
         rule = await AutomationRuleRepository(db, clock).insert(
             name=RULE_NAME,
             subsystem=HEALTH,
@@ -493,7 +493,7 @@ async def test_the_event_page_shows_the_request_id_in_monospace_and_a_dash_when_
     admin_client: AsyncClient, world: World, app: FastAPI
 ) -> None:
     await seed(app, world)
-    connection = app.state.database.connect()
+    connection = app.state.runtime.database.connect()
     try:
         connection.execute("BEGIN")
         connection.execute(
@@ -519,7 +519,7 @@ async def test_the_event_page_shows_the_request_id_in_monospace_and_a_dash_when_
 
 async def tag_events(app: FastAPI, request_id: str, *where: str) -> None:
     """Stamp the request id on the events whose action is one of those named."""
-    connection = app.state.database.connect()
+    connection = app.state.runtime.database.connect()
     try:
         connection.execute("BEGIN")
         connection.execute(
@@ -659,7 +659,7 @@ async def record_events(app: FastAPI, events: Events) -> dict[str, int]:
             for index, (kind, target, env) in enumerate(events.values())
         ],
     )
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT id, target_type, target_id, environment_id FROM activity_event "
             "ORDER BY id DESC",
@@ -686,7 +686,7 @@ async def link_targets(client: AsyncClient, app: FastAPI, events: Events) -> dic
 
 
 async def insert_row(app: FastAPI, sql: str, *params: str) -> int:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         written = await db.execute(sql, params)
     row_id: int | None = written.last_row_id
     assert row_id is not None
@@ -722,7 +722,7 @@ async def test_every_target_type_links_while_it_exists_and_shows_deleted_once_re
     plant_host(swarm_host)
     service_id = swarm_host.named_service("api")
     swarm_host.named_service("mesh_web", labels={SWARM_LABEL: NAMESPACE_NAME})
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await seed_stack_rows(db, e, (COMPOSE_NAME, "compose"), (SWARM_NAME, "swarm"))
     events: Events = {
         **{kind: (kind, str(row_id), None) for kind, row_id in rows.items()},
@@ -742,7 +742,7 @@ async def test_every_target_type_links_while_it_exists_and_shows_deleted_once_re
     ids = await record_events(app, events)
 
     existing = await target_cells(admin_client, ids)
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         for table in ("automation_rule", "user", "team", "registry_credential"):
             await db.execute(f"DELETE FROM {table} WHERE id = ?", (rows[table],))
         await db.execute(
@@ -855,7 +855,7 @@ async def test_the_log_links_targets_with_the_log_as_origin_and_a_stack_only_onc
     admin_client: AsyncClient, world: World, app: FastAPI, container_host: ContainerEngine
 ) -> None:
     e = world.remote_id
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await seed_stack_rows(db, e, (COMPOSE_NAME, "compose"))
     await record_events(
         app,
@@ -985,7 +985,7 @@ async def test_config_secret_and_channel_targets_link_while_present_and_show_del
     existing = await target_cells(admin_client, ids)
     swarm_host.configs.clear()
     swarm_host.secrets.clear()
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM notification_channel WHERE id = ?", (channel_id,))
     removed = await target_cells(admin_client, ids)
 
@@ -1042,7 +1042,7 @@ async def test_a_backup_target_is_marked_deleted_once_its_record_has_left_the_ba
         "row from before ids were recorded": ("backup", None, None),
     }
     ids = await record_events(app, events)
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM backup_record WHERE id = ?", (gone,))
 
     cells = await target_cells(admin_client, ids)
@@ -1187,7 +1187,7 @@ async def test_the_download_gives_back_its_slot_on_every_way_out(
 ) -> None:
     await seed(app, world)
     stack = AsyncExitStack()
-    service = await stack.enter_async_context(app_activity_log_service(app))
+    service = await stack.enter_async_context(app_activity_log_service(app.state.runtime))
     response = _ExportResponse(service.export(ADMIN, ActivityFilter()), stack, "activity.csv")
     sent = 0
 

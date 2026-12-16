@@ -30,12 +30,13 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.logging import DEFAULT_SCRUBBER, configure_logging
 from app.main import AppOptions, attach_state, build_app, create_app
-from app.services import assembly, environment_snapshots, export_unlock
+from app.services import environment_snapshots, export_unlock
 from app.services.terminals import TerminalLimits, TerminalService
 from app.subsystems.base import SubsystemFactory
 from app.web.admission import Admissions
 from app.web.limits import ConcurrencyLimitMiddleware
 from app.web.templating import build_templates
+from app.wiring import containers as container_wiring
 from tests.auth_support import (
     ADMIN_SESSION_TOKEN,
     STANDARD_ID,
@@ -407,7 +408,7 @@ async def serving_app(app: FastAPI, settings: Settings, template: Path) -> Async
         async with app.router.lifespan_context(app):
             # The scheduler's catch-up refresh starts with the lifespan; let it finish before a
             # test seeds environments, or it races the seeding.
-            await app.state.scheduler.scheduler.idle()
+            await app.state.runtime.scheduler.scheduler.idle()
             yield app
     finally:
         DEFAULT_SCRUBBER._secret_values = held
@@ -527,7 +528,7 @@ async def world(started_app: FastAPI, fake_hosts: dict[str, str]) -> AsyncIterat
     requests are recorded, not run; the real ones are put back before shutdown.
     """
     seeded = await seed_world(started_app)
-    engine = started_app.state.engine
+    engine = started_app.state.runtime.engine
     real = (engine.registry, engine.probes, engine.refresher)
     engine.registry = EngineTripwire(seeded.engine_clients)
     engine.probes = seeded.probes
@@ -545,10 +546,10 @@ async def container_host(world: World) -> AsyncIterator[ContainerEngine]:
     The standard user is also granted the remote environment, so both roles reach containers.
     """
     fake = stock(ContainerEngine())
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     yield fake
     fake.release_gates()
@@ -569,9 +570,9 @@ async def terminal_daemon(world: World) -> AsyncIterator[TerminalEngine]:
     It holds an interactive container (CONTAINER) and a plain one (PLAIN_CONTAINER), and
     answers exec, attach and log requests. Remote environments stay unreachable.
     """
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     async with serve_terminal_engine() as daemon:
-        async with world.app.state.database.session() as db:
+        async with world.app.state.runtime.database.session() as db:
             await db.execute(
                 "UPDATE environment SET socket_path = ? WHERE id = ?",
                 (daemon.unix_path, world.local_id),
@@ -603,7 +604,7 @@ def terminal_limits(monkeypatch: pytest.MonkeyPatch) -> Callable[[TerminalLimits
     def build(**kwargs: Any) -> TerminalService:
         return original(**kwargs, limits=chosen.get("limits"))
 
-    monkeypatch.setattr(assembly, "TerminalService", build)
+    monkeypatch.setattr(container_wiring, "TerminalService", build)
     return lambda limits: chosen.update(limits=limits)
 
 

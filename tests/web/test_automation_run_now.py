@@ -48,7 +48,7 @@ async def run_now(
         await services.rules.enable(ADMIN, rule.id)
         run_id = await services.rules.run_now(ADMIN, rule.id)
         async with asyncio.timeout(IDLE_SECONDS):
-            await app.state.scheduler.scheduler.idle()
+            await app.state.runtime.scheduler.scheduler.idle()
     return rule.id, run_id
 
 
@@ -62,12 +62,12 @@ async def outcome_of(app: FastAPI, run_id: int) -> tuple[str, str | None]:
 
 
 async def seed_shop(app: FastAPI, world: World) -> None:
-    engine = app.state.engine
-    async with app.state.database.session() as db:
+    engine = app.state.runtime.engine
+    async with app.state.runtime.database.session() as db:
         stand_in = SimpleNamespace(
             db=db,
             registry=SimpleNamespace(vault=engine.vault),
-            clock=app.state.auth.clock,
+            clock=app.state.runtime.auth.clock,
             compose=engine.compose,
         )
         await seed_stack_row(stand_in, world.remote_id, SHOP, SHOP_FILE)  # type: ignore[arg-type]

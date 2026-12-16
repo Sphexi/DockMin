@@ -60,6 +60,7 @@ from app.services.containers import (
     display_name,
     short_id,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.network_joiners import (
     MAX_JOINER_CHAIN,
     JoinerLink,
@@ -382,7 +383,7 @@ class OwnerRestart:
 class _Target:
     actor: Acting
     action: ContainerAction
-    environment_id: int
+    environment_id: EnvironmentPass
     container_id: str
     name: str
     client: EngineClient
@@ -819,7 +820,10 @@ class ContainerActionService:
         unique = _distinct(container_ids)
         names = expected_names or {}
         shown = reviewed_names or {}
-        listed = await self._try_listed(environment_id) if action == "restart" else None
+        listed = None
+        if action == "restart":
+            checked = await self._authoriser.environment_pass(actor, environment_id)
+            listed = None if checked is None else await self._try_listed(checked)
         order = unique
         if listed is not None:
             order = _restart_order(joiner_owners(listed), unique)
@@ -884,7 +888,7 @@ class ContainerActionService:
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
         key = ResourceKey(environment_id, "container", container_id)
-        await self._authoriser.require_access(actor, key, "write")
+        environment_id = await self._authoriser.require_access(actor, key, "write")
         environment = await self._hosts.environment(environment_id)
         inspected = await self._inspector.inspect(environment_id, container_id)
         volume_mounts: tuple[VolumeMount, ...] = ()
@@ -940,13 +944,14 @@ class ContainerActionService:
         environment = await self._hosts.environment(environment_id)
         targets: list[BatchTarget] = []
         unavailable = 0
+        checked: EnvironmentPass | None = None
         for container_id in unique:
             try:
                 if not is_canonical_id("container", container_id):
                     raise ResourceNotFound("not found")
                 key = ResourceKey(environment_id, "container", container_id)
-                await self._authoriser.require_access(actor, key, "write")
-                inspected = await self._inspector.inspect(environment_id, container_id)
+                checked = await self._authoriser.require_access(actor, key, "write")
+                inspected = await self._inspector.inspect(checked, container_id)
             except (ResourceNotFound, PermissionDenied, ContainerTooLarge):
                 unavailable += 1
                 continue
@@ -959,11 +964,11 @@ class ContainerActionService:
                 )
             )
         plan = _JoinerPlan()
-        if action == "restart" and targets:
+        if action == "restart" and targets and checked is not None:
             plan = await self._plan_joiners(
                 actor,
                 environment_id,
-                await self._listed(environment_id),
+                await self._listed(checked),
                 [(target.container_id, target.name) for target in targets],
                 {target.container_id for target in targets},
             )
@@ -1161,14 +1166,14 @@ class ContainerActionService:
                     batch=batch,
                 )
 
-    async def _listed(self, environment_id: int) -> list[ContainerSummary]:
+    async def _listed(self, environment_id: EnvironmentPass) -> list[ContainerSummary]:
         client = await self._hosts.client(environment_id)
         try:
             return await client.containers.list()
         except EngineError as error:
             raise unavailable_from(error) from None
 
-    async def _try_listed(self, environment_id: int) -> list[ContainerSummary] | None:
+    async def _try_listed(self, environment_id: EnvironmentPass) -> list[ContainerSummary] | None:
         try:
             return await self._listed(environment_id)
         except EnvironmentUnavailable:
@@ -1431,10 +1436,12 @@ class ContainerActionService:
             raise ResourceNotFound("not found")
         try:
             if isinstance(actor, AutomationAuthority):
-                await actor.authorise(ObjectKey(environment_id, "container", container_id))
+                environment_id = await actor.authorise(
+                    ObjectKey(environment_id, "container", container_id)
+                )
             else:
                 key = ResourceKey(environment_id, "container", container_id)
-                await self._authoriser.require_access(actor, key, "write")
+                environment_id = await self._authoriser.require_access(actor, key, "write")
         except (EnvironmentUnavailable, ContainerTooLarge):
             audit.refuse()
             raise

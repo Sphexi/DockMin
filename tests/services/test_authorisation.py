@@ -11,8 +11,8 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.resource_control import _SCAN_PAGE as SCAN_PAGE
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.services.access import SWARM_SERVICE_LABEL, Reason, ResourceKey, ResourceRef
-from app.services.assembly import AccessServices
 from app.services.authorisation import Authoriser
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

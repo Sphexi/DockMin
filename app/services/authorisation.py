@@ -36,6 +36,7 @@ from app.services.access import (
     stack_of,
 )
 from app.services.access_policy import AccessPolicyService
+from app.services.environment_pass import EnvironmentPass, checked_pass
 
 logger = get_logger(__name__)
 
@@ -50,7 +51,7 @@ class ObjectInspector(Protocol):
     """Reads an object's labels from Docker, which is the only source the model trusts."""
 
     async def labels_of(
-        self, environment_id: int, resource_type: ResourceType, resource_id: str
+        self, environment_id: EnvironmentPass, resource_type: ResourceType, resource_id: str
     ) -> Mapping[str, str]:
         """Return the labels of one object; raise ResourceNotFound if Docker has no such object."""
         ...
@@ -60,7 +61,7 @@ class UnavailableInspector:
     """Stands in until an inspector is wired; any attempt to inspect fails the request."""
 
     async def labels_of(
-        self, environment_id: int, resource_type: ResourceType, resource_id: str
+        self, environment_id: EnvironmentPass, resource_type: ResourceType, resource_id: str
     ) -> Mapping[str, str]:
         """Refuse loudly, so a missing wiring is never read as an object without labels."""
         raise RuntimeError("no object inspector is configured")
@@ -205,6 +206,14 @@ class Authoriser:
             return True
         return await self._gate(principal, environment_id) is not None
 
+    async def environment_pass(
+        self, principal: Principal, environment_id: int
+    ) -> EnvironmentPass | None:
+        """Return a pass when the caller may see the environment, else None, refusing nothing."""
+        if not await self.environment_visible(principal, environment_id):
+            return None
+        return checked_pass(environment_id)
+
     async def _gate(self, principal: Principal, environment_id: int) -> EnvironmentGate | None:
         key = (principal.user_id, environment_id)
         if key not in self._environment_gate:
@@ -213,8 +222,10 @@ class Authoriser:
             )
         return self._environment_gate[key]
 
-    async def require_environment(self, principal: Principal, environment_id: int) -> None:
-        """Raise ResourceNotFound unless the caller may see the environment.
+    async def require_environment(
+        self, principal: Principal, environment_id: int
+    ) -> EnvironmentPass:
+        """Return a pass for the environment; ResourceNotFound unless the caller may see it.
 
         A missing environment and a denied one are the same answer.
         """
@@ -229,9 +240,10 @@ class Authoriser:
                 },
             )
             raise ResourceNotFound("not found")
+        return checked_pass(environment_id)
 
-    async def require_create(self, principal: Principal, environment_id: int) -> None:
-        """Raise unless the caller may create objects in the environment.
+    async def require_create(self, principal: Principal, environment_id: int) -> EnvironmentPass:
+        """Return a pass for the environment; raise unless the caller may create objects in it.
 
         Administrators may anywhere. A standard user needs a grant on the environment, and its
         local socket is read-only for them. ResourceNotFound without the grant, so a missing
@@ -240,7 +252,7 @@ class Authoriser:
         """
         branch = await self._create_refusal(principal, environment_id)
         if branch is None:
-            return
+            return checked_pass(environment_id)
         outcome = "not_found" if branch == "no_environment_access" else "forbidden"
         logger.info(
             "access_refused",
@@ -295,8 +307,8 @@ class Authoriser:
 
     async def require_access(
         self, principal: Principal, key: ResourceKey, level: AccessLevel = "read"
-    ) -> None:
-        """Raise unless the caller holds the level over the object.
+    ) -> EnvironmentPass:
+        """Return a pass for the object's environment; raise unless the caller holds the level.
 
         ResourceNotFound when the caller holds no access to it, so the response never depends on
         whether the object exists. PermissionDenied when the caller holds access to this object
@@ -304,21 +316,22 @@ class Authoriser:
         the injected inspector; the caller has no way to supply them.
         """
         if principal.is_administrator:
-            return
+            return checked_pass(key.environment_id)
         if not await self.environment_visible(principal, key.environment_id):
             self._log_refusal(principal, key, level, "not_found", None, "no_environment_access")
             raise ResourceNotFound("not found")
         if not is_canonical_id(key.resource_type, key.resource_id):
             self._log_refusal(principal, key, level, "not_found", None, "malformed_id")
             raise ResourceNotFound("not found")
-        labels = await self._labels(key)
+        environment = checked_pass(key.environment_id)
+        labels = await self._labels(environment, key)
         visibility = await self.resolve_visibility(
             principal, key.environment_id, key.resource_type, (key.resource_id,)
         )
         decision = visibility.decide(key.resource_id, labels)
         held = decision.level
         if satisfies(held, level):
-            return
+            return environment
         if held is None:
             self._log_refusal(principal, key, level, "not_found", held, "no_access")
             raise ResourceNotFound("not found")
@@ -357,10 +370,9 @@ class Authoriser:
     @asynccontextmanager
     async def mutation(
         self, principal: Principal, key: ResourceKey, level: AccessLevel = "write"
-    ) -> AsyncIterator[None]:
+    ) -> AsyncIterator[EnvironmentPass]:
         """Check access on entry, so a refused caller never reaches the body that calls Docker."""
-        await self.require_access(principal, key, level)
-        yield
+        yield await self.require_access(principal, key, level)
 
     async def _build(
         self,
@@ -410,12 +422,10 @@ class Authoriser:
             services=services,
         )
 
-    async def _labels(self, key: ResourceKey) -> Mapping[str, str]:
+    async def _labels(self, environment: EnvironmentPass, key: ResourceKey) -> Mapping[str, str]:
         if key.resource_type not in INHERITING_TYPES:
             return {}
-        return await self._inspector.labels_of(
-            key.environment_id, key.resource_type, key.resource_id
-        )
+        return await self._inspector.labels_of(environment, key.resource_type, key.resource_id)
 
     async def _standing(
         self,
@@ -453,6 +463,13 @@ class Authoriser:
                 "branch": branch,
             },
         )
+
+
+def administrator_pass(principal: Principal, environment_id: int) -> EnvironmentPass:
+    """Return a pass on the caller's role alone; PermissionDenied unless an administrator."""
+    if not principal.is_administrator:
+        raise PermissionDenied("administrator role required")
+    return checked_pass(environment_id)
 
 
 def _cap_at_read(decision: Decision) -> Decision:

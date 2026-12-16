@@ -10,6 +10,7 @@ from app.docker_engine.models import SwarmService
 from app.self_identity import SelfIdentity, SelfIdentitySource
 from app.services.access import ResourceType, canonical_stack_key, stack_of
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import read_containers, read_networks, read_services, read_volumes
 from app.services.networks import network_kind
 from app.services.object_inspector import HostClients, ObjectTooLarge, SwarmUnavailable
@@ -73,7 +74,7 @@ class UncontrolledObjectScanner:
         self._backfill = backfill
         self._poke = poke
 
-    async def own_stack_keys(self, environment_id: int) -> frozenset[str]:
+    async def own_stack_keys(self, environment_id: EnvironmentPass) -> frozenset[str]:
         """Return the canonical keys of dockmin's own Compose project and Swarm namespace here."""
         identity = self._identity()
         services: Sequence[SwarmService] = ()
@@ -88,7 +89,7 @@ class UncontrolledObjectScanner:
     async def scan(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         *,
         offered_stacks: Collection[str],
         cap: int = MAX_OBJECTS,

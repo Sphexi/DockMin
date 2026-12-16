@@ -30,9 +30,9 @@ from app.auth.dependencies import require_token_user
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, MAX_ROW_ID, InvalidCursorError
-from app.services.assembly import Jobs
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.jobs import JobView
+from app.wiring.providers.instance import Jobs
 
 router = ApiRouter(prefix="/api/v1/jobs", tags=["jobs"])
 

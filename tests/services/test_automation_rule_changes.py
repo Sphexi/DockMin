@@ -13,10 +13,10 @@ from app.auth.principal import Principal
 from app.config import Settings
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.services.activity import ActivityRecorder, SubsystemActor
-from app.services.assembly import JobServices
 from app.services.automation_rules import RULE_BUSY, RuleBusy
 from app.services.history_detach import HistoryDetacher, detached_note
 from app.services.jobs import JobNotRunnable
+from app.wiring.automation import JobServices
 from tests.auth_support import STANDARD_ID
 from tests.conftest import AttachApp
 from tests.job_support import (
@@ -51,14 +51,14 @@ def app(settings: Settings, attach_app: AttachApp) -> FastAPI:
 @pytest.fixture
 async def seeded(started_app: FastAPI) -> World:
     world = await seed_settled_world(started_app)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     return world
 
 
 async def idle(app: FastAPI) -> None:
     async with asyncio.timeout(IDLE_SECONDS):
-        await app.state.scheduler.scheduler.idle()
+        await app.state.runtime.scheduler.scheduler.idle()
 
 
 def edit_to(**changes: Any) -> dict[str, Any]:
@@ -162,8 +162,8 @@ async def test_a_rule_is_deleted_with_its_job_and_runs_and_its_activity_stays_an
         run_id = (
             await rows(started_app, "SELECT id FROM job_run WHERE scheduled_job_id = ?", (job_id,))
         )[0]["id"]
-        async with started_app.state.database.session() as db:
-            await ActivityRecorder(db, started_app.state.auth.clock).record_event(
+        async with started_app.state.runtime.database.session() as db:
+            await ActivityRecorder(db, started_app.state.runtime.auth.clock).record_event(
                 SubsystemActor(RESTARTER, rule.id, run_id, rule_name="mine"),
                 action="container_restarted",
                 target_type="container",
@@ -259,7 +259,7 @@ async def test_a_rule_with_a_run_in_flight_cannot_be_deleted_until_the_run_ends(
 async def test_a_rule_with_a_long_history_is_checked_again_after_the_detach_and_keeps_its_events(
     started_app: FastAPI, seeded: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    started_app.state.engine.detach_batch = SMALL_BATCH
+    started_app.state.runtime.engine.detach_batch = SMALL_BATCH
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id, name="old"))
         other = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id, name="b"))

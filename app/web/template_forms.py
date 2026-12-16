@@ -1,17 +1,13 @@
 """Resolves the template a create form was opened from or posted with, and its form panel."""
 
 from dataclasses import dataclass
-from typing import Annotated, Final
+from typing import Final
 
 from fastapi import Depends, Request
 
-from app.auth.dependencies import CurrentUser, get_activity, get_runtime
-from app.auth.services import AuthRuntime
-from app.db.engine import Session, get_session
-from app.services.activity import ActivityRecorder
+from app.auth.dependencies import CurrentUser
 from app.services.app_template import CustomTemplateRef, parse_custom_template_ref
-from app.services.assembly import TemplateReads, build_custom_templates
-from app.services.custom_templates import CustomTemplateService, CustomTemplateUse
+from app.services.custom_templates import CustomTemplateUse
 from app.services.template_prefill import (
     container_prefill,
     env_hints,
@@ -19,6 +15,7 @@ from app.services.template_prefill import (
     withheld_notice,
 )
 from app.services.template_reader import TemplateEntry
+from app.wiring.providers.instance import CustomTemplateReader, TemplateReads
 
 TEMPLATE_PARAM: Final = "template"
 TEMPLATE_FIELD: Final = "template_ref"
@@ -48,18 +45,6 @@ class TemplatePanel:
     notices: tuple[str, ...]
     hints: tuple[str, ...]
     custom: bool = False
-
-
-async def get_custom_template_reader(
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> CustomTemplateService:
-    """Provide the custom template service for resolving a reference; it reads no stack."""
-    return build_custom_templates(db, runtime, activity)
-
-
-CustomTemplateReader = Annotated[CustomTemplateService, Depends(get_custom_template_reader)]
 
 
 async def resolve_request_template(

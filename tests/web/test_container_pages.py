@@ -88,7 +88,7 @@ async def statuses(client: AsyncClient, paths: list[str], **options: Any) -> dic
 
 
 async def container_events(world: World) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT action, result, actor_user_id, target_id, environment_id FROM activity_event "
             "WHERE action LIKE 'container_%' ORDER BY id",
@@ -470,7 +470,7 @@ async def test_each_failure_is_shown_with_its_own_status_and_text_and_never_the_
 async def stop_while_held(
     world: World, client: AsyncClient, holder: Principal, key: ObjectKey
 ) -> Response:
-    locks = world.app.state.engine.locks
+    locks = world.app.state.runtime.engine.locks
     async with locks.hold(key, LockHolder(UserActor(holder.user_id), holder.username, "stop")):
         return await client.post(
             f"{containers(world)}/{key.object_id}/actions/stop",

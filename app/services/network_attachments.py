@@ -49,6 +49,7 @@ from app.services.containers import (
     display_name,
     short_id,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import (
     busy_view,
     failure_reason,
@@ -220,7 +221,7 @@ class NetworkAttachmentService:
         ):
             raise ResourceNotFound("not found")
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "container", container_id), "write"
             )
             await self._authoriser.require_access(
@@ -299,7 +300,7 @@ class NetworkAttachmentService:
         ):
             raise ResourceNotFound("not found")
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "container", container_id), "write"
             )
         except (EnvironmentUnavailable, ObjectTooLarge):
@@ -352,7 +353,7 @@ class NetworkAttachmentService:
             "network", network_id
         ):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "write"
         )
         environment = await self._hosts.environment(environment_id)
@@ -381,7 +382,7 @@ class NetworkAttachmentService:
         return busy_view(busy, viewer, self._locks.now())
 
     async def _load(
-        self, environment_id: int, container_id: str, network_id: str
+        self, environment_id: EnvironmentPass, container_id: str, network_id: str
     ) -> tuple[ContainerInspect, Network, EngineClient]:
         container, client = await self._load_container(environment_id, container_id)
         audit = current_audit()
@@ -399,7 +400,7 @@ class NetworkAttachmentService:
         return container, network, client
 
     async def _load_container(
-        self, environment_id: int, container_id: str
+        self, environment_id: EnvironmentPass, container_id: str
     ) -> tuple[ContainerInspect, EngineClient]:
         audit = current_audit()
         try:
@@ -489,7 +490,7 @@ class NetworkAttachmentService:
     async def _failure(
         self,
         error: EngineError,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         container_id: str,
         network_id: str,
         *,
@@ -517,7 +518,7 @@ class NetworkAttachmentService:
         detail = engine_detail(error)
         return AttachRefused(detail) if connecting else DetachRefused(detail)
 
-    async def _missing(self, environment_id: int, container_id: str) -> ProductError:
+    async def _missing(self, environment_id: EnvironmentPass, container_id: str) -> ProductError:
         audit = current_audit()
         self._inspector.forget(environment_id, container_id)
         try:

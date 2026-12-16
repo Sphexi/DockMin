@@ -18,8 +18,9 @@ from app.services.activity import (
     current_audit,
     environment_argument,
 )
-from app.services.authorisation import Authoriser
+from app.services.authorisation import Authoriser, administrator_pass
 from app.services.binding_candidates import BindingCandidateScanner, local_digests
+from app.services.environment_pass import EnvironmentPass
 from app.services.grantees import OWNER_FIELD, TEAM_FIELD, GranteeDirectory
 from app.services.guards import require_administrator
 from app.services.image_bindings import ImageBindingService
@@ -151,7 +152,7 @@ class OnboardingService:
         Administrators only. EnvironmentUnavailable and the list-too-large errors when the host
         cannot be read in full. One stack that cannot be read is that stack's `needs a file`.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         await self._hosts.client(environment_id)
@@ -236,7 +237,7 @@ class OnboardingService:
         A ticked target that is no longer eligible is dropped and named. ValidationFailed for
         an index or a credential choice the review does not offer.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         dropped: list[Dropped] = []
         stacks = await self._plan_stacks(actor, environment_id, review, selection, dropped)
@@ -272,6 +273,7 @@ class OnboardingService:
         plan = await self.plan(actor, environment_id, review, selection)
         if plan.digest != expected_plan:
             raise OnboardingChanged()
+        environment_id = administrator_pass(actor, environment_id)
         items: list[ApplyItem] = []
         for stack in plan.stacks:
             items.append(await self._adopt(actor, environment_id, stack, plan.ownership))
@@ -281,7 +283,7 @@ class OnboardingService:
         return ApplyResult(environment_id, review.environment_name, tuple(items), plan.left)
 
     async def _read_stacks(
-        self, actor: Principal, environment_id: int, environment_type: str | None
+        self, actor: Principal, environment_id: EnvironmentPass, environment_type: str | None
     ) -> tuple[tuple[StackTarget, ...], tuple[ProtectedObject, ...], int]:
         own = await self._objects.own_stack_keys(environment_id)
         targets: list[StackTarget] = []
@@ -393,7 +395,7 @@ class OnboardingService:
 
     async def _plan_images(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         review: OnboardingReview,
         selection: Selection,
         dropped: list[Dropped],
@@ -425,7 +427,7 @@ class OnboardingService:
     async def _plan_controls(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         review: OnboardingReview,
         selection: Selection,
         dropped: list[Dropped],
@@ -483,7 +485,7 @@ class OnboardingService:
         return tuple(planned), left
 
     async def _current_objects(
-        self, actor: Principal, environment_id: int, review: OnboardingReview
+        self, actor: Principal, environment_id: EnvironmentPass, review: OnboardingReview
     ) -> dict[tuple[str, str], ObjectTarget]:
         scan = await self._objects.scan(
             actor,
@@ -551,7 +553,11 @@ class OnboardingService:
         return _item("image", reference, "done", f"Bound to {planned.set_name}.")
 
     async def _write_controls(
-        self, actor: Principal, environment_id: int, review: OnboardingReview, plan: Plan
+        self,
+        actor: Principal,
+        environment_id: EnvironmentPass,
+        review: OnboardingReview,
+        plan: Plan,
     ) -> list[ApplyItem]:
         if not plan.controls:
             return []

@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.errors import ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments
+from app.runtime import runtime_of
 from app.services.containers import ContainerListTooLarge
 from app.services.environments import EnvironmentSummary
 from app.services.host_objects import VolumeListTooLarge, busy_view
@@ -24,7 +24,6 @@ from app.services.volume_import import (
     VolumeImportRefused,
     option_rows,
 )
-from app.services.volume_import_assembly import VolumeImports
 from app.services.volume_import_store import UPLOAD_ID
 from app.services.volume_views import VolumeNameInUse, VolumeRefused
 from app.web.flash import Flash
@@ -44,6 +43,7 @@ from app.web.object_pages import (
 )
 from app.web.problems import unreachable_copy
 from app.web.restore_upload import read_archive_upload
+from app.wiring.providers.hosts import Environments, VolumeImports
 
 router = APIRouter(
     prefix="/environments/{environment_id}/volumes",
@@ -93,7 +93,7 @@ def _session_id(actor: Principal) -> int:
 
 def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
     if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, request.app.state.auth.clock())
+        busy = busy_view(error, actor, runtime_of(request).auth.clock())
         return Failure(409, "This volume is busy", busy_message(busy, "it"))
     if isinstance(error, SelfProtected):
         return Failure(409, "Protected", str(error))

@@ -28,7 +28,6 @@ from app.api.refusals import BodyCappedRoute, Refusal, attempt, common_refusal
 from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.assembly import Stacks, StackServices
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
 from app.services.pull_credentials import CredentialChoice
@@ -60,6 +59,8 @@ from app.services.stack_views import (
     VariableView,
     read_intake,
 )
+from app.wiring.providers.hosts import Stacks
+from app.wiring.stacks import StackServices
 
 MAX_REFERENCE: Final = 512
 CHOICE_REASONS: Final = frozenset({"credential_choice_required", "credential_unavailable"})

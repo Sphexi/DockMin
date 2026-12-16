@@ -20,6 +20,7 @@ from app.services.access import is_canonical_id
 from app.services.acting import AutomationAuthority
 from app.services.activity import ActivityRecorder
 from app.services.authorisation import Authoriser
+from app.services.environment_pass import EnvironmentPass
 from app.services.git_sync import SourceUnavailable, StackGitFetcher
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge, unavailable_from
 from app.services.object_locks import ObjectKey
@@ -45,7 +46,6 @@ from app.subsystems.base import (
 )
 from app.subsystems.pattern_targets import no_match, rotated, visible_stack_names
 from app.subsystems.run_listing import RunListing, guarding
-from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     SelectorKind,
     StackPatternTarget,
@@ -54,6 +54,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
 )
 from app.subsystems.target_previews import preview_matches
+from app.wiring.runs import RunServices, check_target, run_services
 
 NAME: Final = "stack-git-syncer"
 TARGET_MISSING: Final = "The automation's target was not found."
@@ -271,7 +272,7 @@ async def sync_names(
     deps: SubsystemDeps,
     fetcher: StackGitFetcher,
     self_identity: SelfIdentitySource,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     names: Sequence[str],
     *,
     dynamic: bool,
@@ -368,7 +369,7 @@ class StackGitSyncer(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:

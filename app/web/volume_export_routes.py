@@ -13,28 +13,19 @@ from starlette.types import Receive, Scope, Send
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.errors import SelfProtected, ValidationFailed
 from app.auth.principal import Principal
+from app.runtime import runtime_of
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import VolumeListTooLarge, busy_view
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
-from app.services.volume_export import (
-    VolumeExportBusy,
-    VolumeExportRefused,
-    VolumeExportStream,
-)
-from app.services.volume_export_assembly import VolumeExports, open_volume_export_service
+from app.services.volume_export import VolumeExportBusy, VolumeExportRefused, VolumeExportStream
 from app.services.volume_views import VolumeChangedSinceReview, VolumeGone
 from app.web.identifiers import PathId
-from app.web.object_pages import (
-    Failure,
-    Field,
-    busy_message,
-    page_response,
-    problem_page,
-    route,
-)
+from app.web.object_pages import Failure, Field, busy_message, page_response, problem_page, route
 from app.web.problems import unreachable_copy
 from app.web.volume_routes import VolumeName
+from app.wiring.providers.hosts import VolumeExports
+from app.wiring.volumes import open_volume_export_service
 
 router = APIRouter(
     prefix="/environments/{environment_id}/volumes",
@@ -67,7 +58,7 @@ def _detail_path(request: Request, environment_id: int, volume_name: str) -> str
 
 def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
     if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, request.app.state.auth.clock())
+        busy = busy_view(error, actor, runtime_of(request).auth.clock())
         return Failure(409, "This volume is busy", busy_message(busy, "it"))
     if isinstance(error, SelfProtected):
         return Failure(409, "Protected", str(error))
@@ -176,7 +167,7 @@ async def run_export(
     detail_href = _detail_path(request, environment_id, volume_name)
     stack = AsyncExitStack()
     try:
-        service = await stack.enter_async_context(open_volume_export_service(request.app))
+        service = await stack.enter_async_context(open_volume_export_service(runtime_of(request)))
         stream = await service.start(
             actor,
             environment_id,
@@ -215,5 +206,5 @@ async def run_export(
     except BaseException:
         await stack.aclose()
         raise
-    stamp = request.app.state.auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = runtime_of(request).auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     return _ExportResponse(stream, stack, f"volume-{volume_name}-{stamp}{stream.suffix}")

@@ -41,6 +41,7 @@ from app.services.acting import Acting, AutomationAuthority, is_administrator
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeStatus, build_target
 from app.services.container_restrictions import Finding
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.image_bindings import CredentialOffer, RebindRefused, parse_pull_reference
 from app.services.imported_volumes import ImportedVolumes
@@ -105,7 +106,7 @@ from app.services.swarm_common import (
     split_service_image,
     volume_reach,
 )
-from app.services.swarm_gate import require_swarm
+from app.services.swarm_gate import require_swarm, require_swarm_type
 from app.services.swarm_node_environments import AMBIGUOUS_MESSAGE, NodeEnvironmentAmbiguous
 from app.services.swarm_service_base import volume_node_environment
 from app.services.swarm_stack_plan_checks import (
@@ -504,15 +505,16 @@ def _rebinds_set(pinned: PinnedImage | None) -> bool:
     return pinned.credentials.credential_set_id != (None if seen is None else seen.set_id)
 
 
-async def _owner_access(authority: AutomationAuthority, key: ResourceKey, level: Level) -> None:
+async def _owner_access(
+    authority: AutomationAuthority, key: ResourceKey, level: Level
+) -> EnvironmentPass:
     try:
         lock_key = ObjectKey(key.environment_id, key.resource_type, key.resource_id)
     except ValueError:
         raise PermissionDenied("insufficient access") from None
     if level == "write":
-        await authority.authorise(lock_key)
-    else:
-        await authority.authorise_read(lock_key)
+        return await authority.authorise(lock_key)
+    return await authority.authorise_read(lock_key)
 
 
 class SwarmStackPlanner:
@@ -562,28 +564,35 @@ class SwarmStackPlanner:
         for a caller who may see it but not at the level. An automation run is checked as the
         rule's owner is now.
         """
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        return (await self.reach_stack(actor, environment_id, name, level))[1]
+
+    async def reach_stack(
+        self, actor: Acting, environment_id: int, name: str, level: Level = "read"
+    ) -> tuple[EnvironmentPass, StoredStack]:
+        """Return a pass for the stack's environment with what `require_stack` returns."""
+        if isinstance(actor, Principal):
+            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        else:
+            await require_swarm_type(self._hosts, environment_id)
         if NAMESPACE_ROUTE.fullmatch(name) is None:
             raise ResourceNotFound("not found")
         row = await self._stacks.get_folded(environment_id, name)
         if row is None or row.kind != "swarm":
             raise ResourceNotFound("not found")
-        await self._require_stack_access(actor, environment_id, row, level)
-        return row
+        return await self._require_stack_access(actor, environment_id, row, level), row
 
     async def _require_stack_access(
         self, actor: Acting, environment_id: int, row: StoredStack, level: Level
-    ) -> None:
+    ) -> EnvironmentPass:
         if isinstance(actor, AutomationAuthority):
-            await _owner_access(
+            return await _owner_access(
                 actor,
                 ResourceKey(environment_id, "stack", canonical_stack_key(row.name)),
                 level,
             )
-        elif not actor.is_administrator:
-            await self._authoriser.require_access(
-                actor, ResourceKey(environment_id, "stack", row.name), level
-            )
+        return await self._authoriser.require_access(
+            actor, ResourceKey(environment_id, "stack", row.name), level
+        )
 
     async def busy_error(
         self, actor: Principal, environment_id: int, name: str
@@ -657,7 +666,8 @@ class SwarmStackPlanner:
         file set; without it a stack's stored files are used and a new stack has none.
         StackRejected carries the fields, findings and Compose's scrubbed stderr.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         if existing and adopt:
             raise ValueError("a validation is for an existing stack or an adoption, not both")
         stack: StoredStack | None = None
@@ -677,6 +687,7 @@ class SwarmStackPlanner:
             await self._queries.require_free(environment_id, name, client)
         values = await self._queries.variable_set(stack, variables)
         loaded = await self._load(
+            environment_id,
             environment,
             client,
             stack,
@@ -714,14 +725,25 @@ class SwarmStackPlanner:
         `check_collisions` the plan refuses a published port another service holds, and carries
         the warnings.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        if isinstance(actor, Principal):
+            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        else:
+            await require_swarm_type(self._hosts, environment_id)
+        environment = await self._hosts.environment(environment_id)
         if stack.kind != "swarm" or stack.environment_id != environment_id:
             raise ResourceNotFound("not found")
-        await self._require_stack_access(actor, environment_id, stack, "write")
+        environment_id = await self._require_stack_access(actor, environment_id, stack, "write")
         client = await self._hosts.client(environment_id)
         values = await self._queries.variable_set(stack, None)
         loaded = await self._load(
-            environment, client, stack, stack.name, stack.compose_file, values, submitted=False
+            environment_id,
+            environment,
+            client,
+            stack,
+            stack.name,
+            stack.compose_file,
+            values,
+            submitted=False,
         )
         return await self._plan(
             actor,
@@ -740,7 +762,7 @@ class SwarmStackPlanner:
 
         StackRejected (`restricted`) for a standard user who cannot change every one of them.
         """
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         if stack.kind != "swarm" or stack.environment_id != environment_id:
             raise ResourceNotFound("not found")
         if not actor.is_administrator:
@@ -760,7 +782,7 @@ class SwarmStackPlanner:
         )
 
     async def require_writable_members(
-        self, actor: Principal, environment_id: int, stack: StoredStack
+        self, actor: Principal, environment_id: EnvironmentPass, stack: StoredStack
     ) -> None:
         """Raise StackRejected (`restricted`) unless a standard user may change every member."""
         if actor.is_administrator:
@@ -833,6 +855,7 @@ class SwarmStackPlanner:
 
     async def _load(
         self,
+        environment_id: EnvironmentPass,
         environment: Environment,
         client: EngineClient,
         stack: StoredStack | None,
@@ -865,7 +888,17 @@ class SwarmStackPlanner:
             else {}
         )
         return _Loaded(
-            environment, client, stack, name, text, values, secret_names, tokens, files, file_tokens
+            environment_id,
+            environment,
+            client,
+            stack,
+            name,
+            text,
+            values,
+            secret_names,
+            tokens,
+            files,
+            file_tokens,
         )
 
     async def _plan(
@@ -879,7 +912,7 @@ class SwarmStackPlanner:
         documents: bool,
         check_collisions: bool = False,
     ) -> SwarmDeployPlan:
-        environment, client, stack = loaded.environment, loaded.client, loaded.stack
+        environment_id, client, stack = loaded.environment_id, loaded.client, loaded.stack
         project, directory, delivery = await self._config(loaded)
         _everyone(project, actor, delivery)
         scanned = await asyncio.to_thread(scan, project, default_runtime=None, kind="swarm")
@@ -897,7 +930,7 @@ class SwarmStackPlanner:
         _secret_in_output(translation, loaded.values.secrets | delivery.whole_files)
         key = canonical_stack_key(loaded.name)
         cluster = await self._cluster(
-            environment.id,
+            environment_id,
             client,
             translation,
             key,
@@ -905,19 +938,19 @@ class SwarmStackPlanner:
             documents=documents or not is_administrator(actor),
         )
         if stack is not None:
-            await self._require_writable(actor, environment.id, cluster.members)
-        files, networks = await self._externals(actor, environment.id, translation, cluster, checks)
+            await self._require_writable(actor, environment_id, cluster.members)
+        files, networks = await self._externals(actor, environment_id, translation, cluster, checks)
         manager, nodes = await self._pinned_nodes(
-            actor, environment.id, client, translation, cluster, checks
+            actor, environment_id, client, translation, cluster, checks
         )
         if not is_administrator(actor):
             await self._standard_user(
-                actor, environment.id, translation, cluster, files, networks, checks, manager, nodes
+                actor, environment_id, translation, cluster, files, networks, checks, manager, nodes
             )
             _raise_restricted(checks)
         elif checks.errors:
             raise StackRejected(dict(checks.errors), "invalid")
-        await self._preexisting(environment.id, client, translation, cluster, key, nodes)
+        await self._preexisting(environment_id, client, translation, cluster, key, nodes)
         _network_differences(translation, cluster)
         _mode_changes(translation, cluster)
         warnings = (
@@ -925,7 +958,7 @@ class SwarmStackPlanner:
             if check_collisions
             else ()
         )
-        pins = await self._pins(actor, environment.id, client, translation, choices, resolve_images)
+        pins = await self._pins(actor, environment_id, client, translation, choices, resolve_images)
         return await asyncio.to_thread(
             self._assemble,
             loaded=loaded,
@@ -950,7 +983,7 @@ class SwarmStackPlanner:
             raise ValueError("collision checks are for a user-initiated validation")
         report = await self._collisions.swarm(
             actor,
-            loaded.environment.id,
+            loaded.environment_id,
             loaded.client,
             namespace=loaded.name,
             services=[(item.key, item.spec) for item in translation.services],
@@ -1044,7 +1077,7 @@ class SwarmStackPlanner:
     async def _externals(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         translation: Translation,
         cluster: _Cluster,
         checks: _Checks,
@@ -1121,11 +1154,11 @@ class SwarmStackPlanner:
     async def _volume_reach(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         before: Mapping[str, Any] | None,
         spec: Mapping[str, Any],
         manager: str | None,
-        node_environment: int | None,
+        node_environment: EnvironmentPass | None,
         slots: Mapping[str, Sequence[int]],
     ) -> tuple[list[Finding], dict[str, str]]:
         async def access(key: ResourceKey, level: Level) -> None:
@@ -1141,12 +1174,12 @@ class SwarmStackPlanner:
     async def _pinned_nodes(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         translation: Translation,
         cluster: _Cluster,
         checks: _Checks,
-    ) -> tuple[str | None, dict[str, int]]:
+    ) -> tuple[str | None, dict[str, EnvironmentPass]]:
         """Return the manager's node id and, per service key, the environment of its pinned node.
 
         A standard user's unresolved pin is a field error on the service, an ambiguous one
@@ -1157,8 +1190,8 @@ class SwarmStackPlanner:
         manager = await manager_node_id(client, environment_id, self._poke)
         strict = not is_administrator(actor)
         mounting = {use.service for use in translation.volumes}
-        known: dict[str, int | None] = {}
-        nodes: dict[str, int] = {}
+        known: dict[str, EnvironmentPass | None] = {}
+        nodes: dict[str, EnvironmentPass] = {}
         for item in translation.services:
             if item.key not in mounting:
                 continue
@@ -1190,14 +1223,14 @@ class SwarmStackPlanner:
     async def _standard_user(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         translation: Translation,
         cluster: _Cluster,
         files: Mapping[tuple[str, str], tuple[str, str]],
         networks: Mapping[str, str],
         checks: _Checks,
         manager: str | None,
-        nodes: Mapping[str, int],
+        nodes: Mapping[str, EnvironmentPass],
     ) -> None:
         placeholders = dict(files)
         for file in translation.files:
@@ -1236,12 +1269,12 @@ class SwarmStackPlanner:
 
     async def _preexisting(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         translation: Translation,
         cluster: _Cluster,
         key: str,
-        nodes: Mapping[str, int],
+        nodes: Mapping[str, EnvironmentPass],
     ) -> None:
         members = cluster.members
         own_services = {s.spec.name for s in members.services}

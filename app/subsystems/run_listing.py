@@ -10,6 +10,7 @@ from app.docker_engine.models import ContainerSummary, SwarmService
 from app.services.access import COMPOSE_PROJECT_LABEL, canonical_stack_key
 from app.services.acting import AutomationAuthority
 from app.services.activity import current_audit
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import HostClients, ObjectTooLarge
 from app.services.object_locks import ObjectKey
 from app.services.stack_queries import SERVICE_LABEL, read_project_containers
@@ -130,7 +131,7 @@ class RunListing:
         self,
         context: RunContext,
         hosts: HostClients,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         names: Sequence[str],
         poke: Callable[[int], None] | None = None,
     ) -> None:
@@ -187,12 +188,13 @@ def guarding(
     guarded = rechecking(context, authority, members)
     planned = frozenset(members)
 
-    async def authorise(key: ObjectKey) -> None:
-        await authority.authorise(key)
+    async def authorise(key: ObjectKey) -> EnvironmentPass:
+        checked = await authority.authorise(key)
         if key.object_type == "container" and key not in planned:
             acted_at = await context.suppressed(key)
             if acted_at is not None:
                 current_audit().refuse()
                 await check_suppressed(context, key, single=True)
+        return checked
 
     return dataclasses.replace(guarded, authorise=authorise)

@@ -67,7 +67,7 @@ class TestWithSecureCookiesOff:
     async def test_login_sets_unprefixed_cookies_without_the_secure_attribute_over_https(
         self, started_app: FastAPI, browsers: Browsers
     ) -> None:
-        settings: Settings = started_app.state.settings
+        settings: Settings = started_app.state.runtime.settings
         client = browsers.open()
 
         response = await client.post(

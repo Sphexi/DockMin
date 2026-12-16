@@ -95,7 +95,7 @@ async def hub(
     """The remote environment holds busybox pulled outside dockmin, and a set at Docker Hub."""
     container_host.add_image(HUB_IMAGE, full_id(1), digests=(f"docker.io/library/busybox@{LOCAL}",))
     await make_set(admin_client, world, "alpha", address="docker.io", username="user-alpha")
-    registries = world.app.state.registries
+    registries = world.app.state.runtime.registries
     real = registries.manifests
     manifests = ByLogin({"user-alpha": LOCAL})
     registries.manifests = manifests
@@ -112,7 +112,7 @@ def text_of(response: Response) -> str:
 
 
 async def settle(app: FastAPI, job_id: str) -> None:
-    task = app.state.engine.image_jobs._jobs[job_id].task
+    task = app.state.runtime.engine.image_jobs._jobs[job_id].task
     done, _ = await asyncio.wait({task}, timeout=30)
     assert done, "the review job did not finish"
 
@@ -314,7 +314,7 @@ async def test_a_plan_that_is_not_the_one_the_review_offered_is_refused_and_noth
 async def test_a_review_that_is_not_the_signed_in_users_reads_as_expired(
     admin_client: AsyncClient, world: World, hub: ByLogin
 ) -> None:
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
 
     async def run(progress: JobProgress) -> JobResult:
         return JobResult("done")
@@ -354,7 +354,7 @@ async def test_the_environment_page_names_the_registry_addresses_an_image_check_
 async def test_the_registries_page_labels_the_defaults(
     admin_client: AsyncClient, world: World
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_default_entries(db)
     page = await admin_client.get("/registries")
     [hub_id] = [
@@ -389,7 +389,7 @@ async def test_the_review_page_states_the_unchecked_count_and_shows_the_sets_fai
     )
     left = LeftOutImage("custom.example/y:1", "custom.example/y:1", "no_credential_set")
     held = BulkBindingReview(world.remote_id, "x", (group,), (left,), 1, 7)
-    token = world.app.state.engine.bulk_binding_reviews.put(ADMIN_ID, world.remote_id, held)
+    token = world.app.state.runtime.engine.bulk_binding_reviews.put(ADMIN_ID, world.remote_id, held)
 
     page = text_of(await admin_client.get(f"{base(world)}/reviews/{token}"))
 
@@ -404,7 +404,7 @@ async def test_a_review_that_is_being_applied_answers_a_second_apply_as_busy(
 ) -> None:
     _, token = await reviewed(admin_client, world)
     page = await admin_client.get(f"{base(world)}/reviews/{token}")
-    reviews = world.app.state.engine.bulk_binding_reviews
+    reviews = world.app.state.runtime.engine.bulk_binding_reviews
     assert reviews.begin_apply(token, ADMIN_ID, world.remote_id)
 
     busy = await apply(admin_client, world, token, page)
@@ -439,7 +439,7 @@ async def test_a_binding_the_write_refuses_reads_failed_on_the_review(
     real = ImageBindingService.bind_verified
 
     async def withdrawn(self: ImageBindingService, *args: object, **kwargs: object) -> str:
-        async with world.app.state.database.session() as db:
+        async with world.app.state.runtime.database.session() as db:
             await db.execute("DELETE FROM registry_environment_access")
         return await real(self, *args, **kwargs)  # type: ignore[arg-type]
 

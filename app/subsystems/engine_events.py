@@ -16,9 +16,10 @@ from app.docker_engine.models import EngineEvent
 from app.docker_engine.resources import Filters
 from app.docker_engine.streams import BackoffPolicy
 from app.logging import get_logger
-from app.services.assembly import build_host_clients
 from app.services.engine_setup import EngineRuntime
+from app.services.environment_pass import system_pass
 from app.subsystems.container_health_checker import NAME as HEALTH_SUBSYSTEM
+from app.wiring.access import build_host_clients
 
 logger = get_logger(__name__)
 
@@ -95,7 +96,7 @@ def database_client_for(
 
     async def client_for(environment_id: int) -> EngineClient:
         async with database.session() as db:
-            return await build_host_clients(db, auth, engine).client(environment_id)
+            return await build_host_clients(db, auth, engine).client(system_pass(environment_id))
 
     return client_for
 

@@ -71,7 +71,7 @@ async def test_no_log_line_row_run_detail_or_answer_holds_the_secret_while_the_s
     container_host.add_image(IMAGE)
     issued = await create(admin_client, world, target_name="warm")
     await enable(world, issued)
-    scheduler = world.app.state.scheduler.scheduler
+    scheduler = world.app.state.runtime.scheduler.scheduler
     async with plain_client(world.app) as sender:
         answers = await traffic(sender, issued)
     await scheduler.tick()

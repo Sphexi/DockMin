@@ -118,15 +118,15 @@ async def provider_forms(client: AsyncClient) -> dict[str, tuple[frozenset[str],
 
 def script_probes(app: FastAPI, probes: ScriptedRegistryProbes) -> ScriptedRegistryProbes:
     """Replace the application's connection test with a scripted one."""
-    app.state.registries.probes = probes
+    app.state.runtime.registries.probes = probes
     return probes
 
 
 async def cache_derived_token(app: FastAPI, credential_id: int) -> None:
     """Store a derived token on a set, as a refresh would, and return nothing."""
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
-        repository = RegistryCredentialRepository(db, app.state.vault, clock)
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
+        repository = RegistryCredentialRepository(db, app.state.runtime.vault, clock)
         seen = await repository.get(credential_id)
         assert seen is not None
         stamped = clock()
@@ -139,7 +139,7 @@ async def cache_derived_token(app: FastAPI, credential_id: int) -> None:
 
 
 async def activity_rows(app: FastAPI) -> list[dict[str, Any]]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         return await read_events(db)
 
 

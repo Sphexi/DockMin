@@ -25,6 +25,7 @@ from app.scheduler.model import RunSkipped
 from app.services.access import canonical_stack_key
 from app.services.acting import AutomationAuthority
 from app.services.containers import short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import bare_image_id, daemon_references
 from app.services.image_listing import read_containers
 from app.services.image_queries import inspect_image
@@ -161,7 +162,9 @@ class ReplacedImages:
             return False
         return await self._write(rule, environment_id, [old], "container", container_id)
 
-    async def stack_images(self, environment_id: int, stack_name: str) -> frozenset[str] | None:
+    async def stack_images(
+        self, environment_id: EnvironmentPass, stack_name: str
+    ) -> frozenset[str] | None:
         """Return the image ids the stack's containers run now, or None when they cannot be read.
 
         Call before a redeploy and pass the result to `record_stack` after it.
@@ -182,7 +185,7 @@ class ReplacedImages:
     async def record_stack(
         self,
         rule: AutomationRule,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         stack_name: str,
         before: frozenset[str] | None,
     ) -> int:
@@ -242,9 +245,9 @@ class ReplacedImages:
         reports what a real run would remove. Raises ValueError for a rule without an
         environment.
         """
-        environment_id = rule.environment_id
-        if environment_id is None:
+        if rule.environment_id is None:
             raise ValueError("a rule that prunes images has an environment")
+        environment_id = authority.environment_pass(rule.environment_id)
         records = self._records()
         if not dry_run:
             async with self._bookkeeping():
@@ -297,7 +300,7 @@ class ReplacedImages:
             stopped=stopped,
         )
 
-    async def _read_host(self, environment_id: int) -> _Host:
+    async def _read_host(self, environment_id: EnvironmentPass) -> _Host:
         client = await self._hosts.client(environment_id)
         containers = await read_containers(client)
         info = await swarm_read(client.system.info(), environment_id, self._poke)

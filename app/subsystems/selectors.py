@@ -21,6 +21,7 @@ from app.services.access import (
     is_canonical_id,
 )
 from app.services.authorisation import Authoriser
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import (
     EnvironmentUnavailable,
     HostClients,
@@ -501,7 +502,7 @@ async def find_service(
 
 async def authorise_selector(
     principal: Principal,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     selector: Selector,
     authoriser: Authoriser,
     hosts: HostClients,

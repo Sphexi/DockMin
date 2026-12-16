@@ -11,8 +11,8 @@ from app.db.repositories.environment import MAX_NAME_FILTER, MAX_TAG_FILTERS, En
 from app.db.repositories.environment_snapshot import EnvironmentSnapshotRepository, SnapshotCounts
 from app.db.repositories.pagination import Page
 from app.docker_engine.registry import EngineClientRegistry
-from app.services.assembly import EnvironmentServices
 from app.services.environments import DashboardFilters, EnvironmentSummary
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN, ENV_A, ENV_B, MEMBER, STANDARD
 from tests.auth_support import FakeClock
 from tests.db.helpers import walk_pages

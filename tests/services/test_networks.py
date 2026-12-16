@@ -9,7 +9,6 @@ import app.services.networks as networks_module
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
-from app.services.assembly import NetworkServices
 from app.services.container_actions import EngineRefused
 from app.services.network_addressing import AddressingInvalid
 from app.services.networks import (
@@ -26,15 +25,8 @@ from app.services.networks import (
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.resource_controls import ResourceControlService
-from tests.access_support import (
-    ADMIN,
-    ENV_A,
-    ENV_B,
-    PEER,
-    STANDARD,
-    control,
-    stack_key,
-)
+from app.wiring.networks import NetworkServices
+from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, control, stack_key
 from tests.docker_engine.container_engine import (
     ENGINE_TEXT,
     HOST_NETWORK_ID,
@@ -43,13 +35,7 @@ from tests.docker_engine.container_engine import (
     swarm_network_id,
 )
 from tests.docker_engine.fake_engine import Stall, json_reply
-from tests.object_support import (
-    STACK_LABEL,
-    SWARM_LABEL,
-    add_container,
-    drain_background,
-    rows_of,
-)
+from tests.object_support import STACK_LABEL, SWARM_LABEL, add_container, drain_background, rows_of
 from tests.services.conftest import ContainerRig
 
 SUBNET = "10.77.0.0/24"

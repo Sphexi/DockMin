@@ -107,9 +107,9 @@ async def seed_git_stack(
     files: tuple[SeededFile, ...] = (),
 ) -> None:
     stack_id = await seed_stack(world.app, world.remote_id, name, COMPOSE, files=files)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await StackGitSourceRepository(
-            db, world.app.state.vault, world.app.state.auth.clock
+            db, world.app.state.runtime.vault, world.app.state.runtime.auth.clock
         ).insert(
             stack_id,
             GitSourceFields(
@@ -424,7 +424,7 @@ async def test_without_git_sources_the_pages_say_so_and_every_route_answers_unav
 ) -> None:
     base = stacks_path(world)
     await seed_git_stack(world, SHOP)
-    world.app.state.git_fetch_slots = None
+    world.app.state.runtime.git_fetch_slots = None
 
     create_page = await admin_client.get(f"{base}/-/new")
     git_page = await admin_client.get(f"{base}/-/git/new")

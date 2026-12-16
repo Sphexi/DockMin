@@ -97,7 +97,7 @@ def test_reopening_the_gate_clears_its_purpose_and_its_message() -> None:
 
 @pytest.fixture
 def rekeying(started_app: FastAPI) -> FastAPI:
-    started_app.state.restore_gate.engage(OWNER_ID, NOW, purpose="rekey")
+    started_app.state.runtime.restore_gate.engage(OWNER_ID, NOW, purpose="rekey")
     return started_app
 
 
@@ -150,7 +150,7 @@ async def test_every_page_carries_the_banner_of_the_purpose_and_links_the_restor
     message: str,
     links_to_the_restore: bool,
 ) -> None:
-    started_app.state.restore_gate.engage(OWNER_ID, NOW, purpose=purpose)
+    started_app.state.runtime.restore_gate.engage(OWNER_ID, NOW, purpose=purpose)
 
     page = await admin_client.get("/")
 
@@ -161,7 +161,7 @@ async def test_every_page_carries_the_banner_of_the_purpose_and_links_the_restor
 async def test_a_production_held_for_a_rekey_refuses_a_download_with_the_rekey_text(
     started_app: FastAPI, admin_client: AsyncClient
 ) -> None:
-    assert started_app.state.backup_production.try_hold(for_rekey=True)
+    assert started_app.state.runtime.backup_production.try_hold(for_rekey=True)
 
     response = await admin_client.post("/backups/download", data=csrf_form(admin_client))
 

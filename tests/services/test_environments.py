@@ -26,7 +26,6 @@ from app.docker_engine.registry import EngineClientRegistry
 from app.docker_engine.transport import PLAIN_TCP_REFUSAL, TcpSettings, UnixSocketSettings
 from app.netpolicy import REFUSAL_TEXT
 from app.services.activity import ActivityRecorder, UserActor
-from app.services.assembly import AccessServices, EnvironmentServices, build_environment_services
 from app.services.environment_connector import ConnectionTestFailed
 from app.services.environments import (
     CHANGED_SINCE_REVIEW,
@@ -36,6 +35,8 @@ from app.services.environments import (
     EnvironmentSpec,
     TlsInput,
 )
+from app.wiring.access import AccessServices
+from app.wiring.environments import EnvironmentServices, build_environment_services
 from tests.access_support import ADMIN, ENV_A, ENV_B, ENV_B_NAME, STAMP, STANDARD, team_of
 from tests.auth_support import ADMIN_ID, STANDARD_ID, FakeClock
 from tests.docker_engine.tls_material import Material, valid_material

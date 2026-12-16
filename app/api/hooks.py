@@ -19,9 +19,10 @@ from app.auth.bearer import bearer_credentials
 from app.auth.dependencies import remote_address
 from app.db.engine import Session, get_session
 from app.paths import HOOKS_PATH
-from app.services.assembly import build_webhook_service
+from app.runtime import runtime_of
 from app.services.webhooks import CallResult, Outcome, WebhookService
 from app.tls import served_over_tls
+from app.wiring.automation import build_webhook_service
 
 router = ApiRouter(prefix=HOOKS_PATH, tags=["hooks"])
 
@@ -79,11 +80,11 @@ _CALL_BEHAVIOUR: Final = (
 
 
 def _service(request: Request, db: Session) -> WebhookService:
-    state = request.app.state
+    state = runtime_of(request)
     return build_webhook_service(
         db,
         state.auth,
-        getattr(state, "scheduler", None),
+        state.scheduler,
         limiter=state.webhook_limiter,
         tls_enabled=state.settings.tls_enabled,
     )

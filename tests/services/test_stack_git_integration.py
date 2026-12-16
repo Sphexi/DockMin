@@ -23,12 +23,6 @@ from app.docker_engine.transport import DEFAULT_SOCKET_PATH, UnixSocketSettings
 from app.git_remote.client import GitRemote
 from app.git_remote.slots import GitFetchSlots
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.compose_setup import ComposeRuntime
 from app.services.engine_setup import EngineRuntime
 from app.services.git_snapshot import GitSnapshots
@@ -37,6 +31,8 @@ from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
 from app.services.stack_jobs import StackJobRegistry
 from app.services.terminals import TerminalTickets
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
 from tests.access_support import ADMIN, ENV_B
 from tests.auth_support import FakeClock
 from tests.environment_support import RecordingPoker, ScriptedProbes

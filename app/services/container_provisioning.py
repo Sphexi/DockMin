@@ -55,6 +55,7 @@ from app.services.container_spec import (
     to_engine_body,
 )
 from app.services.critical_sections import CriticalSections
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import in_transaction
 from app.services.image_bindings import ImageBindingService
 from app.services.object_inspector import (
@@ -576,7 +577,7 @@ class ProvisioningBase:
         resolve: bool = True,
         held: AsyncExitStack | None = None,
     ) -> Submission:
-        await self._authoriser.require_create(actor, environment_id)
+        environment_id = await self._authoriser.require_create(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         parsed = parse_form(form)
         spec = parsed.spec
@@ -668,20 +669,18 @@ class ProvisioningBase:
 
     async def _require_object(
         self, actor: Acting, key: ResourceKey, level: Literal["read", "write"]
-    ) -> None:
+    ) -> EnvironmentPass:
         if not isinstance(actor, AutomationAuthority):
-            await self._authoriser.require_access(actor, key, level)
-            return
+            return await self._authoriser.require_access(actor, key, level)
         object_key = ObjectKey(key.environment_id, key.resource_type, key.resource_id)
         if level == "write":
-            await actor.authorise(object_key)
-        else:
-            await actor.authorise_read(object_key)
+            return await actor.authorise(object_key)
+        return await actor.authorise_read(object_key)
 
     async def _reach(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         body: Mapping[str, Any],
         *,
         slots: Mapping[str, Sequence[int]] | None,
@@ -727,7 +726,7 @@ class ProvisioningBase:
     async def _check_volume(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         read_only: bool,
         path: str,
@@ -768,7 +767,7 @@ class ProvisioningBase:
 
     async def _note_absent_volumes(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         host: Mapping[str, Any],
         reach: _Reach,
         hold: _HoldVolume | None,
@@ -782,7 +781,7 @@ class ProvisioningBase:
                 continue
 
     async def _confirm_absent(
-        self, environment_id: int, name: str, reach: _Reach, hold: _HoldVolume | None
+        self, environment_id: EnvironmentPass, name: str, reach: _Reach, hold: _HoldVolume | None
     ) -> Volume | None:
         if hold is not None and name not in reach.locked_volumes:
             await hold(name)
@@ -806,7 +805,7 @@ class ProvisioningBase:
     async def _check_network(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         key: str,
         path: str,
         field_name: str | None,
@@ -831,7 +830,7 @@ class ProvisioningBase:
                 reach.findings.append(reach_finding("network_host", path, field_name))
         reach.network_ids[key] = network.id
 
-    async def _resolve_network(self, environment_id: int, key: str) -> Network:
+    async def _resolve_network(self, environment_id: EnvironmentPass, key: str) -> Network:
         if NETWORK_ID.fullmatch(key):
             try:
                 return await self._inspector.network(environment_id, key)
@@ -845,7 +844,7 @@ class ProvisioningBase:
         if source_id is None or not is_canonical_id("container", source_id):
             return None
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "container", source_id), "read"
             )
             await self._inspector.inspect(environment_id, source_id)
@@ -867,7 +866,7 @@ class ProvisioningBase:
     async def _recreate_restrictions(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         derivation: Derivation,
         defaults: DaemonDefaults | None,
@@ -911,7 +910,7 @@ class ProvisioningBase:
 
     @asynccontextmanager
     async def _held(
-        self, actor: Acting, environment_id: int, container_id: str, holder: LockHolder
+        self, actor: Acting, environment_id: EnvironmentPass, container_id: str, holder: LockHolder
     ) -> AsyncIterator[None]:
         if isinstance(actor, AutomationAuthority):
             async with self._held_for_automation(actor, environment_id, container_id):
@@ -930,7 +929,7 @@ class ProvisioningBase:
 
     @asynccontextmanager
     async def _held_for_automation(
-        self, authority: AutomationAuthority, environment_id: int, container_id: str
+        self, authority: AutomationAuthority, environment_id: EnvironmentPass, container_id: str
     ) -> AsyncIterator[None]:
         """Take the container's lock for a run; a refusal to take it leaves no event."""
         audit = current_audit()
@@ -953,7 +952,9 @@ class ProvisioningBase:
                 raise ObjectBusy(running)
             yield
 
-    async def _stack_of(self, environment_id: int, container_id: str) -> ObjectKey | None:
+    async def _stack_of(
+        self, environment_id: EnvironmentPass, container_id: str
+    ) -> ObjectKey | None:
         audit = current_audit()
         self._inspector.forget(environment_id, container_id)
         try:

@@ -38,6 +38,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, build_target
+from app.services.environment_pass import EnvironmentPass
 from app.services.git_snapshot import GitSnapshots
 from app.services.git_source import GitSourceForm, GitSourceUnavailable, Snapshot
 from app.services.host_objects import audited_client, hold_all, in_transaction
@@ -234,7 +235,9 @@ class StackGitService:
         """
         audit = current_audit()
         with _reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             source = await self._required_source(row)
@@ -269,7 +272,7 @@ class StackGitService:
     async def _store_pulled(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         row: StoredStack,
         snapshot: Snapshot,
         expected_commit: str,
@@ -318,6 +321,7 @@ class StackGitService:
                 validated = await self._validator.validate(
                     actor,
                     validation_request(
+                        environment_id=environment_id,
                         environment=environment,
                         client=client,
                         cli=cli,

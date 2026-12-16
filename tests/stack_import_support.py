@@ -7,18 +7,14 @@ from pathlib import Path
 
 from app.self_identity import SelfIdentitySource
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.export_archive_writer import ExportArchiveStream
 from app.services.export_build import ContextInput, FileInput, VariableInput
 from app.services.export_manifest import ImageReference
 from app.services.export_unlock import UnlockGate
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_import import StackImportService
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
 from tests.access_support import ADMIN
 from tests.docker_engine.fake_engine import Reply
 from tests.docker_engine.swarm_engine import SwarmEngine

@@ -9,7 +9,6 @@ import pytest
 from app.db.engine import Session
 from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.docker_engine.models import ContainerSummary
-from app.services.assembly import AccessServices
 from app.services.object_locks import ObjectKey, ObjectLockRegistry
 from app.subsystems.base import (
     MAX_FALLBACK_CHECKS,
@@ -18,6 +17,7 @@ from app.subsystems.base import (
     RunContext,
     Standings,
 )
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,
@@ -32,6 +32,7 @@ from tests.access_support import (
 )
 from tests.auth_support import STANDARD_ID, FakeClock
 from tests.automation_support import authority_context
+from tests.environment_passes import passed
 from tests.support import present
 
 STACK = "shop"
@@ -68,7 +69,7 @@ def owner_gate(access: AccessServices, *, current: bool = True) -> OwnerGate:
     async def still_owner() -> bool:
         return current
 
-    return OwnerGate(STANDARD, access.authoriser, still_owner)
+    return OwnerGate(STANDARD, access.authoriser, still_owner, environment=passed(ENV_A))
 
 
 async def run_context(db: Session, clock: FakeClock, gate: OwnerGate) -> RunContext:

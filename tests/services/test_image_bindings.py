@@ -11,7 +11,6 @@ from app.db.repositories.image_binding import StoredBinding
 from app.docker_engine.models import ContainerSummary, ImageSummary
 from app.registry_client.references import parse_reference
 from app.services.activity import ActivityRecorder, UserActor
-from app.services.assembly import build_pull_credentials
 from app.services.image_bindings import (
     UNSHOWN_SET,
     BindingPullCredentials,
@@ -32,6 +31,7 @@ from app.services.pull_credentials import (
     SeenBinding,
 )
 from app.services.registry_resolution import CredentialSetUnavailable
+from app.wiring.registries import build_pull_credentials
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.auth_support import STANDARD_ID
 from tests.image_support import (

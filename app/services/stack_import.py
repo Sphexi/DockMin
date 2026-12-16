@@ -37,6 +37,7 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.build_context_archive import run_limited
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.export_integrity import (
     ArchiveIntegrity,
     IntegrityMismatch,
@@ -427,7 +428,8 @@ class StackImportService:
         StackUploadGone when the upload is not held for this session; StackRejected when the
         stack file is refused as a create would refuse it.
         """
-        environment = await self._require_environment(actor, environment_id, kind)
+        environment_id = await self._require_environment(actor, environment_id, kind)
+        environment = await self._hosts.environment(environment_id)
         held = await self._held(actor, session_id, environment_id, kind, upload_id)
         manifest = held.summary.manifest
         chosen = choices or ImportChoices(name=manifest.name)
@@ -559,7 +561,7 @@ class StackImportService:
         VolumeNameInUse, EnvironmentUnavailable, ObjectBusy.
         """
         require_administrator(actor)
-        await self._require_environment(actor, environment_id, kind)
+        environment_id = await self._require_environment(actor, environment_id, kind)
         held = await self._held_for(actor, environment_id, kind, upload_id)
         try:
             audit = current_audit()
@@ -668,12 +670,15 @@ class StackImportService:
         finally:
             held.importing = False
 
-    async def _require_environment(self, actor: Principal, environment_id: int, kind: Kind) -> Any:
+    async def _require_environment(
+        self, actor: Principal, environment_id: int, kind: Kind
+    ) -> EnvironmentPass:
         require_administrator(actor)
         if kind == "swarm":
             return await require_swarm(self._authoriser, self._hosts, actor, environment_id)
-        await self._authoriser.require_environment(actor, environment_id)
-        return await self._hosts.environment(environment_id)
+        checked = await self._authoriser.require_environment(actor, environment_id)
+        await self._hosts.environment(environment_id)
+        return checked
 
     async def _held(
         self, actor: Principal, session_id: int, environment_id: int, kind: Kind, upload_id: str
@@ -849,7 +854,7 @@ class StackImportService:
         self,
         actor: Principal,
         held: HeldStack,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         kind: Kind,
         choices: ImportChoices,
     ) -> ImportPlan:

@@ -20,7 +20,6 @@ from app.db.repositories.team import TeamRepository
 from app.db.repositories.user import UserRepository
 from app.services.access import ResourceKey
 from app.services.activity import ActivityRecorder
-from app.services.assembly import AccessServices, NetworkServices, VolumeServices
 from app.services.name_suggestions import (
     MAX_PREFIX_CHARS,
     MAX_SUGGESTIONS,
@@ -35,6 +34,9 @@ from app.services.name_suggestions import (
 )
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.stack_views import ManagedStackName
+from app.wiring.access import AccessServices
+from app.wiring.networks import NetworkServices
+from app.wiring.volumes import VolumeServices
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD, container_key, control, volume_key
 from tests.auth_support import FakeClock
 from tests.db.helpers import PASSWORD_HASH

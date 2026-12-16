@@ -11,7 +11,6 @@ from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, V
 from app.docker_engine.models import SwarmNode
 from app.services.host_objects import MAX_LABEL_VALUE_CHARS
 from app.services.swarm import NodeChangedSinceReview, NodeChangeRefused, NodeGone, NodeRefused
-from app.services.swarm_assembly import build_swarm_services
 from app.services.swarm_nodes import (
     fault_tolerance,
     labels_digest,
@@ -20,6 +19,7 @@ from app.services.swarm_nodes import (
     quorum,
     role_lines,
 )
+from app.wiring.swarm import build_swarm_services
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.docker_engine.fake_engine import Reply, json_reply
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, SwarmEngine, plain_spec

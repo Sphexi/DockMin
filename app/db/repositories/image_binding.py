@@ -110,9 +110,11 @@ class ImageBindingRepository(Repository[StoredBinding]):
             (environment_id, image_reference),
         )
 
-    async def get_by_id(self, binding_id: int) -> StoredBinding | None:
-        """Fetch a binding by its id."""
-        return await self._one(f"{_SELECT} WHERE b.id = ?", (binding_id,))
+    async def get_by_id(self, environment_id: int, binding_id: int) -> StoredBinding | None:
+        """Fetch a binding by its id; None when it belongs to another environment."""
+        return await self._one(
+            f"{_SELECT} WHERE b.environment_id = ? AND b.id = ?", (environment_id, binding_id)
+        )
 
     async def for_references(
         self, environment_id: int, references: Sequence[str]

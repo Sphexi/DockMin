@@ -1,5 +1,5 @@
 {% macro offline_notice(message, detail=none, purpose=none) %}
-{% set gate = request.app.state.restore_gate if request is defined and request.app.state.restore_gate is defined else none %}
+{% set gate = request.app.state.runtime.restore_gate if request is defined and request.app.state.runtime is defined else none %}
 {% set rekeying = (purpose or (gate.purpose if gate is not none else none)) == "rekey" %}
 <div class="state state--error" role="alert">
   <h2 class="state__title">{{ "Offline while stored secrets are re-encrypted" if rekeying else "Offline for a restore" }}</h2>

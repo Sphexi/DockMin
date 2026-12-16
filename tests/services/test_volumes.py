@@ -9,7 +9,6 @@ import app.services.volumes as volumes_module
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
-from app.services.assembly import VolumeServices
 from app.services.container_actions import EngineRefused
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
@@ -26,6 +25,7 @@ from app.services.volume_views import (
     VolumeRefused,
     containers_digest,
 )
+from app.wiring.volumes import VolumeServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

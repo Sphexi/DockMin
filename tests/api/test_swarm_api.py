@@ -619,11 +619,13 @@ async def test_a_force_update_binds_the_version_and_refuses_the_busy_and_the_pro
     holder = LockHolder(UserActor(ADMIN_ID), ADMIN_USERNAME, "scale")
 
     stale = await admin_api.post(url, json={"expected_version": version - 1})
-    async with world.app.state.engine.locks.hold(key, holder):
+    async with world.app.state.runtime.engine.locks.hold(key, holder):
         busy = await admin_api.post(url, json={"expected_version": version})
-    world.app.state.self_identity = home_identity(world.remote_id, swarm_service=cluster.web)
+    world.app.state.runtime.self_identity = home_identity(
+        world.remote_id, swarm_service=cluster.web
+    )
     protected = await admin_api.post(url, json={"expected_version": version})
-    world.app.state.self_identity = None
+    world.app.state.runtime.self_identity = None
     writes_before = swarm_host.mutating()
     forced = await admin_api.post(url, json={"expected_version": version})
     unknown = await admin_api.post(url, json={"expected_version": version, "replicas": 1})

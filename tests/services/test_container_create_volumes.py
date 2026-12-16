@@ -7,9 +7,9 @@ import pytest
 
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.services.activity import UserActor
-from app.services.assembly import VolumeServices
 from app.services.container_provisioning import VolumeChanged
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
+from app.wiring.volumes import VolumeServices
 from tests.access_support import ADMIN, ENV_A, PEER, STANDARD, control, volume_key
 from tests.docker_engine.container_engine import ContainerEngine, anonymous_volume
 from tests.object_support import rows_of

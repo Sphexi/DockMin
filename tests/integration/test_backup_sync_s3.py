@@ -29,15 +29,10 @@ from app.db.engine import Database
 from app.db.repositories.backup_record import BackupRecordRepository
 from app.db.repositories.clocked import format_timestamp
 from app.logging import Scrubber
-from app.object_storage import (
-    ObjectStorageClient,
-    StorageCredentials,
-    StorageEndpoint,
-)
+from app.object_storage import ObjectStorageClient, StorageCredentials, StorageEndpoint
 from app.object_storage.addressing import resolve
 from app.registry_client import sigv4
 from app.scheduler.setup import SchedulerRuntime, build_scheduler_runtime
-from app.services import assembly
 from app.services.activity import ActivityRecorder
 from app.services.authorisation import UnavailableInspector
 from app.services.backups import BackupProduction
@@ -45,6 +40,8 @@ from app.services.object_locks import ObjectLockRegistry
 from app.services.object_storage_admin import ObjectStorageTargetService, TargetInput
 from app.subsystems.backup_syncer import BackupSyncer
 from app.subsystems.base import SubsystemDeps
+from app.wiring.access import build_access_services
+from app.wiring.automation import JobServices, build_job_services
 from tests.auth_support import ADMIN_ID, ADMIN_USERNAME
 from tests.scheduler.support import Clock
 
@@ -223,10 +220,10 @@ def target_form(bucket: Bucket) -> TargetInput:
     )
 
 
-def job_services(db: Any, instance: Instance) -> assembly.JobServices:
+def job_services(db: Any, instance: Instance) -> JobServices:
     activity = ActivityRecorder(db, instance.clock)
-    access = assembly.build_access_services(db, instance.auth, UnavailableInspector(), activity)
-    return assembly.build_job_services(db, instance.auth, access, instance.scheduler, activity)
+    access = build_access_services(db, instance.auth, UnavailableInspector(), activity)
+    return build_job_services(db, instance.auth, access, instance.scheduler, activity)
 
 
 def archive_name(moment: datetime) -> str:

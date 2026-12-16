@@ -15,7 +15,6 @@ from starlette.types import Receive, Scope, Send
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind
-from app.services.assembly import StackServices
 from app.services.image_bindings import CredentialOffer, parse_pull_reference
 from app.services.object_locks import StreamSlot
 from app.services.pull_credentials import CredentialChoice
@@ -39,6 +38,7 @@ from app.services.stack_views import ValidationReport, VariableView, read_intake
 from app.web.image_helpers import credential_choice_of, selected_choice
 from app.web.object_pages import Failure
 from app.web.templating import render_fragment
+from app.wiring.stacks import StackServices
 
 VARIABLE_CAP: Final = MAX_VARIABLES
 FILE_CAP: Final = MAX_FILES

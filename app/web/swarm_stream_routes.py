@@ -10,12 +10,12 @@ from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ValidationFailed
+from app.runtime import runtime_of
 from app.services.container_logs import LogDownload, LogQuery
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import TooManyStreams
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL, MergedDownload
 from app.services.swarm import SwarmListTooLarge
-from app.services.swarm_assembly import app_swarm_services
 from app.web.container_stream_routes import (
     DOWNLOAD_HEADERS,
     _invalid_query,
@@ -25,6 +25,7 @@ from app.web.container_stream_routes import (
 )
 from app.web.identifiers import PathId
 from app.web.swarm_routes import ServiceId
+from app.wiring.swarm import app_swarm_services
 
 router = APIRouter(
     prefix="/environments/{environment_id}/swarm",
@@ -87,7 +88,7 @@ async def logs_stream(
     last_event_id = request.headers.get("last-event-id")
     after = request.query_params.get("after")
     try:
-        async with app_swarm_services(request.app) as swarm:
+        async with app_swarm_services(runtime_of(request)) as swarm:
             await swarm.logs.authorise(actor, environment_id, service_id)
             try:
                 query = LogQuery.from_params(
@@ -124,7 +125,7 @@ async def logs_download(
     The `format` query value is `text` (the default) or `ndjson`.
     """
     try:
-        async with app_swarm_services(request.app) as swarm:
+        async with app_swarm_services(runtime_of(request)) as swarm:
             await swarm.logs.authorise(actor, environment_id, service_id)
             try:
                 query = LogQuery.from_params(

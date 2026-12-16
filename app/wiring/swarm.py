@@ -1,39 +1,24 @@
-"""Per-request assembly of the Swarm services."""
+"""Wiring for the Swarm services."""
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, cast
+from typing import cast
 
-from fastapi import Depends, FastAPI, Request
-
-from app.auth.dependencies import get_activity, get_runtime
 from app.auth.services import AuthRuntime
-from app.db.engine import Database, Session, get_session
+from app.db.engine import Database, Session
 from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.stack import StackListRepository
 from app.db.repositories.stack_dismissal import StackDismissalRepository
 from app.db.repositories.team import TeamRepository
 from app.db.repositories.user import UserRepository
+from app.runtime import AppRuntime
 from app.self_identity import SelfIdentitySource, source_of
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    AccessServices,
-    build_access_services,
-    build_host_clients,
-    build_image_bindings,
-    build_pull_credentials,
-    build_stack_parts,
-    get_access_services,
-    get_engine_runtime,
-    get_object_inspector,
-)
-from app.services.authorisation import ObjectInspector
 from app.services.compose_setup import ComposeRuntime
 from app.services.engine_setup import EngineRuntime
 from app.services.image_bindings import ImageBindingService
 from app.services.object_inspector import EngineObjectInspector
-from app.services.pull_credentials import AnonymousPullCredentials, PullCredentialResolver
 from app.services.registry_setup import RegistryRuntime
 from app.services.service_logs import ServiceLogService
 from app.services.stack_logs import StackLogService
@@ -50,6 +35,9 @@ from app.services.swarm_service_queries import SwarmServiceQueries
 from app.services.swarm_services import SwarmServiceActions
 from app.services.swarm_stack_restart import SwarmStackRestart
 from app.services.swarm_stacks import SwarmStackQueries
+from app.wiring.access import AccessServices, open_session_services
+from app.wiring.registries import build_image_bindings, build_pull_access
+from app.wiring.stacks import build_stack_parts
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,11 +78,7 @@ def build_swarm_services(
     clock = runtime.clock
     hosts = inspector.hosts
     poke = engine.refresher.poke
-    credentials: PullCredentialResolver = (
-        AnonymousPullCredentials()
-        if registries is None
-        else build_pull_credentials(db, runtime, registries)
-    )
+    credentials = build_pull_access(db, runtime, registries)
     bindings = (
         None
         if registries is None
@@ -245,55 +229,27 @@ async def open_swarm_services(
     For work that outlives a request: a log stream authorises on one of these and holds no
     session while it runs.
     """
-    async with database.session() as db:
-        activity = ActivityRecorder(db, runtime.clock)
-        inspector = EngineObjectInspector(
-            build_host_clients(db, runtime, engine), poke=engine.refresher.poke
-        )
-        access = build_access_services(db, runtime, inspector, activity)
+    async with open_session_services(database, runtime, engine) as own:
         yield build_swarm_services(
-            db, database, runtime, engine, registries, access, inspector, activity, self_identity
+            own.db,
+            database,
+            runtime,
+            engine,
+            registries,
+            own.access,
+            own.inspector,
+            own.activity,
+            self_identity,
         )
 
 
-def app_swarm_services(app: FastAPI) -> AbstractAsyncContextManager[SwarmServices]:
+def app_swarm_services(state: AppRuntime) -> AbstractAsyncContextManager[SwarmServices]:
     """Open the Swarm services on a fresh session of the running application's database."""
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    if engine is None:
-        raise RuntimeError("the Engine runtime has not been started")
+    engine = state.require_engine()
     return open_swarm_services(
-        app.state.database,
-        app.state.auth,
+        state.require_database(),
+        state.auth,
         engine,
-        getattr(app.state, "registries", None),
-        source_of(app),
+        state.registries,
+        source_of(state),
     )
-
-
-async def get_swarm_services(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    access: Annotated[AccessServices, Depends(get_access_services)],
-    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> SwarmServices:
-    """Provide the Swarm services bound to this request's session and inspector."""
-    if not isinstance(inspector, EngineObjectInspector):
-        raise RuntimeError("the Engine runtime has not been started")
-    database: Database = request.app.state.database
-    return build_swarm_services(
-        db,
-        database,
-        runtime,
-        engine,
-        getattr(request.app.state, "registries", None),
-        access,
-        inspector,
-        activity,
-        source_of(request.app),
-    )
-
-
-Swarm = Annotated[SwarmServices, Depends(get_swarm_services)]

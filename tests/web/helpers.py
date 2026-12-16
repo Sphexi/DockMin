@@ -537,8 +537,8 @@ async def rule_binding(app: FastAPI, rule_id: int) -> dict[str, str]:
     from app.db.repositories.scheduled_job import ScheduledJobRepository
     from app.services.automation_rules import rule_digest
 
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         rule = await AutomationRuleRepository(db, clock).get(rule_id)
         job = await ScheduledJobRepository(db, clock).get_for_rule(rule_id)
     assert rule is not None and job is not None

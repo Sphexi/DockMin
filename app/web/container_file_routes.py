@@ -1,36 +1,29 @@
 """Container file download: a file, or a directory as a gzip tar, streamed to an administrator."""
 
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack
 from typing import Annotated, Final
 
 import anyio
-from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
-from app.db.engine import Database
-from app.self_identity import source_of
-from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients
+from app.runtime import runtime_of
 from app.services.container_files import (
     ContainerFileBusy,
     ContainerFileRefused,
-    ContainerFileSlots,
-    ContainerFilesService,
     DownloadBody,
     DownloadStream,
-    build_container_files,
 )
-from app.services.engine_setup import EngineRuntime
-from app.services.object_inspector import EngineObjectInspector, EnvironmentUnavailable
+from app.services.object_inspector import EnvironmentUnavailable
 from app.web.container_routes import ContainerId
 from app.web.identifiers import PathId
 from app.web.object_pages import Failure, problem_page, route
 from app.web.problems import unreachable_copy
+from app.wiring.containers import open_container_files
 
 PATH_MAX: Final = 4096
 RETRY_SECONDS: Final = "5"
@@ -51,23 +44,6 @@ router = APIRouter(
 
 Administrator = Annotated[Principal, Depends(require_administrator_or_not_found)]
 FilePath = Annotated[str, Query(min_length=1, max_length=PATH_MAX)]
-
-
-@asynccontextmanager
-async def open_service(app: FastAPI) -> AsyncIterator[ContainerFilesService]:
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    if engine is None:
-        raise RuntimeError("the Engine runtime has not been started")
-    runtime: AuthRuntime = app.state.auth
-    database: Database = app.state.database
-    slots: ContainerFileSlots = app.state.container_file_slots
-    async with database.session() as db:
-        activity = ActivityRecorder(db, runtime.clock)
-        inspector = EngineObjectInspector(
-            build_host_clients(db, runtime, engine), poke=engine.refresher.poke
-        )
-        access = build_access_services(db, runtime, inspector, activity)
-        yield build_container_files(access.authoriser, inspector, activity, slots, source_of(app))
 
 
 async def _chunks(body: DownloadBody) -> AsyncGenerator[bytes, None]:
@@ -122,7 +98,7 @@ async def container_file_download(
     )
     stack = AsyncExitStack()
     try:
-        service = await stack.enter_async_context(open_service(request.app))
+        service = await stack.enter_async_context(open_container_files(runtime_of(request)))
         stream = await service.download(actor, environment_id, container_id, path)
     except ContainerFileBusy as busy:
         await stack.aclose()

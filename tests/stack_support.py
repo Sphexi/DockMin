@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,14 +30,8 @@ from app.db.engine import Database, Session
 from app.db.repositories.environment_tls import EnvironmentTlsRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.logging import Scrubber
+from app.runtime import AppRuntime
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    AccessServices,
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.compose_setup import ComposeRuntime
 from app.services.engine_setup import EngineRuntime
 from app.services.object_inspector import EngineObjectInspector
@@ -49,12 +42,15 @@ from app.services.stack_jobs import StackJobRegistry
 from app.services.stack_views import ProgressSink, StackOutcome
 from app.services.stacks import StackService
 from app.services.terminals import TerminalTickets
+from app.wiring.access import AccessServices, build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
 from tests.access_support import ENV_A
 from tests.auth_support import FakeClock
 from tests.docker_engine.container_engine import ContainerEngine
 from tests.docker_engine.tls_material import valid_material
 from tests.environment_support import RecordingPoker, ScriptedProbes
 from tests.registry_support import RegistryRig, build_rig
+from tests.runtime_support import partial_runtime
 
 SCRIPTED_COMPOSE = Path(__file__).with_name("scripted_compose.py")
 BUILDX_STUB = Path(__file__).with_name("buildx_stub.sh")
@@ -251,14 +247,12 @@ class Rig:
     buildx: SimBuildx | None = None
 
     @property
-    def app(self) -> Any:
-        return SimpleNamespace(
-            state=SimpleNamespace(
-                engine=self.engine,
-                registries=self.registry.registries,
-                database=self.database,
-                auth=self.runtime,
-            )
+    def app_runtime(self) -> AppRuntime:
+        return partial_runtime(
+            engine=self.engine,
+            registries=self.registry.registries,
+            database=self.database,
+            auth=self.runtime,
         )
 
     def fresh(self) -> StackServices:
@@ -266,7 +260,7 @@ class Rig:
         recorder = ActivityRecorder(self.db, self.clock)
         inspector = EngineObjectInspector(build_host_clients(self.db, self.runtime, self.engine))
         access = build_access_services(self.db, self.runtime, inspector, recorder)
-        from app.services.assembly import build_stack_services as build
+        from app.wiring.stacks import build_stack_services as build
 
         return build(
             self.db,
@@ -463,7 +457,7 @@ def job_id_of(response: Response) -> str:
 
 async def settle_stack_job(app: FastAPI, job_id: str, seconds: float = 30.0) -> None:
     """Wait for the task running a stack job to end."""
-    task = app.state.engine.stack_jobs._jobs[job_id].task
+    task = app.state.runtime.engine.stack_jobs._jobs[job_id].task
     done, _ = await asyncio.wait({task}, timeout=seconds)
     assert done, "the stack job did not finish"
 
@@ -472,7 +466,7 @@ async def settle_stack_job(app: FastAPI, job_id: str, seconds: float = 30.0) -> 
 async def stopped_stack_jobs(world: Any, stack_host: ContainerEngine) -> AsyncIterator[None]:
     """Cancel every stack job still running before the daemon and the application close."""
     yield
-    registry = world.app.state.engine.stack_jobs
+    registry = world.app.state.runtime.engine.stack_jobs
     tasks = [job.task for job in registry._jobs.values() if job.task and not job.task.done()]
     for task in tasks:
         task.cancel()

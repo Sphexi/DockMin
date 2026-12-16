@@ -11,7 +11,7 @@ from app.auth.dependencies import CurrentAdministrator, CurrentUser, require_use
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories import stack_build_context as context_limits
-from app.services.assembly import Stacks, StackServices, start_stack_job
+from app.runtime import runtime_of
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
 from app.services.stack_jobs import TooManyStackJobs
 from app.services.stack_views import NotRunning, unwritable_members
@@ -52,6 +52,8 @@ from app.web.stack_routes import (
     refusal_failure,
     stack_route,
 )
+from app.wiring.providers.hosts import Stacks
+from app.wiring.stacks import StackServices, start_stack_job
 
 router = APIRouter(
     prefix="/environments/{environment_id}/stacks",
@@ -155,7 +157,7 @@ async def restart_run(
     expected = form.get("expected_containers")
     try:
         job_id = start_stack_job(
-            request.app,
+            runtime_of(request),
             actor,
             environment_id,
             "restart",

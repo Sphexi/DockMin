@@ -8,6 +8,6 @@ from fastapi import FastAPI
 
 async def recorded_text(app: FastAPI, log_stream: io.StringIO) -> str:
     """Return every activity row and every captured log line as one string."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited("SELECT * FROM activity_event", (), limit=1000)
     return json.dumps([dict(row) for row in rows]) + log_stream.getvalue()

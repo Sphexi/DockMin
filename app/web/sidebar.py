@@ -5,7 +5,8 @@ from starlette.requests import HTTPConnection
 
 from app.auth.bearer import is_api_path, is_bearer_request
 from app.auth.principal import Principal
-from app.db.engine import Database, DatabaseClosed
+from app.db.engine import DatabaseClosed
+from app.runtime import runtime_of
 from app.services.environment_snapshots import SnapshotPokes
 from app.services.navigation import load_navigation, remember_navigation
 from app.web.templating import is_htmx_request
@@ -27,7 +28,7 @@ async def resolve_navigation(connection: HTTPConnection) -> None:
         or is_bearer_request(connection)
     ):
         return
-    database: Database | None = getattr(connection.app.state, "database", None)
+    database = runtime_of(connection).database
     if database is None:
         return
     current_id = environment_id_of(connection)
@@ -49,7 +50,8 @@ async def resolve_navigation(connection: HTTPConnection) -> None:
 
 def snapshot_pokes(connection: HTTPConnection) -> SnapshotPokes | None:
     """Return the application's refresh queue, or None when it has no real one."""
-    refresher = getattr(getattr(connection.app.state, "engine", None), "refresher", None)
+    engine = runtime_of(connection).engine
+    refresher = None if engine is None else engine.refresher
     return refresher if isinstance(refresher, SnapshotPokes) else None
 
 

@@ -67,7 +67,7 @@ async def new_browsers(new_instance: FastAPI) -> AsyncIterator[Browsers]:
 
 
 async def sign_in(browsers: Browsers, application: FastAPI) -> AsyncClient:
-    token = application.state.auth.setup.token
+    token = application.state.runtime.auth.setup.token
     assert token is not None
     setup = browsers.open()
     created = await setup.post(
@@ -97,7 +97,7 @@ async def test_a_new_instance_holds_the_defaults_and_the_first_environment_is_gr
     assert [(e["url"], e["authentication_enabled"], e["seeded_default"]) for e in entries] == [
         (address, 0, 1) for address in DEFAULT_ADDRESSES
     ]
-    engine = new_instance.state.engine
+    engine = new_instance.state.runtime.engine
     engine.probes, engine.refresher = ScriptedProbes(), RecordingPoker()
     client = await sign_in(new_browsers, new_instance)
 

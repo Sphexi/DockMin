@@ -31,7 +31,7 @@ async def container_host(world: World) -> AsyncIterator[VolumeEngine]:
     fake.add_image(IMAGE)
     fake.add_volume(VOLUME)
     fake.serve_volume(VOLUME, volume_tar())
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
     yield fake
@@ -51,7 +51,7 @@ async def test_the_detail_page_offers_export_to_an_administrator_only_when_the_v
     admin_client: AsyncClient, world: World, container_host: VolumeEngine
 ) -> None:
     container_host.add_volume(SELF_VOLUME)
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id, volumes=(SELF_VOLUME,)),
         mount_sources={world.remote_id: frozenset()},
     )
@@ -111,7 +111,7 @@ async def test_a_standard_user_gets_a_not_found_page_and_nothing_is_recorded(
 
 
 async def activity_rows_of(world: World) -> list[dict[str, object]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if str(r["action"]).startswith("volume_export")]
 
 
@@ -201,7 +201,7 @@ async def test_a_plugin_volume_and_dockmins_own_volume_are_refused_on_the_confir
 ) -> None:
     container_host.add_volume("plugged", driver="nfs-plugin")
     container_host.add_volume(SELF_VOLUME)
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id, volumes=(SELF_VOLUME,)),
         mount_sources={world.remote_id: frozenset()},
     )

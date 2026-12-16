@@ -14,11 +14,12 @@ from httpx import AsyncClient, Response
 from app.auth.dependencies import get_activity, get_runtime
 from app.auth.services import AuthRuntime
 from app.db.engine import Session, get_session
-from app.services import assembly
 from app.services import template_fetch as fetch_module
 from app.services.activity import ActivityRecorder
 from app.services.template_catalogues import LINUXSERVER_PRESET
 from app.services.template_fetch import FAILURE_TEXT, CatalogueFetcher
+from app.wiring.providers.instance import get_template_catalogue_service
+from app.wiring.templates import build_template_catalogue_service
 from tests.auth_support import csrf_form
 from tests.job_support import rows
 from tests.notification_fixtures import certificates, receivers, trusting  # noqa: F401
@@ -96,11 +97,11 @@ def fetching(started_app: FastAPI, trusting: ssl.SSLContext) -> None:  # noqa: F
         runtime: Annotated[AuthRuntime, Depends(get_runtime)],
         activity: Annotated[ActivityRecorder, Depends(get_activity)],
     ) -> Any:
-        return assembly.build_template_catalogue_service(
+        return build_template_catalogue_service(
             db, runtime, activity, fetcher=CatalogueFetcher(trust=trusting)
         )
 
-    started_app.dependency_overrides[assembly.get_template_catalogue_service] = provide
+    started_app.dependency_overrides[get_template_catalogue_service] = provide
 
 
 async def add(client: AsyncClient, url: str, **changes: str) -> Response:

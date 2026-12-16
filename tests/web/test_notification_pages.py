@@ -18,10 +18,10 @@ from app.auth.services import AuthRuntime
 from app.db.engine import Session, get_session
 from app.db.repositories.notification_channel import NotificationChannelRepository
 from app.notifications.catalogue import CATALOGUE
-from app.services import assembly
 from app.services.activity import ActivityRecorder, SubsystemActor
 from app.services.notifications import NotificationService
 from app.services.secret_mask import MASK
+from app.wiring.providers.instance import get_notification_service
 from tests.auth_support import csrf_form
 from tests.job_support import rows
 from tests.notification_fixtures import StartReceiver, receivers  # noqa: F401
@@ -115,10 +115,10 @@ def receiver(started_app: FastAPI) -> Receiver:
         activity: Annotated[ActivityRecorder, Depends(get_activity)],
     ) -> NotificationService:
         return NotificationService(
-            db, request.app.state.vault, runtime.clock, activity, transport=fake
+            db, request.app.state.runtime.vault, runtime.clock, activity, transport=fake
         )
 
-    started_app.dependency_overrides[assembly.get_notification_service] = provide
+    started_app.dependency_overrides[get_notification_service] = provide
     return fake
 
 
@@ -263,7 +263,7 @@ async def test_a_channel_whose_secrets_the_key_cannot_open_says_so_and_shows_no_
     admin_client: AsyncClient, receiver: Receiver, started_app: FastAPI
 ) -> None:
     await create(admin_client, "webhook")
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE notification_channel SET secrets_ciphertext = 'corrupt'")
 
     detail = await admin_client.get("/notifications/1")
@@ -536,8 +536,8 @@ async def test_the_last_success_and_the_last_error_are_shown_on_the_channel_and_
 ) -> None:
     await create(admin_client, "slack")
     before = await admin_client.get("/notifications/1")
-    async with started_app.state.database.session() as db:
-        channels = NotificationChannelRepository(db, started_app.state.auth.clock)
+    async with started_app.state.runtime.database.session() as db:
+        channels = NotificationChannelRepository(db, started_app.state.runtime.auth.clock)
         await channels.record_success(1)
         await channels.record_failure(1, "The receiver answered with HTTP status 503.")
 
@@ -580,7 +580,7 @@ async def test_an_event_in_the_running_application_is_delivered_without_waiting_
         data=csrf_form(admin_client, event_type="environment_unreachable", environment_scope="all"),
     )
 
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await ActivityRecorder(db).record_event(
             SubsystemActor("environment-snapshot-refresher", None),
             action="environment_unreachable",

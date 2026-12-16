@@ -70,9 +70,9 @@ async def test_a_standard_user_is_offered_the_stack_page_only_once_they_may_read
 ) -> None:
     await seed_shop(world, shared_host)
     shared_host.add(SOLO_CONTAINER, "logshop-solo-1", labels={PROJECT_LABEL: SHOP})
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await plant(
-            ResourceControlRepository(db, world.app.state.auth.clock),
+            ResourceControlRepository(db, world.app.state.runtime.auth.clock),
             ResourceKey(world.remote_id, "container", SOLO_CONTAINER),
             owner=STANDARD_ID,
         )
@@ -128,9 +128,9 @@ async def test_a_mounted_volume_links_only_for_a_viewer_who_may_open_the_volume(
         "mounting",
         mounts=[{"Type": "volume", "Name": VOLUME, "Destination": "/data", "RW": True}],
     )
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await plant(
-            ResourceControlRepository(db, world.app.state.auth.clock),
+            ResourceControlRepository(db, world.app.state.runtime.auth.clock),
             ResourceKey(world.remote_id, "container", MOUNTING_CONTAINER),
             owner=STANDARD_ID,
         )

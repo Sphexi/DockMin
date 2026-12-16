@@ -35,7 +35,8 @@ from app.auth.sessions import (
     set_signed_out_cookie,
 )
 from app.config import Settings, get_settings
-from app.db.engine import Database, DatabaseClosed
+from app.db.engine import DatabaseClosed
+from app.runtime import runtime_of
 from app.web.csrf import attach_csrf_cookie, clear_csrf_cookie, new_token
 from app.web.flash import Flash, clear_flashes
 from app.web.navigation import no_store, redirect
@@ -89,12 +90,12 @@ async def _continue_as(request: Request, services: AuthServices | None = None) -
         return None
     if services is not None and services.platform is not None:
         return await services.platform.candidate(assertion)
-    database: Database | None = getattr(request.app.state, "database", None)
+    database = runtime_of(request).database
     if database is None:
         return None
     try:
         async with database.session() as db:
-            login = build_platform_login(db, request.app.state.settings, runtime)
+            login = build_platform_login(db, runtime_of(request).settings, runtime)
             return None if login is None else await login.candidate(assertion)
     except DatabaseClosed:
         return None

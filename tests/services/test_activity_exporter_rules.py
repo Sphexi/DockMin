@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.config import Settings
 from app.db.repositories.environment_access import EnvironmentAccessRepository
-from app.services.assembly import JobServices
+from app.wiring.automation import JobServices
 from tests.conftest import AttachApp
 from tests.job_support import ADMIN, JOB_SUBSYSTEMS, STANDARD, job_services, rows
 
@@ -82,7 +82,7 @@ async def refusals(services: JobServices, rule_id: int) -> list[type[BaseExcepti
 
 
 async def exporter_rule(app: FastAPI, services: JobServices) -> int:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(INSERT_TARGET)
         await db.execute(INSERT_EVENTS, (EVENTS,))
     rule = await services.rules.create(ADMIN, name=RULE_NAME, **ARGUMENTS)
@@ -101,7 +101,7 @@ async def test_a_demoted_owner_reaches_an_exporter_rule_on_no_path_and_it_and_it
     async with job_services(started_app) as services:
         rule_id = await exporter_rule(started_app, services)
         await services.rules.runs(ADMIN, rule_id, limit=5)
-        async with started_app.state.database.session() as db:
+        async with started_app.state.runtime.database.session() as db:
             await db.execute(
                 "UPDATE automation_rule SET created_by_user_id = ? WHERE id = ?",
                 (STANDARD.user_id, rule_id),
@@ -126,7 +126,7 @@ async def test_an_exporter_rules_delete_preview_counts_the_events_the_deletion_w
 ) -> None:
     async with job_services(started_app) as services:
         rule_id = await exporter_rule(started_app, services)
-        async with started_app.state.database.session() as db:
+        async with started_app.state.runtime.database.session() as db:
             await db.execute(
                 "INSERT INTO activity_export_cursor (rule_id, last_event_id) VALUES (?, ?)",
                 (rule_id, CURSOR),
@@ -180,7 +180,7 @@ LOG_ARGUMENTS: dict[str, Any] = {
 
 async def granted_remote_environment(app: FastAPI, insert: str = INSERT_REMOTE) -> int:
     """Insert a target and a remote environment the standard user may create objects in."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(INSERT_TARGET)
         environment_id = int((await db.execute(insert)).last_row_id)
         await EnvironmentAccessRepository(db).add_user(

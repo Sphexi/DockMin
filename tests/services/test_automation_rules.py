@@ -157,7 +157,7 @@ async def test_a_pause_lasts_the_chosen_time_and_any_other_length_is_refused(
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
         await services.rules.enable(ADMIN, rule.id)
-        before = started_app.state.auth.clock()
+        before = started_app.state.runtime.auth.clock()
 
         await services.rules.pause(ADMIN, rule.id, duration="4h")
         paused = await services.rules.get(ADMIN, rule.id)
@@ -253,7 +253,7 @@ async def test_a_rule_may_set_how_many_failures_disable_it(
 async def test_rule_names_are_unique_per_owner_and_an_owner_may_hold_only_fifty_rules(
     started_app: FastAPI, seeded: World
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     arguments = rule_arguments(seeded.remote_id, name="Shared")
     async with job_services(started_app) as services:
@@ -278,7 +278,7 @@ async def test_rule_names_are_unique_per_owner_and_an_owner_may_hold_only_fifty_
 async def test_a_standard_user_needs_a_grant_and_cannot_use_a_local_socket_host(
     started_app: FastAPI, seeded: World
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     async with job_services(started_app) as services:
         with pytest.raises(ResourceNotFound):
@@ -310,7 +310,7 @@ async def test_a_standard_user_may_not_create_a_rule_that_is_not_about_one_host(
 async def test_a_standard_user_sees_and_changes_only_their_own_rules(
     started_app: FastAPI, seeded: World
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     async with job_services(started_app) as services:
         own = await services.rules.create(STANDARD, **rule_arguments(seeded.remote_id))
@@ -340,13 +340,13 @@ async def test_a_rule_listing_refuses_an_unknown_subsystem_filter(started_app: F
 async def test_a_users_lost_grant_stops_them_enabling_editing_or_resuming_but_not_disabling(
     started_app: FastAPI, seeded: World
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     async with job_services(started_app) as services:
         rule = await services.rules.create(STANDARD, **rule_arguments(seeded.remote_id))
         await services.rules.enable(STANDARD, rule.id)
         await services.rules.pause(STANDARD, rule.id, duration=ONE_HOUR)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).remove_user(
             "environment", seeded.remote_id, STANDARD_ID
         )
@@ -375,14 +375,14 @@ async def test_a_users_lost_grant_stops_them_enabling_editing_or_resuming_but_no
 async def test_a_rule_whose_owner_lost_access_fails_its_next_run_and_is_disabled_by_repeats(
     started_app: FastAPI, seeded: World
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     async with job_services(started_app) as services:
         rule = await services.rules.create(
             STANDARD, **rule_arguments(seeded.remote_id, parameters={"max_consecutive_failures": 1})
         )
         await services.rules.enable(STANDARD, rule.id)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).remove_user(
             "environment", seeded.remote_id, STANDARD_ID
         )
@@ -391,12 +391,14 @@ async def test_a_rule_whose_owner_lost_access_fails_its_next_run_and_is_disabled
         started_app,
         "UPDATE scheduled_job SET next_run_at = ? WHERE id = ?",
         (
-            (started_app.state.auth.clock() - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            (started_app.state.runtime.auth.clock() - timedelta(seconds=5)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
             job["id"],
         ),
     )
 
-    scheduler = started_app.state.scheduler.scheduler
+    scheduler = started_app.state.runtime.scheduler.scheduler
     await scheduler.tick()
     await scheduler.idle()
 
@@ -484,7 +486,7 @@ async def test_enabling_is_refused_when_the_rule_changed_since_review_even_in_th
 async def test_a_preview_asks_the_subsystem_as_the_viewer_and_keeps_another_users_rule_hidden(
     started_app: FastAPI, seeded: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", seeded.remote_id, STANDARD_ID)
     asked: list[tuple[int, int, str]] = []
 

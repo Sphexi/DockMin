@@ -35,6 +35,7 @@ from app.auth.jwt_key_documents import (
     VerificationKey,
     parse_key_document,
 )
+from app.runtime import runtime_of
 
 ENV_PREFIX = "DOCKMIN_"
 DEFAULT_INSTANCE_NAME: Final = "dockmin"
@@ -659,5 +660,4 @@ def _describe(exc: ValidationError) -> tuple[str, tuple[str, ...]]:
 
 def get_settings(request: Request) -> Settings:
     """Return the settings the application was constructed with."""
-    settings: Settings = request.app.state.settings
-    return settings
+    return runtime_of(request).settings

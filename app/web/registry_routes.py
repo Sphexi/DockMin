@@ -12,14 +12,8 @@ from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import Registries, RegistryServices
 from app.services.registries import RegistryFormState, RegistryTestReport
-from app.services.registry_input import (
-    PROVIDER_ORDER,
-    SECRET_MAX,
-    RegistrySpec,
-    extras_defaults,
-)
+from app.services.registry_input import PROVIDER_ORDER, SECRET_MAX, RegistrySpec, extras_defaults
 from app.web.flash import Flash
 from app.web.identifiers import PathId, QueryId
 from app.web.navigation import no_store, redirect
@@ -27,6 +21,8 @@ from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.registry_providers import CATALOGUE
 from app.web.results import show_result
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import Registries
+from app.wiring.registries import RegistryServices
 
 router = APIRouter(prefix="/registries", dependencies=[Depends(require_administrator)])
 

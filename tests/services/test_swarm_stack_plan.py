@@ -9,6 +9,7 @@ from app.auth.errors import ResourceNotFound
 from app.db.repositories.stack import StackRepository
 from app.services import swarm_service_base
 from app.services.access import ResourceKey
+from app.services.environment_pass import EnvironmentPass
 from app.services.stack_collisions import MANAGER_ONLY, REASON_PORT
 from app.services.stack_deploy import PreexistingObjects, StackNameInUse, StackRejected, file_digest
 from app.services.swarm_node_environments import AMBIGUOUS_REASON, NodeEnvironmentAmbiguous
@@ -18,6 +19,7 @@ from app.services.swarm_stack_plan_checks import MODE_CHANGE
 from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, container_id, control
 from tests.docker_engine.container_engine import Publish, swarm_network_id
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, ServicePort, plain_spec
+from tests.environment_passes import passed
 from tests.stack_support import Rig
 from tests.swarm_stack_support import (
     NAME,
@@ -53,11 +55,11 @@ UNWRITABLE = {"stack": "You cannot change every object in this stack."}
 def resolves_to(monkeypatch: pytest.MonkeyPatch, outcome: int | Exception | None) -> list[str]:
     asked: list[str] = []
 
-    async def resolve(*args: Any) -> int | None:
+    async def resolve(*args: Any) -> EnvironmentPass | None:
         asked.append(args[-1])
         if isinstance(outcome, Exception):
             raise outcome
-        return outcome
+        return None if outcome is None else passed(outcome)
 
     monkeypatch.setattr(swarm_service_base, "resolve_node_environment", resolve)
     return asked

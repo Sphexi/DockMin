@@ -39,9 +39,9 @@ from app.services.activity import SUBSYSTEMS
 from app.services.critical_sections import CriticalSections
 from app.subsystems.engine_events import EngineEventWatchers
 from app.version import product_version
-from app.web.security_headers import STARTUP_FAILURE_ATTRIBUTE
 from tests.conftest import AttachApp, serving_app
 from tests.job_support import build_job_app
+from tests.runtime_support import partial_runtime
 
 INTERNAL_DETAIL = "db-connection-refused-at-10.0.0.7"
 REQUEST_ID = "req-12345"
@@ -180,7 +180,11 @@ def stopping(order: list[str], sections: CriticalSections) -> Any:
         compose=None,
     )
     engine.sections = sections
-    return SimpleNamespace(state=SimpleNamespace(engine=engine, database=Closer("database", order)))
+    return SimpleNamespace(
+        state=SimpleNamespace(
+            runtime=partial_runtime(engine=engine, database=Closer("database", order))
+        )
+    )
 
 
 async def test_work_in_progress_ends_before_the_engine_connections_and_the_database_close() -> None:
@@ -195,7 +199,7 @@ async def test_work_in_progress_ends_before_the_engine_connections_and_the_datab
 
     sections.track(asyncio.create_task(recreate()), "recreate")
     app = stopping(order, sections)
-    app.state.engine.stack_jobs.aclose = _async(ended.set)
+    app.state.runtime.engine.stack_jobs.aclose = _async(ended.set)
 
     await stop_runtime(app)
 
@@ -235,8 +239,8 @@ async def test_closing_steps_that_hang_share_one_limit_and_leave_the_database_it
     monkeypatch.setattr(application_module, "MIN_STEP_SECONDS", 0.0)
     order: list[str] = []
     app = stopping(order, CriticalSections())
-    app.state.registries = SimpleNamespace(aclose=_never)
-    app.state.engine.aclose = _never
+    app.state.runtime.registries = SimpleNamespace(aclose=_never)
+    app.state.runtime.engine.aclose = _never
 
     await stop_runtime(app)
 
@@ -268,7 +272,7 @@ async def test_shutdown_closes_jobs_compose_registries_engine_connections_then_t
     None
 ):
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         engine=Closer(
             "engine",
             order,
@@ -280,14 +284,14 @@ async def test_shutdown_closes_jobs_compose_registries_engine_connections_then_t
         database=Closer("database", order),
     )
 
-    await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["jobs", "stack jobs", "compose", "registries", "engine", "database"]
 
 
 async def test_shutdown_closes_the_scheduler_first_and_releases_the_lock_last() -> None:
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         scheduler=SimpleNamespace(scheduler=Closer("scheduler", order)),
         engine=Closer(
             "engine",
@@ -301,7 +305,7 @@ async def test_shutdown_closes_the_scheduler_first_and_releases_the_lock_last() 
         instance_lock=SimpleNamespace(release=lambda: order.append("lock")),
     )
 
-    await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["scheduler", "jobs", "stack jobs", "registries", "engine", "database", "lock"]
 
@@ -315,13 +319,13 @@ async def test_a_shutdown_step_that_fails_does_not_stop_the_ones_after_it_nor_th
             raise RuntimeError("scheduler would not stop")
 
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         scheduler=SimpleNamespace(scheduler=Failing("scheduler", order)),
         database=Closer("database", order),
         instance_lock=SimpleNamespace(release=lambda: order.append("lock")),
     )
 
-    await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["scheduler", "database", "lock"]
     assert [r["step"] for r in logged("shutdown_step_failed")] == ["scheduler"]
@@ -333,13 +337,13 @@ async def test_a_shutdown_that_is_cancelled_still_releases_the_lock() -> None:
             raise asyncio.CancelledError
 
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         scheduler=SimpleNamespace(scheduler=Cancelling("scheduler", order)),
         instance_lock=SimpleNamespace(release=lambda: order.append("lock")),
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+        await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["lock"]
 
@@ -349,8 +353,8 @@ async def test_the_scheduler_runs_while_the_application_serves_and_stops_with_it
 ) -> None:
     async with serving_app(app, settings, provisioned_template):
         loops_while_serving = [t for t in asyncio.all_tasks() if t.get_name() == "scheduler-loop"]
-        lock_held = app.state.instance_lock.held
-        registered = app.state.scheduler.handlers.names()
+        lock_held = app.state.runtime.instance_lock.held
+        registered = app.state.runtime.scheduler.handlers.names()
 
     loops_after = [
         t for t in asyncio.all_tasks() if t.get_name() == "scheduler-loop" and not t.done()
@@ -358,7 +362,7 @@ async def test_the_scheduler_runs_while_the_application_serves_and_stops_with_it
     assert len(loops_while_serving) == 1 and lock_held
     assert "environment-snapshot-refresher" in registered
     assert loops_after == []
-    assert not app.state.instance_lock.held
+    assert not app.state.runtime.instance_lock.held
 
 
 async def test_a_second_application_on_one_data_directory_is_refused_and_opens_nothing(
@@ -371,8 +375,8 @@ async def test_a_second_application_on_one_data_directory_is_refused_and_opens_n
         with pytest.raises(StartupCheckFailed) as refused:
             async with second.router.lifespan_context(second):
                 pass
-        refused_without_resources = not hasattr(second.state, "database")
-        first_still_serving = app.state.instance_lock.held
+        refused_without_resources = second.state.runtime.database is None
+        first_still_serving = app.state.runtime.instance_lock.held
 
     assert refused_without_resources and first_still_serving
     assert refused.value.check == "data_directory"
@@ -387,7 +391,7 @@ async def test_the_data_directory_can_be_used_again_once_the_first_application_h
     third = create_app(settings)
 
     async with third.router.lifespan_context(third):
-        assert third.state.instance_lock.held
+        assert third.state.runtime.instance_lock.held
 
 
 @pytest.mark.parametrize(("enabled", "warned"), [(True, True), (False, False)])
@@ -512,14 +516,14 @@ async def test_shutdown_closes_the_event_watchers_then_their_consumers_before_th
     None
 ):
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         engine_events=Closer("watchers", order),
         engine_event_consumers=(Closer("consumer", order),),
         scheduler=SimpleNamespace(scheduler=Closer("scheduler", order)),
         database=Closer("database", order),
     )
 
-    await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["watchers", "consumer", "scheduler", "database"]
 
@@ -528,7 +532,7 @@ async def test_the_built_in_subsystems_are_registered_and_the_watchers_run_only_
     app: FastAPI, settings: Settings, provisioned_template: Path
 ) -> None:
     async with serving_app(app, settings, provisioned_template):
-        handlers = app.state.scheduler.handlers
+        handlers = app.state.runtime.scheduler.handlers
         registered = {name: type(handlers.get(name)).__name__ for name in sorted(handlers.names())}
 
     assert registered == {
@@ -553,7 +557,7 @@ async def test_mode_health_registers_only_the_health_consumer_and_watches_no_idl
     app: FastAPI, settings: Settings, provisioned_template: Path
 ) -> None:
     async with serving_app(app, settings, provisioned_template):
-        consumers = [type(c).__name__ for c in app.state.engine_event_consumers]
+        consumers = [type(c).__name__ for c in app.state.runtime.engine_event_consumers]
         watching = [
             t
             for t in asyncio.all_tasks()
@@ -572,8 +576,8 @@ async def test_the_default_mode_registers_the_health_snapshot_and_recorder_consu
     application = attach_app(configured)
 
     async with serving_app(application, configured, provisioned_template):
-        consumers = [type(c).__name__ for c in application.state.engine_event_consumers]
-        hub = application.state.engine_events
+        consumers = [type(c).__name__ for c in application.state.runtime.engine_event_consumers]
+        hub = application.state.runtime.engine_events
 
     assert Settings.model_fields["engine_events"].default == "all"
     assert consumers == ["HealthEventConsumer", "SnapshotEventConsumer", "ContainerStateRecorder"]
@@ -586,7 +590,7 @@ async def test_an_extra_subsystem_replaces_the_built_in_of_the_same_name_and_no_
     application = build_job_app(settings, log_stream)
 
     async with serving_app(application, settings, provisioned_template):
-        handlers = application.state.scheduler.handlers
+        handlers = application.state.runtime.scheduler.handlers
         replaced = (
             type(handlers.get("stack-restarter")).__name__,
             type(handlers.get("container-updater")).__name__,
@@ -622,10 +626,10 @@ async def test_stopping_the_runtime_closes_and_drops_the_database_and_keeps_the_
     app: FastAPI, settings: Settings, provisioned_template: Path
 ) -> None:
     async with serving_app(app, settings, provisioned_template):
-        database = app.state.database
+        database = app.state.runtime.database
         await stop_runtime(app)
-        dropped = not hasattr(app.state, "database")
-        lock_held = app.state.instance_lock.held
+        dropped = app.state.runtime.database is None
+        lock_held = app.state.runtime.instance_lock.held
         await start_runtime(app)
 
     assert dropped and database.closed
@@ -636,20 +640,20 @@ async def test_starting_the_runtime_again_builds_new_parts_without_taking_the_lo
     app: FastAPI, settings: Settings, provisioned_template: Path
 ) -> None:
     async with serving_app(app, settings, provisioned_template):
-        first = {name: getattr(app.state, name) for name in RUNTIME_PARTS}
-        lock = app.state.instance_lock
+        first = {name: getattr(app.state.runtime, name) for name in RUNTIME_PARTS}
+        lock = app.state.runtime.instance_lock
         await stop_runtime(app)
         await start_runtime(app)
-        again = {name: getattr(app.state, name) for name in RUNTIME_PARTS}
+        again = {name: getattr(app.state.runtime, name) for name in RUNTIME_PARTS}
         loops = [
             t for t in asyncio.all_tasks() if t.get_name() == "scheduler-loop" and not t.done()
         ]
 
-        assert app.state.instance_lock is lock and lock.held
+        assert app.state.runtime.instance_lock is lock and lock.held
         assert all(again[name] is not first[name] for name in RUNTIME_PARTS)
         assert first["database"].closed
         assert len(loops) == 1
-        assert app.state.scheduler.handlers.names() == first["scheduler"].handlers.names()
+        assert app.state.runtime.scheduler.handlers.names() == first["scheduler"].handlers.names()
 
 
 async def test_a_runtime_starts_again_although_a_task_of_the_last_one_still_held_the_database(
@@ -662,7 +666,7 @@ async def test_a_runtime_starts_again_although_a_task_of_the_last_one_still_held
     writing = asyncio.Event()
 
     async with serving_app(app, settings, provisioned_template):
-        database = app.state.database
+        database = app.state.runtime.database
 
         async def abandoned() -> None:
             async with database.session() as session, session.transaction():
@@ -670,12 +674,12 @@ async def test_a_runtime_starts_again_although_a_task_of_the_last_one_still_held
                 await asyncio.Event().wait()
 
         left = asyncio.create_task(abandoned())
-        app.state.engine.sections.track(left, "removal")
+        app.state.runtime.engine.sections.track(left, "removal")
         await writing.wait()
         await stop_runtime(app)
         still_there = not left.done()
         await start_runtime(app)
-        restarted = app.state.database is not database
+        restarted = app.state.runtime.database is not database
         left.cancel()
         await asyncio.gather(left, return_exceptions=True)
 
@@ -686,7 +690,7 @@ async def test_shutdown_stops_a_restore_before_the_runtime_and_ends_the_automati
     None
 ):
     order: list[str] = []
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         restore=SimpleNamespace(
             aclose=_recording(order, "restore"), release_hold=_recording(order, "hold")
         ),
@@ -695,7 +699,7 @@ async def test_shutdown_stops_a_restore_before_the_runtime_and_ends_the_automati
         instance_lock=SimpleNamespace(release=lambda: order.append("lock")),
     )
 
-    await on_shutdown(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await on_shutdown(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
 
     assert order == ["restore", "scheduler", "database", "hold", "lock"]
 
@@ -729,13 +733,13 @@ async def test_a_process_start_clears_stale_work_but_a_runtime_restart_leaves_a_
 
 def test_the_middleware_stack_is_ordered_outermost_first(app: FastAPI) -> None:
     from app.logging import RequestIdMiddleware
-    from app.services.restore_gate import RestoreGateMiddleware
     from app.web.host_check import HostHeaderMiddleware
     from app.web.limits import (
         BodySizeLimitMiddleware,
         ConcurrencyLimitMiddleware,
         SendIdleTimeoutMiddleware,
     )
+    from app.web.offline_gate import RestoreGateMiddleware
     from app.web.queued_cookies import QueuedCookiesMiddleware
     from app.web.rate_limit import AnonymousRequestMiddleware
 
@@ -851,7 +855,7 @@ async def test_an_unusable_work_directory_stops_the_start_as_a_data_directory_fa
 
     [line] = logged("startup_check_failed")
     assert raised.value.check == "data_directory" and line["check"] == "data_directory"
-    assert not hasattr(app.state, "scheduler")
+    assert app.state.runtime.scheduler is None
 
 
 async def test_an_unusable_sqlite_temporary_directory_stops_the_start(
@@ -888,7 +892,7 @@ RUNTIME_ATTRIBUTES = (
     "instance_lock",
     "compose_version",
     "served_certificate",
-    STARTUP_FAILURE_ATTRIBUTE,
+    "startup_failure",
 )
 REPLACED_OBJECTS = (
     "auth",
@@ -906,15 +910,17 @@ def test_attaching_state_again_leaves_no_runtime_attribute_and_replaces_the_per_
     application = build_app(AppOptions.from_settings(settings))
     attach_state(application, settings)
     for name in RUNTIME_ATTRIBUTES:
-        setattr(application.state, name, object())
-    earlier = {name: getattr(application.state, name) for name in REPLACED_OBJECTS}
+        setattr(application.state.runtime, name, object())
+    earlier = {name: getattr(application.state.runtime, name) for name in REPLACED_OBJECTS}
     later = settings.model_copy(update={"snapshot_interval_seconds": CHANGED_INTERVAL_SECONDS})
 
     attach_state(application, later)
 
-    assert [name for name in RUNTIME_ATTRIBUTES if hasattr(application.state, name)] == []
-    assert application.state.settings is later
-    assert all(getattr(application.state, name) is not earlier[name] for name in REPLACED_OBJECTS)
+    assert [name for name in RUNTIME_ATTRIBUTES if getattr(application.state.runtime, name)] == []
+    assert application.state.runtime.settings is later
+    assert all(
+        getattr(application.state.runtime, name) is not earlier[name] for name in REPLACED_OBJECTS
+    )
 
 
 def test_create_app_builds_the_application_and_attaches_the_given_state(
@@ -931,9 +937,9 @@ def test_create_app_builds_the_application_and_attaches_the_given_state(
         layer.cls for layer in built.user_middleware
     ]
     assert len(application.routes) == len(built.routes)
-    assert application.state.settings is settings
-    assert application.state.extra_subsystems == (factory,)
-    assert not hasattr(built.state, "settings")
+    assert application.state.runtime.settings is settings
+    assert application.state.runtime.extra_subsystems == (factory,)
+    assert not hasattr(built.state, "runtime")
 
 
 class DependantBuilds:
@@ -995,7 +1001,7 @@ async def key_fingerprint_after_one_start(settings: Settings, log_stream: io.Str
     held = DEFAULT_SCRUBBER._secret_values
     try:
         async with application.router.lifespan_context(application):
-            fingerprint: str = application.state.vault.key_fingerprint()
+            fingerprint: str = application.state.runtime.vault.key_fingerprint()
     finally:
         DEFAULT_SCRUBBER._secret_values = held
     return fingerprint

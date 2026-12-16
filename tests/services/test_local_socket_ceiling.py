@@ -5,7 +5,7 @@ import pytest
 from app.auth.errors import PermissionDenied
 from app.db.engine import Session
 from app.services.access import Reason, ResourceKey
-from app.services.assembly import AccessServices
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

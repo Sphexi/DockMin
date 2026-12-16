@@ -40,7 +40,7 @@ def tag_calls(host: ContainerEngine) -> list[str]:
 
 
 async def database_rows(world: World, action: str) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return await rows_for(db, action)
 
 
@@ -214,7 +214,7 @@ async def test_tagging_reviews_the_reference_names_the_image_it_moves_from_and_a
     assert location(added) == image_path(world, image_id(SPARE))
     assert "Reference added." in text_of(landed)
     assert "fresh:1" in daemon.tags_of(full_id(SPARE))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         assert await binding_rows(db) == []
     assert "already has the reference" in text_of(already)
     assert 'name="expected_replaced_id"' not in already.text
@@ -326,7 +326,7 @@ async def test_the_reap_lists_bindings_whose_image_is_gone_and_removes_only_thos
     daemon.fail("inspect", 500, target="e" * 64)
     unverified = await admin_client.get(path)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         remaining = [r["image_reference"] for r in await binding_rows(db)]
     assert "No bindings to remove" in text_of(nothing) and 'name="binding"' not in nothing.text
     assert "ghcr.io/o/removed:1" in text_of(review) and "ghcr.io/o/back:1" in text_of(review)
@@ -430,4 +430,4 @@ async def test_every_post_that_changes_an_image_is_refused_without_the_token(
 
     assert set(plain.values()) | set(wrong.values()) | set(htmx.values()) == {FORBIDDEN}
     assert daemon.mutations() == []
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0

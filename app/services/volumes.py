@@ -68,6 +68,7 @@ from app.services.containers import (
     stack_kind,
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.grantees import GranteeDirectory
 from app.services.guards import require_administrator
 from app.services.host_objects import (
@@ -569,7 +570,7 @@ class VolumeQueryService:
         size = check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         volumes, containers = await asyncio.gather(read_volumes(client), read_containers(client))
@@ -608,7 +609,7 @@ class VolumeQueryService:
         Each name comes with whether the caller may write the volume. Case is ignored. One host
         read; EnvironmentUnavailable and VolumeListTooLarge when the host cannot be read.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         wanted = prefix.casefold()
         entries = [
@@ -626,11 +627,11 @@ class VolumeQueryService:
 
     async def origin_name(self, actor: Principal, environment_id: int, name: str) -> str:
         """Return the name of a volume the caller may read; ResourceNotFound otherwise."""
-        return (await self._readable(actor, environment_id, name, "read")).name
+        return (await self._readable(actor, environment_id, name, "read"))[1].name
 
     async def detail(self, actor: Principal, environment_id: int, name: str) -> VolumeDetail:
         """Return one volume for the detail page; ResourceNotFound unless the caller may see it."""
-        volume = await self._readable(actor, environment_id, name, "read")
+        environment_id, volume = await self._readable(actor, environment_id, name, "read")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         containers = await read_containers(client)
@@ -668,7 +669,7 @@ class VolumeQueryService:
 
     async def access_panel(self, actor: Principal, environment_id: int, name: str) -> AccessPanel:
         """Return the access tab's content; administrators only."""
-        volume = await self._readable(actor, environment_id, name, "read")
+        environment_id, volume = await self._readable(actor, environment_id, name, "read")
         if not actor.is_administrator:
             raise PermissionDenied("administrator role required")
         key = ResourceKey(environment_id, "volume", volume.name)
@@ -679,7 +680,7 @@ class VolumeQueryService:
         self, actor: Principal, environment_id: int, name: str
     ) -> VolumeRemoveImpact:
         """Name what removing the volume takes away; write holders only."""
-        volume = await self._readable(actor, environment_id, name, "write")
+        environment_id, volume = await self._readable(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         using = volume_users(await read_containers(client)).get(volume.name, [])
@@ -706,7 +707,7 @@ class VolumeQueryService:
 
         Write holders only. A container the caller may not change is counted, never named.
         """
-        volume = await self._readable(actor, environment_id, name, "write")
+        environment_id, volume = await self._readable(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         using = volume_users(await read_containers(client)).get(volume.name, [])
@@ -746,7 +747,7 @@ class VolumeQueryService:
         """List the volumes a prune would remove, at most 100; administrators only."""
         if mode not in PRUNE_MODES:
             raise ValidationFailed({"mode": "Choose anonymous or all."})
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -771,7 +772,7 @@ class VolumeQueryService:
         own container has mounted are listed as kept and are not targets.
         """
         unique = _distinct_volumes(names, str)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         users = volume_users(await read_containers(client))
@@ -781,7 +782,7 @@ class VolumeQueryService:
         unavailable = 0
         for name in unique:
             try:
-                volume = await self._readable(actor, environment_id, name, "write")
+                _, volume = await self._readable(actor, environment_id, name, "write")
             except (ResourceNotFound, PermissionDenied):
                 unavailable += 1
                 continue
@@ -818,13 +819,13 @@ class VolumeQueryService:
 
     async def _readable(
         self, actor: Principal, environment_id: int, name: str, level: Literal["read", "write"]
-    ) -> Volume:
+    ) -> tuple[EnvironmentPass, Volume]:
         if VOLUME_OR_NETWORK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "volume", name), level
         )
-        return await self._inspector.volume(environment_id, name)
+        return environment_id, await self._inspector.volume(environment_id, name)
 
     async def _visible(self, actor: Principal, entries: Sequence[_Entry]) -> list[_Entry]:
         permitted = {
@@ -910,7 +911,7 @@ class VolumeService:
         Docker rejects it; EnvironmentUnavailable.
         """
         audit = current_audit()
-        await self._authoriser.require_create(actor, environment_id)
+        environment_id = await self._authoriser.require_create(actor, environment_id)
         await self._hosts.environment(environment_id)
         request = self._validated(actor, form)
         audit.target_id = request.name
@@ -984,7 +985,7 @@ class VolumeService:
         if VOLUME_OR_NETWORK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "volume", name), "write"
             )
         except (EnvironmentUnavailable, ObjectTooLarge):
@@ -1046,7 +1047,7 @@ class VolumeService:
         """
         if VOLUME_OR_NETWORK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "volume", name), "write"
         )
         await self._hosts.environment(environment_id)
@@ -1132,7 +1133,7 @@ class VolumeService:
         """
         if mode not in PRUNE_MODES:
             raise ValidationFailed({"mode": "Choose anonymous or all."})
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         listed = list({t.name: t for t in targets}.values())
         if not listed or len(listed) > MAX_PRUNE:
@@ -1431,7 +1432,9 @@ class VolumeService:
         else:
             audit.detail["control_released"] = released
 
-    async def _load(self, environment_id: int, name: str) -> tuple[Volume, EngineClient]:
+    async def _load(
+        self, environment_id: EnvironmentPass, name: str
+    ) -> tuple[Volume, EngineClient]:
         audit = current_audit()
         try:
             volume = await self._inspector.volume(environment_id, name)

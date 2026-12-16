@@ -1,6 +1,5 @@
 """EngineSelfProbe: what an environment's Engine says about a candidate container id."""
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -8,9 +7,11 @@ import pytest
 from app.docker_engine.errors import EngineError
 from app.self_identity import ContainerFacts, EnvironmentRef
 from app.services.self_identity_probe import EngineSelfProbe
+from app.wiring.instance import build_self_probe
 from tests.access_support import ENV_A, ENV_B, container_id
 from tests.docker_engine.fake_engine import error_reply
 from tests.docker_engine.swarm_engine import MANAGER, plain_spec
+from tests.runtime_support import partial_runtime
 from tests.services.conftest import ContainerRig, SwarmRig
 from tests.support import present
 
@@ -26,8 +27,8 @@ COMPOSE_LABEL = "com.docker.compose.project"
 
 
 def probe_of(database: Any, runtime: Any, engine: Any) -> EngineSelfProbe:
-    state = SimpleNamespace(database=database, auth=runtime, engine=engine)
-    return EngineSelfProbe(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    state = partial_runtime(database=database, auth=runtime, engine=engine)
+    return build_self_probe(state)
 
 
 @pytest.fixture

@@ -133,7 +133,7 @@ async def enable(client: AsyncClient, rule_id: int) -> Response:
 
 async def add_run(world: World, rule_id: int, detail: dict[str, object]) -> int:
     job = (await rows(world.app, "SELECT id FROM scheduled_job WHERE rule_id = ?", (rule_id,)))[0]
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO job_run (scheduled_job_id, trigger, started_at, finished_at, outcome, "
             "detail) VALUES (?, 'manual', ?, ?, 'success', ?)",

@@ -78,6 +78,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ### Security
 
+- A recreate, and a restart of several containers, checked access to the environment only after contacting its Docker host. A standard user who named an environment they may not see could tell an unreachable host from a missing one. The check comes first now.
 - The passphrase of a sealed container or stack export verifies its volume data. Changed data was imported without a notice; it is now refused before anything is created, and the upload is discarded. [Reference-Security-Archives-Import](https://github.com/Sphexi/DockMin/wiki/Reference-Security-Archives-Import).
 - The review of a sealed archive says that it has not been verified until the passphrase opens it, also when the secrets are entered by hand.
 - A standard user's Compose stack is refused when a volume it would create already exists with driver options or another driver, such as one bound to a host path. Removing the options from the file no longer passes the check.

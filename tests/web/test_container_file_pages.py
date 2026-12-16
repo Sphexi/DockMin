@@ -33,7 +33,7 @@ async def host(world: World) -> AsyncIterator[ContainerEngine]:
     fake = ContainerEngine()
     add_container(fake, 1, "web", state="running")
     registry = EngineClientRegistry(lambda settings: fake.bundle())
-    world.app.state.engine.registry = registry
+    world.app.state.runtime.engine.registry = registry
     yield fake
     await registry.aclose()
 

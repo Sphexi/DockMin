@@ -30,9 +30,9 @@ from app.registry_client.probe import (
     RegistryTarget,
 )
 from app.services.activity import ActivityRecorder
-from app.services.assembly import RegistryServices, build_registry_services
 from app.services.registry_resolution import DerivedSecretCache
 from app.services.registry_setup import RegistryRuntime
+from app.wiring.registries import RegistryServices, build_registry_services
 from tests.auth_support import FakeClock
 
 ADDRESS = "registry.example.com"

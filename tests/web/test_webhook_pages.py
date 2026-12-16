@@ -104,7 +104,7 @@ async def job_of(world: World, issued: Issued) -> dict[str, object]:
 @pytest.fixture
 async def held(started_app: FastAPI) -> AsyncIterator[None]:
     """Keep the scheduler from running what a call arms."""
-    async with started_app.state.scheduler.scheduler.suspend():
+    async with started_app.state.runtime.scheduler.scheduler.suspend():
         yield
         await execute(started_app, "UPDATE scheduled_job SET next_run_at = NULL")
 

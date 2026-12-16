@@ -18,16 +18,16 @@ from app.db.repositories.environment_tls import EnvironmentTlsRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.docker_engine.transport import DEFAULT_SOCKET_PATH, UnixSocketSettings
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients
 from app.services.container_files import (
     ContainerFileRefused,
     ContainerFileSlots,
     ContainerFilesService,
     DownloadStream,
-    build_container_files,
 )
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.containers import build_container_files
 from tests.access_support import ADMIN, ENV_A
 from tests.auth_support import FakeClock
 from tests.docker_engine.tls_material import valid_material

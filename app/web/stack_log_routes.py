@@ -14,7 +14,7 @@ from starlette.types import Receive, Scope, Send
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import app_stack_services
+from app.runtime import runtime_of
 from app.services.container_logs import (
     DEFAULT_PAGE_TAIL,
     MAX_FILTER_CHARS,
@@ -36,7 +36,6 @@ from app.services.stack_logs import (
     StackLogStream,
     StackLogTail,
 )
-from app.services.swarm_assembly import app_swarm_services
 from app.web.container_routes import (
     CHECKED_FLAG,
     LOG_BUDGET_CHOICES,
@@ -60,6 +59,8 @@ from app.web.identifiers import PathId
 from app.web.object_pages import self_href
 from app.web.swarm_routes import Namespace
 from app.web.templating import is_htmx_request
+from app.wiring.stacks import app_stack_services
+from app.wiring.swarm import app_swarm_services
 
 __all__ = ["LOGS_TAB", "logs_status", "logs_tab_context", "router"]
 
@@ -206,11 +207,11 @@ async def _open_stream(
     last_event_id = request.headers.get("last-event-id")
     after = request.query_params.get("after")
     if kind == "compose":
-        async with app_stack_services(request.app) as stacks:
+        async with app_stack_services(runtime_of(request)) as stacks:
             return await stacks.logs.compose_open(
                 actor, environment_id, name, query, services, last_event_id, after
             )
-    async with app_swarm_services(request.app) as swarm:
+    async with app_swarm_services(runtime_of(request)) as swarm:
         return await swarm.stack_logs.swarm_open(
             actor, environment_id, name, query, services, last_event_id, after
         )
@@ -222,9 +223,9 @@ async def _open_download(
     query = LogQuery.from_params(request.query_params, allow_all=True)
     services = requested_services(request)
     if kind == "compose":
-        async with app_stack_services(request.app) as stacks:
+        async with app_stack_services(runtime_of(request)) as stacks:
             return await stacks.logs.compose_download(actor, environment_id, name, query, services)
-    async with app_swarm_services(request.app) as swarm:
+    async with app_swarm_services(runtime_of(request)) as swarm:
         return await swarm.stack_logs.swarm_download(actor, environment_id, name, query, services)
 
 

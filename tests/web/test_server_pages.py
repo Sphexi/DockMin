@@ -40,19 +40,19 @@ def window(start: timedelta, end: timedelta) -> dict[str, Any]:
 
 
 def with_tls(app: FastAPI, files: ServerFiles, *, loaded: bool = True) -> None:
-    app.state.settings = app.state.settings.model_copy(
+    app.state.runtime.settings = app.state.runtime.settings.model_copy(
         update={"tls_cert_file": files.cert, "tls_key_file": files.key}
     )
-    app.state.served_certificate = read_certificate(files.cert) if loaded else None
+    app.state.runtime.served_certificate = read_certificate(files.cert) if loaded else None
 
 
 def with_self_signed(app: FastAPI, *, remaining: timedelta) -> Path:
     """Serve a generated certificate with `remaining` left, and return its file."""
-    settings = app.state.settings.model_copy(update={"tls_self_signed": True})
-    app.state.settings = settings
+    settings = app.state.runtime.settings.model_copy(update={"tls_self_signed": True})
+    app.state.runtime.settings = settings
     now = datetime.now(UTC) - (SELF_SIGNED_VALIDITY - remaining)
     pair = ensure_self_signed(settings.data_dir / SELF_SIGNED_DIRECTORY, now)
-    app.state.served_certificate = pair.tls[1]
+    app.state.runtime.served_certificate = pair.tls[1]
     return pair.cert_file
 
 
@@ -271,7 +271,7 @@ async def test_a_generated_certificate_is_shown_with_its_file_and_a_browser_warn
 
     assert SELF_SIGNED_SOURCE in text and SUPPLIED_SOURCE not in text
     assert f'<dd class="mono">{cert_file}</dd>' in text
-    assert cert_file == started_app.state.settings.served_cert_file
+    assert cert_file == started_app.state.runtime.settings.served_cert_file
     assert BROWSER_WARNING in text and "tls_certificate_self_signed" in text
     assert read_certificate(cert_file).sha256_fingerprint in text
     assert "DNS:localhost" in text and "IP:127.0.0.1" in text

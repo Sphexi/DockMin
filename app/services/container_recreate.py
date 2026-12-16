@@ -97,6 +97,7 @@ from app.services.container_review import (
 )
 from app.services.containers import display_name, short_id
 from app.services.critical_sections import ShuttingDown
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import settled
 from app.services.image_bindings import observe_image
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -309,7 +310,7 @@ class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
         """Describe what a recreate of the container would do; write holders only."""
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "write"
         )
         if self._self_identity().protects_container(container_id):
@@ -428,7 +429,7 @@ class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
         ):
             raise ValueError("a rollback callback needs an automated recreate that verifies")
         audit.detail.update(note or {})
-        await self._admitted(actor, environment_id, container_id)
+        environment_id = await self._admitted(actor, environment_id, container_id)
         old_key = ResourceKey(environment_id, "container", container_id)
         holder = LockHolder(actor_of(actor), holder_label(actor), "recreate")
         async with (
@@ -534,7 +535,7 @@ class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
         Raises what recreate raises before it acts, and records the failure recreate would
         have recorded; a recreate that would go ahead records nothing.
         """
-        await self._admitted(actor, environment_id, container_id)
+        environment_id = await self._admitted(actor, environment_id, container_id)
         holder = LockHolder(actor_of(actor), holder_label(actor), "recreate")
         async with (
             AsyncExitStack() as held,
@@ -553,24 +554,27 @@ class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
             )
         current_audit().unchanged()
 
-    async def _admitted(self, actor: Acting, environment_id: int, container_id: str) -> None:
+    async def _admitted(
+        self, actor: Acting, environment_id: int, container_id: str
+    ) -> EnvironmentPass:
         audit = current_audit()
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
         old_key = ResourceKey(environment_id, "container", container_id)
         try:
-            await self._require_object(actor, old_key, "write")
+            checked = await self._require_object(actor, old_key, "write")
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
         if self._self_identity().protects_container(container_id):
             audit.reason = SELF_PROTECTED_REASON
             raise SelfProtected.container()
+        return checked
 
     async def _recorded_plan(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         container_id: str,
         expected_name: str,
         pull: bool,
@@ -614,7 +618,7 @@ class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
     async def _plan_recreate(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         container_id: str,
         expected_name: str,
         pull: bool,

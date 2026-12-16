@@ -9,32 +9,31 @@ from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind, StackRepository
 from app.scheduler.model import RunFailed
 from app.self_identity import SelfIdentitySource
-from app.services.assembly import (
-    build_access_services,
-    build_host_clients,
-    build_image_bindings,
-    build_image_services,
-    build_pull_credentials,
-    build_replaced_images,
-    build_stack_services,
-)
 from app.services.authorisation import Authoriser
 from app.services.container_actions import ContainerActionService
 from app.services.container_recreate import ContainerRecreateService
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import BindingPullCredentials
 from app.services.image_updates import ImageUpdateService
 from app.services.images import ImageActionService
 from app.services.object_inspector import EngineObjectInspector, HostClients
 from app.services.replaced_images import ReplacedImages
 from app.services.stacks import StackService
-from app.services.swarm_assembly import build_swarm_services
 from app.services.swarm_services import SwarmServiceActions
 from app.services.swarm_stack_actions import SwarmStackActions
 from app.services.swarm_stack_restart import SwarmStackRestart
 from app.subsystems.base import RunContext, SubsystemDeps
 from app.subsystems.selectors import SelectorKind, authorise_selector, parse_selector_text
+from app.wiring.access import build_access_services, build_host_clients, build_inspector
+from app.wiring.containers import build_container_actions, build_container_recreation
+from app.wiring.images import build_image_services, build_replaced_images
+from app.wiring.registries import build_image_bindings, build_pull_credentials
+from app.wiring.stacks import build_stack_services
+from app.wiring.swarm import build_swarm_services
 
 REGISTRY_RUNTIME_MISSING: Final = "registry_runtime_missing"
+
+
 REGISTRY_RUNTIME_MESSAGE: Final = "The registry runtime is not available."
 
 
@@ -88,19 +87,18 @@ def run_services(
         raise RunFailed(REGISTRY_RUNTIME_MISSING, REGISTRY_RUNTIME_MESSAGE)
     engine = copy.copy(deps.engine)
     engine.locks = context.locks
-    hosts = build_host_clients(context.db, deps.auth, engine)
-    inspector = EngineObjectInspector(hosts, poke=engine.refresher.poke)
+    inspector = build_inspector(context.db, deps.auth, engine)
+    hosts = inspector.hosts
     access = build_access_services(context.db, deps.auth, inspector, context.activity)
-    container_actions = ContainerActionService(
-        db=context.db,
-        database=deps.database,
-        authoriser=access.authoriser,
-        inspector=inspector,
-        locks=engine.locks,
-        controls=access.controls,
-        activity=context.activity,
-        clock=deps.auth.clock,
-        self_identity=self_identity,
+    container_actions = build_container_actions(
+        context.db,
+        deps.database,
+        deps.auth,
+        engine,
+        access,
+        inspector,
+        context.activity,
+        self_identity,
     )
     stack_service = None
     swarm_stack_actions = None
@@ -159,21 +157,17 @@ def run_services(
         inspector,
         context.activity,
     )
-    recreation = ContainerRecreateService(
-        db=context.db,
-        database=deps.database,
-        authoriser=access.authoriser,
-        inspector=inspector,
-        locks=engine.locks,
-        controls=access.controls,
-        activity=context.activity,
-        clock=deps.auth.clock,
-        credentials=build_pull_credentials(context.db, deps.auth, registries),
-        bindings=build_image_bindings(
-            context.db, deps.auth, access.authoriser, hosts, context.activity
-        ),
-        self_identity=self_identity,
-        sections=engine.sections,
+    recreation = build_container_recreation(
+        context.db,
+        deps.database,
+        deps.auth,
+        engine,
+        access,
+        inspector,
+        context.activity,
+        build_pull_credentials(context.db, deps.auth, registries),
+        build_image_bindings(context.db, deps.auth, access.authoriser, hosts, context.activity),
+        self_identity,
     )
     return RunServices(
         hosts,
@@ -196,7 +190,7 @@ def run_services(
 async def check_target(
     deps: SubsystemDeps,
     principal: Principal,
-    environment_id: int | None,
+    environment_id: EnvironmentPass | None,
     text: str,
     authoriser: Authoriser,
     allowed: frozenset[SelectorKind],

@@ -87,8 +87,8 @@ async def add_rule(
     selector: str = "web",
 ) -> tuple[int, int]:
     """Insert a rule and its job without starting anything; return the rule and job ids."""
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db, db.transaction():
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db, db.transaction():
         rule = await AutomationRuleRepository(db, clock).insert(
             name=name,
             subsystem=RESTARTER,
@@ -115,8 +115,8 @@ async def add_rule(
 
 async def add_runs(app: FastAPI, job_id: int, count: int) -> list[int]:
     ids: list[int] = []
-    async with app.state.database.session() as db:
-        runs = JobRunRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        runs = JobRunRepository(db, app.state.runtime.auth.clock)
         for _ in range(count):
             run = await runs.start(job_id, trigger="manual", scheduled_for=None)
             await runs.finish(run.id, outcome="success", reason=None, message=None, detail={})
@@ -302,11 +302,11 @@ async def test_a_dry_run_needs_no_digest_and_a_real_run_with_the_current_one_sta
     current = (await api.get(f"{BASE}/{rule}", headers=admin_headers)).json()["digest"]
 
     dry = await api.post(f"{BASE}/{rule}/run", json={"dry_run": True}, headers=admin_headers)
-    await app.state.scheduler.scheduler.idle()
+    await app.state.runtime.scheduler.scheduler.idle()
     real = await api.post(
         f"{BASE}/{rule}/run", json={"expected_digest": current}, headers=admin_headers
     )
-    await app.state.scheduler.scheduler.idle()
+    await app.state.runtime.scheduler.scheduler.idle()
 
     started = await rows(app, "SELECT id, trigger FROM job_run WHERE scheduled_job_id = ?", (job,))
     assert dry.status_code == real.status_code == 202

@@ -16,11 +16,12 @@ from app.compose_cli.binary import ComposeBinary
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.stack import StackRepository, StoredStack, VariableWrite
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients, start_stack_job
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import file_digest
-from app.services.swarm_assembly import SwarmServices, build_swarm_services
 from app.services.swarm_stack_plan import PlanLine
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import start_stack_job
+from app.wiring.swarm import SwarmServices, build_swarm_services
 from tests import stack_support
 from tests.access_support import ADMIN, ENV_A
 from tests.docker_engine.fake_engine import json_reply, split_version
@@ -219,7 +220,7 @@ async def run_job(
     who: Principal = ADMIN,
 ) -> Any:
     """Run `work` as a stack job of the caller and return the finished job view."""
-    job = start_stack_job(rig.app, who, ENV_A, kind, name, work, stack_kind="swarm")  # type: ignore[arg-type]
+    job = start_stack_job(rig.app_runtime, who, ENV_A, kind, name, work, stack_kind="swarm")  # type: ignore[arg-type]
     return await wait_job(rig, who, job)
 
 

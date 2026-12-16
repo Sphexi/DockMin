@@ -61,7 +61,7 @@ async def make_set(
 async def bind(
     world: World, set_id: int | None, reference: str, environment_id: int | None = None
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await bind_image(db, set_id, environment_id or world.remote_id, reference)
 
 

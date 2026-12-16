@@ -32,6 +32,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.container_actions import FORCEABLE_STATES
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_files import (
     HELPER_NAME_PREFIX,
@@ -335,7 +336,7 @@ class VolumeExportService:
         SelfProtected and VolumeExportRefused for a volume that cannot be exported.
         """
         require_administrator(actor)
-        volume = await self._readable(actor, environment_id, name)
+        environment_id, volume = await self._readable(actor, environment_id, name)
         self._refuse_protected(environment_id, volume)
         self._refuse_unsupported(volume)
         environment = await self._hosts.environment(environment_id)
@@ -408,7 +409,7 @@ class VolumeExportService:
         audit = current_audit()
         require_administrator(actor)
         try:
-            volume = await self._readable(actor, environment_id, name)
+            environment_id, volume = await self._readable(actor, environment_id, name)
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
@@ -439,7 +440,7 @@ class VolumeExportService:
     async def _prepare(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         expected_created_at: str,
         reviewed_image: str | None,
@@ -606,15 +607,19 @@ class VolumeExportService:
                 exc_info=error,
             )
 
-    async def _readable(self, actor: Principal, environment_id: int, name: str) -> Volume:
+    async def _readable(
+        self, actor: Principal, environment_id: int, name: str
+    ) -> tuple[EnvironmentPass, Volume]:
         if VOLUME_OR_NETWORK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "volume", name), "read"
         )
-        return await self._inspector.volume(environment_id, name)
+        return environment_id, await self._inspector.volume(environment_id, name)
 
-    async def _load(self, environment_id: int, name: str) -> tuple[Volume, EngineClient]:
+    async def _load(
+        self, environment_id: EnvironmentPass, name: str
+    ) -> tuple[Volume, EngineClient]:
         audit = current_audit()
         try:
             volume = await self._inspector.volume(environment_id, name)

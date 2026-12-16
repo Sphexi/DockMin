@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, StackServices, start_stack_job
+from app.runtime import runtime_of
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.object_locks import ObjectBusy
 from app.services.pull_credentials import CredentialChoice
@@ -33,27 +33,21 @@ from app.services.stack_import import (
     UnlockFailed,
     UnlockLimited,
 )
-from app.services.stack_import_assembly import StackImports
 from app.services.stack_import_plan import ImportChoices
 from app.services.stack_jobs import TooManyStackJobs
 from app.services.volume_views import VolumeNameInUse
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.image_helpers import credential_choice_of
-from app.web.object_pages import (
-    Failure,
-    busy_message,
-    page_response,
-    problem_page,
-    redirect,
-    route,
-)
+from app.web.object_pages import Failure, busy_message, page_response, problem_page, redirect, route
 from app.web.problems import unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.restore_upload import read_archive_upload
 from app.web.stack_pages import OfferChoice
 from app.web.stack_routes import problem_of
 from app.web.swarm_routes import swarm_router
+from app.wiring.providers.hosts import Environments, StackImports, Stacks
+from app.wiring.stacks import StackServices, start_stack_job
 
 UPLOAD_ID_PATTERN: Final = re.compile(r"[0-9a-f]{32}")
 FIELD: Final = re.compile(
@@ -638,7 +632,7 @@ def _deploy(
     try:
         if names.kind == "compose":
             job_id = start_stack_job(
-                request.app,
+                runtime_of(request),
                 actor,
                 environment_id,
                 "create",
@@ -654,7 +648,7 @@ def _deploy(
             )
         else:
             job_id = start_stack_job(
-                request.app,
+                runtime_of(request),
                 actor,
                 environment_id,
                 "create",

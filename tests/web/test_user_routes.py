@@ -171,7 +171,7 @@ class TestLiftingALockout:
     async def test_an_administrator_lifts_the_lock_so_the_user_can_sign_in_and_the_lift_is_recorded(
         self, started_app: FastAPI, admin_client: AsyncClient, browsers: Browsers
     ) -> None:
-        await lock_out(started_app.state.database, "username", STANDARD_USERNAME)
+        await lock_out(started_app.state.runtime.database, "username", STANDARD_USERNAME)
         user = browsers.open()
         blocked = await user.post(
             "/login", data=csrf_form(user, username=STANDARD_USERNAME, password=STANDARD_PASSWORD)

@@ -26,9 +26,9 @@ from app.db.repositories.activity_event import ActivityFilter
 from app.db.repositories.pagination import MAX_PAGE_SIZE, MAX_ROW_ID, InvalidCursorError
 from app.logging import REQUEST_ID_PATTERN, REQUEST_ID_RULE
 from app.services.activity_log import ActivityEventView
-from app.services.assembly import ActivityLog
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.guards import require_administrator
+from app.wiring.providers.instance import ActivityLog
 
 router = ApiRouter(prefix="/api/v1/activity", tags=["activity"])
 

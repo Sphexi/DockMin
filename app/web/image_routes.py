@@ -14,13 +14,7 @@ from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.logging import get_logger
-from app.services.assembly import (
-    Environments,
-    Images,
-    ImageServices,
-    start_pull_job,
-    start_push_job,
-)
+from app.runtime import runtime_of
 from app.services.container_actions import MAX_BATCH, BusyView, EngineRefused
 from app.services.image_bindings import (
     MAX_REAP,
@@ -53,11 +47,7 @@ from app.services.image_views import (
 )
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
-from app.services.pull_credentials import (
-    CHOICE_FIELD,
-    SeenBinding,
-    SeenState,
-)
+from app.services.pull_credentials import CHOICE_FIELD, SeenBinding, SeenState
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.web.flash import Flash
 from app.web.identifiers import PathId
@@ -79,6 +69,8 @@ from app.web.registry_providers import CATALOGUE
 from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.images import ImageServices, start_pull_job, start_push_job
+from app.wiring.providers.hosts import Environments, Images
 
 TABS_REGION: Final = Region("image-tabs", "outerHTML")
 
@@ -556,7 +548,7 @@ async def start_pull(
         plan = await images.actions.prepare_pull(
             actor, environment_id, reference, credential_choice_of(credential_choice)
         )
-        job_id = start_pull_job(request.app, actor, environment_id, plan)
+        job_id = start_pull_job(runtime_of(request), actor, environment_id, plan)
     except ValidationFailed as invalid:
         return await again(400, fields=invalid.fields)
     except CredentialSetUnavailable as refused:
@@ -1400,7 +1392,7 @@ async def start_push(
         plan = await images.actions.prepare_push(
             actor, environment_id, image_id, reference, credential_choice_of(credential_choice)
         )
-        job_id = start_push_job(request.app, actor, environment_id, plan)
+        job_id = start_push_job(runtime_of(request), actor, environment_id, plan)
     except ValidationFailed as invalid:
         return await again(400, fields=invalid.fields)
     except CredentialSetUnavailable as refused:

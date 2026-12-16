@@ -3,9 +3,9 @@
 import pytest
 
 from app.auth.errors import ResourceNotFound, SelfProtected, ValidationFailed
-from app.services.assembly import VolumeServices, build_volume_services
 from app.services.container_actions import MAX_BATCH
 from app.services.volume_views import VolumeBatchEntry, VolumeBatchTarget, VolumePruneTarget
+from app.wiring.volumes import VolumeServices, build_volume_services
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.docker_engine.container_engine import ContainerEngine
 from tests.object_support import add_container, rows_of, volume_mount

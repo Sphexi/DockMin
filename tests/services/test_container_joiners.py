@@ -4,12 +4,14 @@ from typing import Any
 
 import pytest
 
+from app.auth.errors import ResourceNotFound
 from app.services.access import ResourceKey
 from app.services.network_joiners import MAX_JOINER_CHAIN
 from tests.access_support import ADMIN, ENV_A, STANDARD, container_id, control
 from tests.access_support import container_key as container_key_of
 from tests.auth_support import STANDARD_ID
 from tests.docker_engine.container_engine import ContainerEngine
+from tests.environment_passes import passed
 from tests.environment_support import activity_rows
 from tests.provisioning_support import IMAGE, OLD, old_body, seed_recreatable
 from tests.services.conftest import ContainerRig
@@ -66,7 +68,7 @@ def chain(rig: ContainerRig, host: ContainerEngine) -> ContainerEngine:
 async def test_a_preview_names_each_joiner_with_what_will_be_done_to_it(
     rig: ContainerRig, chain: ContainerEngine
 ) -> None:
-    preview = await rig.services.joiners.preview(ADMIN, ENV_A, OLD, "web")
+    preview = await rig.services.joiners.preview(ADMIN, passed(ENV_A), OLD, "web")
 
     assert {(item.name, item.action) for item in preview.joiners} == {
         ("by-id", "recreate"),
@@ -82,7 +84,7 @@ async def test_a_preview_names_each_joiner_with_what_will_be_done_to_it(
 async def test_a_recreate_follows_the_chain_and_reports_each_joiner(
     rig: ContainerRig, chain: ContainerEngine
 ) -> None:
-    preview = await rig.services.joiners.preview(ADMIN, ENV_A, OLD, "web")
+    preview = await rig.services.joiners.preview(ADMIN, passed(ENV_A), OLD, "web")
 
     outcome, report = await rig.services.joiners.recreate(
         ADMIN, ENV_A, OLD, expected_name="web", confirmed=preview.confirmed_ids
@@ -106,7 +108,7 @@ async def test_a_recreate_follows_the_chain_and_reports_each_joiner(
 async def test_a_joiner_that_appeared_after_the_confirmation_is_reported_and_left_alone(
     rig: ContainerRig, chain: ContainerEngine
 ) -> None:
-    preview = await rig.services.joiners.preview(ADMIN, ENV_A, OLD, "web")
+    preview = await rig.services.joiners.preview(ADMIN, passed(ENV_A), OLD, "web")
     add_joiner(chain, LATE, "late", f"container:{OLD}")
     add_joiner(chain, container_id(0xCA), "late-name", "container:web")
 
@@ -138,7 +140,7 @@ async def test_a_user_names_and_changes_only_what_the_user_may(
     await control(rig.access, container_key_of(0xC7), public=True, level="read")
     await control(rig.access, container_key_of(0xC8), administrators_only=True)
 
-    preview = await rig.services.joiners.preview(STANDARD, ENV_A, OLD, "web")
+    preview = await rig.services.joiners.preview(STANDARD, passed(ENV_A), OLD, "web")
     _, report = await rig.services.joiners.recreate(
         STANDARD, ENV_A, OLD, expected_name="web", confirmed=preview.confirmed_ids
     )
@@ -169,7 +171,7 @@ async def test_a_chain_past_the_limit_is_followed_to_the_limit_and_the_rest_are_
     for number in range(MAX_JOINER_CHAIN + extra):
         add_joiner(host, container_id(0x3000 + number), f"n{number:03d}", "container:web")
 
-    preview = await rig.services.joiners.preview(ADMIN, ENV_A, OLD, "web")
+    preview = await rig.services.joiners.preview(ADMIN, passed(ENV_A), OLD, "web")
     _, report = await rig.services.joiners.recreate(
         ADMIN, ENV_A, OLD, expected_name="web", confirmed=None
     )
@@ -191,3 +193,15 @@ async def test_a_recreate_stands_automation_back_from_the_new_container_as_well_
 
     assert (OLD, "recreate") in noted
     assert (outcome.new_id, "recreate") in noted
+
+
+@pytest.mark.usefixtures("no_grants")
+async def test_a_recreate_in_an_unseen_environment_is_not_found_without_contacting_the_host(
+    rig: ContainerRig, host: ContainerEngine
+) -> None:
+    with pytest.raises(ResourceNotFound):
+        await rig.services.joiners.recreate(
+            STANDARD, ENV_A, OLD, expected_name="web", confirmed=None
+        )
+
+    assert host.requests == []

@@ -27,6 +27,7 @@ from app.registry_client.references import ImageReference, ReferenceInvalid, par
 from app.registry_client.tags import TagClient, TagListFailed
 from app.self_identity import SelfIdentity, SelfIdentitySource
 from app.services.activity import ActivityRecorder, Arguments, audited, current_audit
+from app.services.authorisation import administrator_pass
 from app.services.containers import display_name, short_id
 from app.services.guards import require_administrator
 from app.services.image_bindings import CredentialOffer, ImageBindingService
@@ -599,9 +600,10 @@ class InstanceService:
         if refusal is not None:
             audit.reason = refusal
             raise RestartRefused(refusal)
-        environment_id = identity.restartable_via
+        home_id = identity.restartable_via
         container_id = identity.container_id
-        assert environment_id is not None and container_id is not None
+        assert home_id is not None and container_id is not None
+        environment_id = administrator_pass(actor, home_id)
         try:
             inspected = await self._inspector.inspect(environment_id, container_id)
             client = await self._hosts.client(environment_id)
@@ -655,7 +657,7 @@ class InstanceService:
             raise RuntimeError("the service was built without update support")
         return self._update
 
-    async def _eligible(self, identity: SelfIdentity) -> tuple[OwnContainer, int]:
+    async def _eligible(self, actor: Principal, identity: SelfIdentity) -> tuple[OwnContainer, int]:
         """Apply every refusal and return the own container with the environment it is read in."""
         support = self._update_support()
         refusal = update_refusal(identity, self._gate)
@@ -663,9 +665,10 @@ class InstanceService:
             raise UpdateRefused(refusal)
         if await self._update_running():
             raise UpdateRefused("update_in_progress")
-        environment_id = identity.restartable_via
+        home_id = identity.restartable_via
         container_id = identity.container_id
-        assert environment_id is not None and container_id is not None
+        assert home_id is not None and container_id is not None
+        environment_id = administrator_pass(actor, home_id)
         try:
             environment = await self._hosts.environment(environment_id)
             client = await self._hosts.client(environment_id)
@@ -687,7 +690,7 @@ class InstanceService:
         own: OwnContainer | None = None
         environment_id: int | None = None
         try:
-            own, environment_id = await self._eligible(identity)
+            own, environment_id = await self._eligible(actor, identity)
         except UpdateRefused as error:
             refusal = error
         except EnvironmentUnavailable:
@@ -749,7 +752,7 @@ class InstanceService:
         """
         require_administrator(actor)
         support = self._update_support()
-        own, environment_id = await self._eligible(self._identity())
+        own, environment_id = await self._eligible(actor, self._identity())
         reference = own.reference
         version = product_version()
         with support.checks.request(actor.user_id):
@@ -867,7 +870,7 @@ class InstanceService:
         """
         require_administrator(actor)
         support = self._update_support()
-        own, environment_id = await self._eligible(self._identity())
+        own, environment_id = await self._eligible(actor, self._identity())
         references = self._references_of(own, target_tag)
         with support.checks.request(actor.user_id):
             digest, helper_digest = await self._digests(actor, environment_id, references, choice)
@@ -910,7 +913,7 @@ class InstanceService:
         try:
             async with dispatcher.single_flight():
                 try:
-                    own, environment_id = await self._eligible(self._identity())
+                    own, environment_id = await self._eligible(actor, self._identity())
                     stale = (
                         review.boot_id != self._boot.boot_id
                         or review.container_id != own.container_id

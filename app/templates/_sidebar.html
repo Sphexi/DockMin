@@ -105,7 +105,7 @@
       {% endcall %}
       {% endif %}
 
-      {% if request.app.state.settings.development_checks %}
+      {% if request.app.state.runtime.settings.development_checks %}
       <li>
         <ul class="nav__list">
           {{ link("ui-kit", "circle-help", "UI kit", route_path("ui_kit")) }}

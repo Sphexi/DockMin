@@ -16,14 +16,10 @@ from app.auth.dependencies import (
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import InvalidCursorError, Page
+from app.runtime import runtime_of
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import ActivityLog, Environments, EnvironmentServices, Overview
 from app.services.environment_connector import ConnectionTestFailed, ConnectionTestReport
-from app.services.environment_deletion import (
-    DELETION_JOB,
-    RESULT_FLAG,
-    start_environment_deletion,
-)
+from app.services.environment_deletion import DELETION_JOB, RESULT_FLAG, start_environment_deletion
 from app.services.environment_overview import EnvironmentOverview
 from app.services.environments import (
     MAX_BATCH,
@@ -35,7 +31,7 @@ from app.services.environments import (
     local_socket_endpoint,
     local_socket_state,
 )
-from app.services.image_jobs import ImageJobRegistry, TooManyJobs
+from app.services.image_jobs import TooManyJobs
 from app.services.navigation import load_navigation_environment
 from app.web.activity_routes import build_activity_panel
 from app.web.flash import Flash
@@ -53,9 +49,12 @@ from app.web.object_pages import (
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.results import ResultStore, result_path, show_result
+from app.web.results import result_path, show_result
 from app.web.sidebar import snapshot_pokes
 from app.web.templating import is_htmx_request, render_fragment, render_page, render_partial
+from app.wiring.environments import EnvironmentServices, environment_deletion_host
+from app.wiring.providers.hosts import Environments, Overview
+from app.wiring.providers.instance import ActivityLog
 
 router = APIRouter(prefix="/environments", dependencies=[Depends(require_user)])
 
@@ -683,13 +682,15 @@ async def delete_environments(
 def _start_deletion(
     request: Request, actor: Principal, ids: list[int], expected_names: dict[int, str]
 ) -> Response:
-    results: ResultStore = request.app.state.results
+    results = runtime_of(request).results
 
     def keep(result: BatchDeleteResult) -> str:
         return results.put(actor.user_id, DELETE_RESULT_TEMPLATE, {"result": result})
 
     try:
-        job_id = start_environment_deletion(request.app, actor, ids, expected_names, keep=keep)
+        job_id = start_environment_deletion(
+            environment_deletion_host(runtime_of(request)), actor, ids, expected_names, keep=keep
+        )
     except TooManyJobs as refused:
         return problem_page(
             request,
@@ -710,7 +711,7 @@ def _start_deletion(
 )
 async def deletion_job(request: Request, actor: CurrentAdministrator, job_id: JobId) -> Response:
     """Show the progress of a deletion; only the administrator who started it may see it."""
-    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
+    jobs = runtime_of(request).require_engine().image_jobs
     job = jobs.view(job_id, actor)
     if job.kind != DELETION_JOB or job.owner_user_id != actor.user_id:
         raise ResourceNotFound("not found")
@@ -783,7 +784,7 @@ async def environment_navigation_counts(
     pokes = snapshot_pokes(request)
     if pokes is not None:
         await pokes.wait_settled(environment_id, COUNTS_WAIT_SECONDS)
-    async with request.app.state.database.session() as db:
+    async with runtime_of(request).require_database().session() as db:
         environment = await load_navigation_environment(db, actor, environment_id)
     if environment is None:
         raise ResourceNotFound("not found")

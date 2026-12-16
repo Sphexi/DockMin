@@ -70,12 +70,12 @@ class HookFactory:
 
     def __init__(self, app: FastAPI) -> None:
         self._app = app
-        self._clock = app.state.auth.clock
+        self._clock = app.state.runtime.auth.clock
 
     async def environment(self) -> int:
         number = next(_numbers)
         name = f"hook-host-{number}"
-        async with self._app.state.database.session() as db:
+        async with self._app.state.runtime.database.session() as db:
             await db.execute(
                 "INSERT INTO environment (name, connection_kind, socket_path, created_at, "
                 "updated_at) VALUES (?, 'unix_socket', ?, ?, ?)",
@@ -87,7 +87,7 @@ class HookFactory:
 
     async def owner(self, *, role: str = "administrator") -> int:
         number = next(_numbers)
-        async with self._app.state.database.session() as db:
+        async with self._app.state.runtime.database.session() as db:
             user = await UserRepository(db, self._clock).create(
                 f"hook-owner-{number}",
                 OWNER_PASSWORD_HASH,
@@ -106,7 +106,7 @@ class HookFactory:
     ) -> Hook:
         owner = await self.owner() if owner_id is None else owner_id
         value, prefix = fresh_token()
-        async with self._app.state.database.session() as db, db.transaction():
+        async with self._app.state.runtime.database.session() as db, db.transaction():
             rule = await AutomationRuleRepository(db, self._clock).insert(
                 name=f"hook-{next(_numbers)}",
                 subsystem=WEBHOOK_SUBSYSTEM,
@@ -136,11 +136,11 @@ class HookFactory:
         return self._app
 
     async def sql(self, statement: str, params: tuple[Any, ...] = ()) -> None:
-        async with self._app.state.database.session() as db:
+        async with self._app.state.runtime.database.session() as db:
             await db.execute(statement, params)
 
     async def revoke(self, hook: Hook) -> None:
-        async with self._app.state.database.session() as db, db.transaction():
+        async with self._app.state.runtime.database.session() as db, db.transaction():
             revoked = await WebhookRepository(db, self._clock).revoke(
                 hook.rule_id, expected_prefix=hook.prefix, reason="manual"
             )
@@ -149,7 +149,7 @@ class HookFactory:
     async def rotate(self, hook: Hook) -> Hook:
         """Replace the token and return the hook holding the new one."""
         value, prefix = fresh_token()
-        async with self._app.state.database.session() as db, db.transaction():
+        async with self._app.state.runtime.database.session() as db, db.transaction():
             rotated = await WebhookRepository(db, self._clock).rotate(
                 hook.rule_id,
                 expected_prefix=hook.prefix,
@@ -163,13 +163,13 @@ class HookFactory:
         await self.sql("DELETE FROM automation_rule WHERE id = ?", (hook.rule_id,))
 
     async def webhook_row(self, hook: Hook) -> dict[str, Any]:
-        async with self._app.state.database.session() as db:
+        async with self._app.state.runtime.database.session() as db:
             row = await db.fetch_one("SELECT * FROM webhook WHERE rule_id = ?", (hook.rule_id,))
         assert row is not None
         return dict(row)
 
     async def job_row(self, hook: Hook) -> dict[str, Any]:
-        async with self._app.state.database.session() as db:
+        async with self._app.state.runtime.database.session() as db:
             row = await db.fetch_one("SELECT * FROM scheduled_job WHERE id = ?", (hook.job_id,))
         assert row is not None
         return dict(row)

@@ -25,8 +25,8 @@ RESULT_TOKEN = "A" * 32
 
 
 async def give_history(world: World, environment_id: int, count: int = EVENTS) -> None:
-    world.app.state.engine.detach_batch = 1
-    async with world.app.state.database.session() as db:
+    world.app.state.runtime.engine.detach_batch = 1
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) "
             "INSERT INTO activity_event (category, actor_type, actor_user_id, environment_id, "
@@ -51,7 +51,7 @@ def job_of(response: Response) -> str:
 
 
 async def settle(world: World, job_id: str) -> None:
-    task = world.app.state.engine.image_jobs._jobs[job_id].task
+    task = world.app.state.runtime.engine.image_jobs._jobs[job_id].task
     done, _ = await asyncio.wait({task}, timeout=WAIT_SECONDS)
     assert done, "the job did not finish"
 
@@ -111,7 +111,7 @@ async def test_a_long_history_is_deleted_by_a_job_whose_page_leads_to_the_result
 async def test_a_running_deletion_shows_its_progress_and_its_poll_opens_the_result(
     admin_client: AsyncClient, world: World
 ) -> None:
-    jobs = world.app.state.engine.image_jobs
+    jobs = world.app.state.runtime.engine.image_jobs
     release = asyncio.Event()
 
     async def run(progress: JobProgress) -> JobResult:
@@ -152,7 +152,7 @@ async def test_a_deletion_over_the_job_limit_is_refused_and_changes_nothing(
         await release.wait()
         return JobResult("done")
 
-    jobs = world.app.state.engine.image_jobs
+    jobs = world.app.state.runtime.engine.image_jobs
     held = [jobs.start("onboarding_review", ADMIN, world.local_id, "x", run) for _ in range(2)]
 
     refused = await post_delete(admin_client, (world.down_id, DOWN_NAME))
@@ -175,7 +175,7 @@ async def test_a_shutdown_ends_the_job_between_batches_with_one_failure_row(
     admin_client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await give_history(world, world.down_id)
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     moved = asyncio.Event()
     on_items = JobProgress.on_items
 

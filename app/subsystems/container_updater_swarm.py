@@ -63,14 +63,7 @@ from app.subsystems.container_updater import (
     check_failure,
     credential_refusals,
 )
-from app.subsystems.run_services import REGISTRY_RUNTIME_MESSAGE, REGISTRY_RUNTIME_MISSING
-from app.subsystems.selectors import (
-    Selector,
-    ServiceTarget,
-    StackLookup,
-    StackTarget,
-    find_service,
-)
+from app.subsystems.selectors import Selector, ServiceTarget, StackLookup, StackTarget, find_service
 from app.subsystems.updater_holds import (
     REFRESH_REFUSED_FOR_GOOD,
     REFRESHED_ACTION,
@@ -80,6 +73,7 @@ from app.subsystems.updater_holds import (
     STACK_REFUSED_FOR_GOOD,
 )
 from app.subsystems.updater_targets import TARGET_MISSING
+from app.wiring.runs import REGISTRY_RUNTIME_MESSAGE, REGISTRY_RUNTIME_MISSING
 
 ROLLED_BACK_ACTION: Final = "service_rolled_back"
 REFRESH_INTERVAL: Final = timedelta(hours=6)

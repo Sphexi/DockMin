@@ -100,9 +100,9 @@ async def targets(swarm_stacks_world: World) -> Targets:
         ("swarm", swarm_stacks_world.remote_id, "Shop"),
     )
     seeded: Targets = {}
-    async with app.state.database.session() as db:
-        stacks = StackRepository(db, app.state.engine.vault, app.state.auth.clock)
-        controls = ResourceControlRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        stacks = StackRepository(db, app.state.runtime.engine.vault, app.state.runtime.auth.clock)
+        controls = ResourceControlRepository(db, app.state.runtime.auth.clock)
         for kind, environment_id, name in placed:
             _, ids = await add_stack(
                 stacks,
@@ -164,7 +164,7 @@ async def _reveals_used(world: World) -> int:
 
 
 async def _leaks(world: World, log_stream: io.StringIO, *responses: Response) -> list[str]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         places = {"activity": await activity_text(db), "log": log_stream.getvalue()}
     for number, response in enumerate(responses):
         places[f"headers of response {number}"] = str(sorted(response.headers.items()))
@@ -173,7 +173,7 @@ async def _leaks(world: World, log_stream: io.StringIO, *responses: Response) ->
 
 
 async def _run(world: World, sql: str, *params: object) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(sql, params)
 
 

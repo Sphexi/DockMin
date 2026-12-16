@@ -13,6 +13,7 @@ from starlette.responses import Response
 from app.auth.bearer import is_bearer_request
 from app.config import Settings
 from app.paths import HOOKS_PATH
+from app.runtime import runtime_of
 
 # The __Host- prefix makes a browser refuse a copy set by a sibling subdomain or over plaintext. It
 # requires the Secure attribute, so a deployment that disables Secure falls back to the bare name.
@@ -93,8 +94,7 @@ def new_token() -> str:
 
 
 def _settings(connection: HTTPConnection) -> Settings:
-    settings: Settings = connection.app.state.settings
-    return settings
+    return runtime_of(connection).settings
 
 
 def csrf_token(request: Request) -> str:

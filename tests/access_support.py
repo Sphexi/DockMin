@@ -17,13 +17,9 @@ from app.db.repositories.resource_control import (
     ResourceType,
 )
 from app.db.repositories.user import UserRepository
-from app.services.access import (
-    COMPOSE_PROJECT_LABEL,
-    SWARM_NAMESPACE_LABEL,
-    ResourceKey,
-)
-from app.services.assembly import AccessServices
+from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_NAMESPACE_LABEL, ResourceKey
 from app.services.resource_controls import ControlSpec, ControlView, control_digest
+from app.wiring.access import AccessServices
 from tests.auth_support import ADMIN_ID, ADMIN_USERNAME, STANDARD_ID, STANDARD_USERNAME
 from tests.db.helpers import CREATED_AT, PASSWORD_HASH, at
 

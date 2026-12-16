@@ -5,13 +5,13 @@ from typing import Annotated, Final, Literal
 
 from fastapi import Depends
 
-from app.services.assembly import get_engine_runtime
 from app.services.engine_setup import EngineRuntime
 from app.services.host_read_stash import TOKEN, HostReadStash
 from app.services.stack_document import ComposeDocumentRejected, decode_file
 from app.services.stack_host_read import HostReadReport
 from app.services.stack_read_result import HostReadResult, NeedsFile, ReadFile, mask_secret_values
 from app.web.stack_pages import FileRow, FormState, VariableRow, padded, padded_files
+from app.wiring.providers.request import get_engine_runtime
 
 __all__ = [
     "TOKEN",

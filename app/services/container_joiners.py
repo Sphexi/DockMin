@@ -7,6 +7,7 @@ from functools import partial
 from typing import Final, Literal
 
 from app.auth.errors import ProductError
+from app.auth.principal import Principal
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.job_run import is_reason
 from app.docker_engine.client import EngineClient
@@ -17,6 +18,7 @@ from app.scheduler.model import RunSkipped, reason_of
 from app.services.access import COMPOSE_PROJECT_LABEL
 from app.services.acting import Acting, AutomationAuthority, actor_of
 from app.services.activity import ActivityRecorder
+from app.services.authorisation import Authoriser
 from app.services.container_actions import (
     NOT_CONFIRMED,
     WAIT_EXPIRED,
@@ -28,6 +30,7 @@ from app.services.container_provisioning import ProvisionFeed, RecreateFailed, V
 from app.services.container_recreate import ContainerRecreateService
 from app.services.container_review import RecreateOutcome
 from app.services.container_rollbacks import record_rollback
+from app.services.environment_pass import EnvironmentPass
 from app.services.network_joiners import (
     CONTAINER_MODE,
     MAX_JOINER_CHAIN,
@@ -513,11 +516,13 @@ class ContainerJoinerService:
     def __init__(
         self,
         *,
+        authoriser: Authoriser,
         hosts: HostClients,
         recreation: ContainerRecreateService,
         actions: ContainerActionService,
         activity: ActivityRecorder,
     ) -> None:
+        self._authoriser = authoriser
         self._hosts = hosts
         self._recreation = recreation
         self._actions = actions
@@ -525,13 +530,17 @@ class ContainerJoinerService:
 
     async def follower(
         self,
-        actor: Acting,
+        actor: Principal,
         environment_id: int,
         *,
         confirmed: Collection[str] | None = None,
         note: Mapping[str, DetailValue] | None = None,
     ) -> JoinerFollower:
-        """Return a follower acting as the actor on the environment's host."""
+        """Return a follower acting as the actor on the environment's host.
+
+        ResourceNotFound unless the actor may see the environment, before the host is contacted.
+        """
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         return JoinerFollower(
             actor=actor,
             environment_id=environment_id,
@@ -547,7 +556,7 @@ class ContainerJoinerService:
 
     async def recreate(
         self,
-        actor: Acting,
+        actor: Principal,
         environment_id: int,
         container_id: str,
         *,
@@ -575,7 +584,7 @@ class ContainerJoinerService:
         return outcome, await follower.follow(outcome)
 
     async def preview(
-        self, actor: Acting, environment_id: int, container_id: str, name: str
+        self, actor: Principal, environment_id: EnvironmentPass, container_id: str, name: str
     ) -> JoinerPreview:
         """Name the chain a recreate of the container would follow."""
         client = await self._hosts.client(environment_id)

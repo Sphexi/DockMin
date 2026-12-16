@@ -68,8 +68,8 @@ async def add_rule_job(
     **job_state: str | int | None,
 ) -> tuple[int, int]:
     """Insert an enabled rule and its job, then apply the given job columns; return both ids."""
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db, db.transaction():
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db, db.transaction():
         rule = await AutomationRuleRepository(db, clock).insert(
             name=name,
             subsystem=subsystem,
@@ -99,9 +99,9 @@ async def add_rule_job(
 async def seed(world: World) -> Seed:
     app = world.app
     rule_id, job_id = await add_rule_job(app, world, RULE_NAME)
-    clock = app.state.auth.clock
+    clock = app.state.runtime.auth.clock
     run_ids: list[int] = []
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         runs = JobRunRepository(db, clock)
         for index in range(3):
             run = await runs.start(job_id, trigger="schedule", scheduled_for=None)
@@ -326,12 +326,12 @@ async def test_run_now_opens_the_new_run_and_a_dry_run_is_offered_only_where_sup
         data=await reviewed_run_data(admin_client, f"{path}/run"),
         follow_redirects=False,
     )
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     shown = await admin_client.get(started.headers["location"])
     dry = await admin_client.post(
         f"{path}/run", data=csrf_form(admin_client, dry_run="yes"), follow_redirects=True
     )
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     supported_page = (await admin_client.get(path)).text
     unsupported_page = (await admin_client.get(f"/jobs/{seed.refresher_job_id}")).text
 
@@ -365,7 +365,7 @@ async def test_a_run_that_cannot_start_is_a_conflict_that_says_why_and_the_page_
     from_htmx = await admin_client.post(
         f"{path}/run", data=reviewed, headers={"HX-Request": "true"}
     )
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
 
     assert refused.status_code == 409
     assert "The subsystem is disabled." in refused.text
@@ -428,8 +428,8 @@ async def test_a_job_the_scheduler_gave_up_on_shows_why_on_the_list_and_on_its_p
 ) -> None:
     app = world.app
     _, job_id = await add_rule_job(app, world, "broken", next_run_at=None)
-    async with app.state.database.session() as db:
-        clock = app.state.auth.clock
+    async with app.state.runtime.database.session() as db:
+        clock = app.state.runtime.auth.clock
         job = await ScheduledJobRepository(db, clock).get(job_id)
         assert job is not None
         await record_unscheduled(db, clock, job, "schedule_invalid")
@@ -530,16 +530,16 @@ NOSCRIPT_REFRESH = "5"
 
 
 async def start_run(app: FastAPI, job_id: int) -> int:
-    async with app.state.database.session() as db:
-        run = await JobRunRepository(db, app.state.auth.clock).start(
+    async with app.state.runtime.database.session() as db:
+        run = await JobRunRepository(db, app.state.runtime.auth.clock).start(
             job_id, trigger="schedule", scheduled_for=None
         )
     return run.id
 
 
 async def finish_run(app: FastAPI, run_id: int) -> None:
-    async with app.state.database.session() as db:
-        await JobRunRepository(db, app.state.auth.clock).finish(
+    async with app.state.runtime.database.session() as db:
+        await JobRunRepository(db, app.state.runtime.auth.clock).finish(
             run_id, outcome="success", reason=None, message=None, detail={}
         )
 

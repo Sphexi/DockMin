@@ -14,14 +14,8 @@ from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import ActivityLog, Environments, Jobs, JobServices
 from app.services.automation_rules import PanelRules
-from app.services.container_logs import (
-    DEFAULT_PAGE_TAIL,
-    MAX_FILTER_CHARS,
-    MAX_PAGE_TAIL,
-    LogQuery,
-)
+from app.services.container_logs import DEFAULT_PAGE_TAIL, MAX_FILTER_CHARS, MAX_PAGE_TAIL, LogQuery
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
     ALLOWED_LOG_OPTION_KEYS,
@@ -29,20 +23,13 @@ from app.services.container_restrictions import (
     option_label,
 )
 from app.services.environments import EnvironmentSummary
-from app.services.host_objects import (
-    DEFAULT_PAGE_SIZE,
-)
+from app.services.host_objects import DEFAULT_PAGE_SIZE
 from app.services.image_bindings import CredentialOffer
 from app.services.object_locks import ObjectBusy, TooManyStreams
-from app.services.pull_credentials import (
-    CHOICE_FIELD,
-    CredentialChoice,
-    CredentialChoiceRequired,
-)
+from app.services.pull_credentials import CHOICE_FIELD, CredentialChoice, CredentialChoiceRequired
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL
 from app.services.service_spec import ROW_CAPS, ROW_PREFIX, SCALAR_FIELDS
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_service_queries import MODE_FILTERS
 from app.services.swarm_service_views import (
     RestrictedService,
@@ -116,6 +103,10 @@ from app.web.swarm_routes import (
     whole_number,
 )
 from app.web.templating import is_htmx_request, render_fragment
+from app.wiring.automation import JobServices
+from app.wiring.providers.hosts import Environments, Swarm
+from app.wiring.providers.instance import ActivityLog, Jobs
+from app.wiring.swarm import SwarmServices
 
 CHOICE_MAX: Final = 32
 MAX_FORM_FIELDS: Final = 2500
@@ -361,10 +352,11 @@ async def _form_response(
     editing = service_id is not None
     try:
         if service_id is None:
-            await swarm.services.create_offer(actor, environment_id)
+            checked = await swarm.services.create_offer(actor, environment_id)
             offered = None
         else:
             offered = await swarm.services.edit_offer(actor, environment_id, service_id)
+            checked = offered.environment_id
     except UNAVAILABLE as unavailable:
         return unavailable_page(
             request,
@@ -401,7 +393,7 @@ async def _form_response(
         if service_id is not None
         else service_list_href(request, environment_id)
     )
-    node_choices = await swarm.services.node_choices(actor, environment_id)
+    node_choices = await swarm.services.node_choices(actor, checked)
     return page_response(
         request,
         "swarm/services/edit.html" if editing else "swarm/services/new.html",

@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.sessions import session_cookie_name
-from app.services.assembly import Containers
+from app.runtime import runtime_of
 from app.services.container_stats import ContainerNotRunning
 from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable
 from app.services.object_locks import ObjectBusy, TooManyStreams
@@ -25,6 +25,7 @@ from app.web.navigation import no_store
 from app.web.problems import unreachable_copy
 from app.web.security_headers import use_policy
 from app.web.templating import render_page
+from app.wiring.providers.hosts import Containers
 
 router = APIRouter(
     prefix="/environments/{environment_id}/containers",
@@ -211,7 +212,7 @@ async def terminal_prepare(
         "rows": rows,
         "cols": cols,
     }
-    token = request.cookies.get(session_cookie_name(request.app.state.settings), "")
+    token = request.cookies.get(session_cookie_name(runtime_of(request).settings), "")
     try:
         issued = await containers.terminals.prepare(
             actor, token, environment_id, container_id, chosen, submitted

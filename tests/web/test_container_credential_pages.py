@@ -57,7 +57,7 @@ async def review(client: AsyncClient, world: World, **fields: str) -> Response:
 async def settled(world: World, response: Response) -> None:
     """Wait for the job a pulling create or recreate started."""
     job_id = response.headers["location"].rpartition("/")[2]
-    await asyncio.wait({world.app.state.engine.image_jobs._jobs[job_id].task})
+    await asyncio.wait({world.app.state.runtime.engine.image_jobs._jobs[job_id].task})
 
 
 def username_sent(host: ContainerEngine) -> str:
@@ -89,7 +89,7 @@ async def test_a_create_that_will_pull_asks_which_set_and_binds_the_one_chosen(
     )
 
     await settled(world, created)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         bindings = {row["image_reference"]: row for row in await binding_rows(db)}
     assert asked.status_code == OK
     assert "Credential set for the pull" in text_of(asked)
@@ -128,7 +128,7 @@ async def test_standard_users_cannot_change_a_bound_set_and_only_an_administrato
     await bind(world, bound, REGISTRY_IMAGE)
     await bind(world, gone, missing_image)
     await bind(world, hub_bound, "docker.io/library/nginx:1")
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, gone)
     await plant_control(world.app, world.remote_id, "container", OLD, public=True, level="write")
 
@@ -154,7 +154,7 @@ async def test_standard_users_cannot_change_a_bound_set_and_only_an_administrato
     )
 
     await settled(world, repaired)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         bindings = {row["image_reference"]: row for row in await binding_rows(db)}
     assert (create.status_code, recreate.status_code) == (FORBIDDEN, FORBIDDEN)
     assert "Only an administrator can change which credential set" in text_of(create)
@@ -192,7 +192,7 @@ async def test_the_recreate_confirmation_asks_which_set_and_a_pull_uses_and_bind
     )
 
     await settled(world, done)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
     assert page.status_code == OK
     assert "Pull the image again first" in text_of(page)

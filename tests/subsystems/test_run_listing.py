@@ -11,6 +11,7 @@ from app.services.swarm_stacks import NamespaceMembers
 from app.subsystems import run_listing
 from app.subsystems.run_listing import MAX_AGE, RunListing
 from tests.auth_support import FakeClock
+from tests.environment_passes import passed
 
 ENVIRONMENT_ID = 1
 PROJECT = "com.docker.compose.project"
@@ -45,7 +46,7 @@ class Host:
 
     def listing(self, *names: str) -> RunListing:
         context = cast(Any, SimpleNamespace(clock=self.clock))
-        return RunListing(context, cast(Any, self), ENVIRONMENT_ID, names)
+        return RunListing(context, cast(Any, self), passed(ENVIRONMENT_ID), names)
 
 
 @pytest.fixture

@@ -30,6 +30,7 @@ from app.db.repositories.resource_control import canonical_stack_key
 from app.db.repositories.stack import StackKind
 from app.logging import REQUEST_ID_PATTERN, REQUEST_ID_RULE, get_logger
 from app.notifications.detail_keys import OUTPUT_KEYS, label_of, value_text
+from app.runtime import runtime_of
 from app.services.activity import SUBSYSTEMS
 from app.services.activity_csv import EXPORT_FORMATS, ExportFormat
 from app.services.activity_log import (
@@ -48,22 +49,14 @@ from app.services.activity_targets import (
     VOLUME_NAME,
     integer_id,
 )
-from app.services.assembly import (
-    ActivityLog,
-    Environments,
-    TargetLookup,
-    app_activity_log_service,
-    app_stack_services,
-)
 from app.web.navigation import no_store
 from app.web.object_pages import Failure, problem_page, route
 from app.web.pagination import Column, PageView
-from app.web.templating import (
-    is_htmx_request,
-    render_fragment,
-    render_page,
-    render_partial,
-)
+from app.web.templating import is_htmx_request, render_fragment, render_page, render_partial
+from app.wiring.administration import app_activity_log_service
+from app.wiring.providers.hosts import Environments
+from app.wiring.providers.instance import ActivityLog, TargetLookup
+from app.wiring.stacks import app_stack_services
 
 logger = get_logger(__name__)
 
@@ -623,7 +616,7 @@ async def _open_export(
     stack: AsyncExitStack,
 ) -> ExportStream:
     """Open the export on its own session, held open by the stack until the response ends."""
-    service = await stack.enter_async_context(app_activity_log_service(request.app))
+    service = await stack.enter_async_context(app_activity_log_service(runtime_of(request)))
     return service.export(actor, criteria, export_format)
 
 
@@ -676,7 +669,7 @@ async def export_events(
             "export_format": export_format,
         },
     )
-    stamp = request.app.state.auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = runtime_of(request).auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     return _ExportResponse(stream, stack, f"activity-{stamp}{stream.suffix}")
 
 
@@ -732,7 +725,7 @@ SWARM_TARGETS: Final = {
 async def _stack_link(request: Request, actor: Principal, environment_id: int, name: str) -> str:
     """Link the Swarm or Compose page of a stack by the kind the managed stack records."""
     kind: StackKind = "compose"
-    async with app_stack_services(request.app) as stacks:
+    async with app_stack_services(runtime_of(request)) as stacks:
         try:
             managed = await stacks.queries.managed_names(
                 actor, environment_id, q=name, limit=MAX_PAGE_SIZE
@@ -765,7 +758,7 @@ async def _target_links(
             links[event.id] = href
     if not stacks:
         return links
-    async with app_stack_services(request.app) as services:
+    async with app_stack_services(runtime_of(request)) as services:
         for environment_id, named in stacks.items():
             managed = await services.queries.managed_stacks(actor, environment_id, named.values())
             for event_id, name in named.items():

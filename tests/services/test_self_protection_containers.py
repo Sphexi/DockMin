@@ -7,13 +7,11 @@ import pytest
 
 from app.auth.errors import ResourceNotFound, SelfProtected
 from app.self_identity import NOT_CONTAINERISED, SelfIdentity
-from app.services.assembly import (
-    build_container_services,
-    build_network_services,
-)
 from app.services.container_restrictions import require_no_self_reach
 from app.services.containers import ContainerAction
 from app.services.terminals import TerminalMode
+from app.wiring.containers import build_container_services
+from app.wiring.networks import build_network_services
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD, container_id, control
 from tests.access_support import container_key as key_of
 from tests.container_support import WEB

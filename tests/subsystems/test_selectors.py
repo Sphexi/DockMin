@@ -58,6 +58,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
     pattern_matches,
 )
+from tests.environment_passes import passed
 
 ENVIRONMENT_ID = 7
 CONTAINER_ID = "a" * 64
@@ -441,7 +442,7 @@ async def authorise(
     used = authoriser or RecordingAuthoriser()
     await authorise_selector(
         OWNER,
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         target,
         used,  # type: ignore[arg-type]
         hosts or FakeHosts(),  # type: ignore[arg-type]
@@ -680,7 +681,7 @@ async def authorise_service_labels(hosts: "FakeSwarmHosts") -> RecordingAuthoris
     used = RecordingAuthoriser()
     await authorise_selector(
         OWNER,
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         ServiceLabelsTarget(labels=(("app", None),)),
         used,  # type: ignore[arg-type]
         hosts,  # type: ignore[arg-type]
@@ -711,7 +712,7 @@ async def authorise_service_pattern(hosts: "FakeSwarmHosts") -> RecordingAuthori
     used = RecordingAuthoriser()
     await authorise_selector(
         OWNER,
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         ServicePatternTarget(patterns=("web-*",)),
         used,  # type: ignore[arg-type]
         hosts,  # type: ignore[arg-type]
@@ -790,7 +791,7 @@ async def authorise_service(
     used = authoriser or RecordingAuthoriser()
     await authorise_selector(
         OWNER,
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         ServiceTarget(names=names or ("web",)),
         used,  # type: ignore[arg-type]
         hosts,  # type: ignore[arg-type]
@@ -881,7 +882,7 @@ async def test_a_swarm_stack_is_accepted_when_the_subsystem_works_on_both_kinds(
 
     await authorise_selector(
         OWNER,
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         StackTarget(names=("Shop",)),
         used,  # type: ignore[arg-type]
         FakeHosts(),  # type: ignore[arg-type]

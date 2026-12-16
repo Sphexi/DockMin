@@ -12,6 +12,7 @@ from app.db.repositories.environment import Environment
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EnvironmentUnreachable
 from app.docker_engine.models import SwarmInfo
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import HostClients
 from app.services.swarm_node_environments import (
     AMBIGUOUS_REASON,
@@ -26,6 +27,7 @@ from app.services.swarm_node_environments import (
 )
 from tests.access_support import ADMIN
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, SwarmEngine
+from tests.environment_passes import passed
 
 MANAGER_ENV = 1
 MANAGER_NODE = "m" * 25
@@ -96,8 +98,8 @@ class Rig:
     async def list_ids_page(self, *, limit: int, after_id: int = 0) -> list[int]:
         return [i for i in sorted(self.hosts) if i > after_id][:limit]
 
-    async def environment_visible(self, principal: Any, environment_id: int) -> bool:
-        return environment_id not in self.hidden
+    async def environment_pass(self, principal: Any, environment_id: int) -> EnvironmentPass | None:
+        return None if environment_id in self.hidden else passed(environment_id)
 
     async def environment(self, environment_id: int) -> Environment:
         if environment_id in self.vanished:
@@ -146,10 +148,10 @@ class Rig:
         )
 
     async def resolve(self, node_id: str = WORKER_NODE) -> int | None:
-        return await resolve_node_environment(ADMIN, self, self, self, MANAGER_ENV, node_id)
+        return await resolve_node_environment(ADMIN, self, self, self, passed(MANAGER_ENV), node_id)
 
     async def choices(self) -> tuple[NodeEnvironmentChoice, ...]:
-        return await node_environment_choices(ADMIN, self, self, self, MANAGER_ENV)
+        return await node_environment_choices(ADMIN, self, self, self, passed(MANAGER_ENV))
 
 
 @pytest.fixture
@@ -249,8 +251,8 @@ async def test_choices_lists_verified_environments_in_id_order_with_their_nodes(
     rig.add(6, Host(swarm_info(state="inactive")))
 
     assert await rig.choices() == (
-        NodeEnvironmentChoice(WORKER_NODE, 3, "host-3"),
-        NodeEnvironmentChoice(OTHER_NODE, 5, "host-5"),
+        NodeEnvironmentChoice(WORKER_NODE, passed(3), "host-3"),
+        NodeEnvironmentChoice(OTHER_NODE, passed(5), "host-5"),
     )
 
 
@@ -282,7 +284,7 @@ async def test_resolve_reads_the_manager_node_through_a_real_engine_client() -> 
     rig.client = client  # type: ignore[method-assign]
 
     try:
-        resolved = await resolve_node_environment(ADMIN, rig, rig, rig, MANAGER_ENV, WORKER)
+        resolved = await resolve_node_environment(ADMIN, rig, rig, rig, passed(MANAGER_ENV), WORKER)
     finally:
         daemon.release_gates()
 

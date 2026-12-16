@@ -52,7 +52,7 @@ def access_lines(log_stream: Any) -> str:
 
 async def session_request_ids(app: FastAPI) -> list[tuple[str, str | None]]:
     """Return the action and request id of every terminal session row, oldest first."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT action, request_id FROM activity_event "
             "WHERE action IN ('container_exec_started', 'container_exec_ended') ORDER BY id",

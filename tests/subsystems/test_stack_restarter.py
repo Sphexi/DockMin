@@ -21,6 +21,7 @@ from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD, digest_of
 from tests.automation_support import STACK_RESTARTER, Subject, counts, detail_of
 from tests.docker_engine.fake_engine import Refuse, json_reply
 from tests.docker_engine.swarm_engine import plain_spec
+from tests.environment_passes import passed
 from tests.self_support import Held, home_identity
 from tests.stack_support import Rig, project_box, read_records, seed_stack_row
 from tests.swarm_stack_support import StackDaemon, namespaced_service, seed_swarm_stack
@@ -961,7 +962,7 @@ async def test_a_swarm_stack_saves_as_a_target_and_a_service_label_selector_is_s
     labels = {"kind": "service_labels", "labels": [["tier", "web"]]}
 
     await subsystem.authorise_target(
-        ADMIN, ENV_A, subsystem.parse_selector(json.dumps(stack(SWARM_STACK))), authoriser
+        ADMIN, passed(ENV_A), subsystem.parse_selector(json.dumps(stack(SWARM_STACK))), authoriser
     )
     with pytest.raises(ValidationFailed) as refused:
         subsystem.parse_selector(json.dumps(labels))
@@ -1083,7 +1084,7 @@ async def test_the_preview_names_what_each_kind_matches_and_a_service_pattern_is
     with pytest.raises(ValidationFailed) as refused:
         await handler.authorise_target(
             ADMIN,
-            ENV_A,
+            passed(ENV_A),
             handler.parse_selector(json.dumps(pattern("service_pattern", "web*"))),
             restarter.rig.access.authoriser,
         )

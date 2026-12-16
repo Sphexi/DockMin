@@ -16,12 +16,8 @@ from httpx import AsyncClient, Response
 from app.registry_client.manifests import ManifestClient
 from app.registry_client.references import ImageReference
 from app.registry_client.tags import TagClient
-from app.services.self_update import (
-    UpdateDispatcher,
-    UpdatePlan,
-    UpdateProgress,
-    update_dispatcher_of,
-)
+from app.services.self_update import UpdateDispatcher, UpdatePlan, UpdateProgress
+from app.wiring.instance import update_dispatcher_of, update_host
 from tests.auth_support import ADMIN_ID, csrf_form
 from tests.docker_engine.container_engine import Box, ContainerEngine, Publish
 from tests.web.environment_support import World
@@ -100,7 +96,7 @@ class Hosting:
 
     @property
     def data_dir(self) -> Path:
-        return Path(self.app.state.settings.data_dir)
+        return Path(self.app.state.runtime.settings.data_dir)
 
     @property
     def update_root(self) -> Path:
@@ -116,7 +112,7 @@ class Hosting:
 
     async def details(self, action: str) -> list[dict[str, Any]]:
         """Return the decoded detail of every row of the action, oldest first."""
-        async with self.app.state.database.session() as db:
+        async with self.app.state.runtime.database.session() as db:
             found = await db.fetch_limited(
                 "SELECT detail FROM activity_event WHERE action = ? ORDER BY id",
                 (action,),
@@ -126,7 +122,7 @@ class Hosting:
 
     async def event_id(self, action: str) -> int:
         """Return the id of the one row of the action."""
-        async with self.app.state.database.session() as db:
+        async with self.app.state.runtime.database.session() as db:
             row = await db.fetch_one("SELECT id FROM activity_event WHERE action = ?", (action,))
         return int(row["id"])
 
@@ -149,8 +145,10 @@ class Hosting:
         async def quick(seconds: float) -> None:
             await asyncio.sleep(STEP_SECONDS)
 
-        replaced = UpdateDispatcher(self.app, sleep=quick, poll_seconds=POLL_SECONDS)
-        self.app.state.update_dispatcher = replaced
+        replaced = UpdateDispatcher(
+            update_host(self.app.state.runtime), sleep=quick, poll_seconds=POLL_SECONDS
+        )
+        self.app.state.runtime.update_dispatcher = replaced
         return replaced
 
 
@@ -182,12 +180,12 @@ async def make_selfhost(
     """Make dockmin run as a container on the local environment, started with `docker run`."""
     app = world.app
     baseline = frozenset(container_host.boxes)
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         row = await db.fetch_one(
             "SELECT socket_path FROM environment WHERE id = ?", (world.local_id,)
         )
     socket = row["socket_path"]
-    data_dir = str(app.state.settings.data_dir)
+    data_dir = str(app.state.runtime.settings.data_dir)
     container_host.add_image(
         RUNNING_IMAGE,
         RUNNING_ID,
@@ -293,7 +291,7 @@ def update_id_of(response: Response) -> str:
 
 async def reaches(app: FastAPI, update_id: str, *phases: str) -> UpdateProgress:
     """Wait until the update is in one of the phases and return where it is."""
-    dispatcher = update_dispatcher_of(app)
+    dispatcher = update_dispatcher_of(app.state.runtime)
     await until(lambda: getattr(dispatcher.progress(update_id), "phase", None) in phases)
     progress = dispatcher.progress(update_id)
     assert progress is not None

@@ -33,10 +33,10 @@ HOST_MODE_PORT = 9000
 async def swarm_import_host(world: World, tmp_path: Path) -> AsyncIterator[SwarmImportDaemon]:
     fake = SwarmImportDaemon()
     fake.add_image("busybox:latest")
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
         await db.execute(
             "UPDATE environment SET type = 'swarm', swarm_state = 'active', "
@@ -122,7 +122,7 @@ async def test_each_route_refuses_an_archive_of_the_other_kind_naming_where_it_b
     assert swarm_on_compose.status_code == compose_on_swarm.status_code == UNPROCESSABLE
     assert "Swarm stacks list" in visible_text(swarm_on_compose)
     assert "Compose stacks list" in visible_text(compose_on_swarm)
-    directory = world.app.state.settings.data_dir / SPOOL_DIRECTORY
+    directory = world.app.state.runtime.settings.data_dir / SPOOL_DIRECTORY
     assert not directory.exists() or not any(directory.iterdir())
 
 
@@ -172,6 +172,6 @@ async def test_the_imported_stacks_first_deployment_job_carries_the_collision_wa
     job_id = job_id_of(response)
     await settle_stack_job(world.app, job_id)
 
-    outcome = world.app.state.engine.stack_jobs._jobs[job_id].outcome
+    outcome = world.app.state.runtime.engine.stack_jobs._jobs[job_id].outcome
     assert outcome is not None and outcome.ok
     assert any("batch" in warning for warning in outcome.result.warnings)

@@ -10,6 +10,7 @@ from app.services.container_derivation import Blocker, Notice
 from app.services.container_restrictions import VOLUME_NAME
 from app.services.container_spec import ContainerSpec, FormState, format_duration
 from app.services.containers import short_id
+from app.services.environment_pass import EnvironmentPass
 
 CHANGE_CATEGORIES: Final[tuple[str, ...]] = (
     "image",
@@ -134,7 +135,7 @@ class RecreateConfirmation:
     was created from a bare image id.
     """
 
-    environment_id: int
+    environment_id: EnvironmentPass
     environment_name: str
     is_local: bool
     container_id: str

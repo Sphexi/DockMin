@@ -70,7 +70,7 @@ def test_building_the_application_without_a_key_writes_nothing_to_the_data_direc
 
     application = create_app()
 
-    assert application.state.settings.key_source == "generated"
+    assert application.state.runtime.settings.key_source == "generated"
     assert _directory_digest(no_key_in_the_environment) == before == {}
 
 

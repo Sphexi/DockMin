@@ -44,7 +44,7 @@ def env(platform_env: dict[str, str]) -> dict[str, str]:
 
 
 async def _rows(app: FastAPI, sql: str) -> list[tuple[object, ...]]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         return [tuple(row) for row in await db.fetch_limited(sql, (), limit=10)]
 
 
@@ -133,7 +133,9 @@ async def test_just_in_time_creation_makes_no_administrator_whatever_the_names_l
 async def test_an_unlinked_identity_creates_no_account_while_the_instance_is_offline(
     started_app: FastAPI, browsers: Browsers, signer: Signer
 ) -> None:
-    started_app.state.restore_gate.engage("restore-id", datetime.now(UTC), purpose="restore")
+    started_app.state.runtime.restore_gate.engage(
+        "restore-id", datetime.now(UTC), purpose="restore"
+    )
 
     await browsers.open().get(
         ACCOUNT_PATH, headers={HEADER: signer.token(platform_claims(username="new.person"))}

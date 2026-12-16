@@ -76,7 +76,7 @@ return redirect(request, "/teams/3", flashes=[Flash("ok", "Team created.")])
 | Helper | `redirect(request, location, flashes=())` in [`app/web/navigation.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/navigation.py). `Flash(level, message)` is in [`app/web/flash.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/flash.py); `level` is `info`, `ok`, `warn` or `danger` |
 | Response | A redirect to `location`. For an HTMX request: no content with `HX-Redirect: location` |
 | Cookie | The notice cookie ([Cookies](Reference-Security#cookies)): base64url JSON, a dot, and an HMAC-SHA-256 signature. The JSON holds the issue time, the binding and the notices |
-| Key | 32 random bytes generated at process start (`app.state.flash_key`) |
+| Key | 32 random bytes generated at process start (`app.state.runtime.flash_key`) |
 | Binding | The first 16 hex digits of the SHA-256 of the session cookie value; empty before sign-in |
 | Limits | 3 notices of at most 500 characters; the value at most 3500 characters. The oldest notices are dropped, then the last message is halved, until it fits |
 | Accepted when | The signature, the shape and the limits are valid, the age is at most 120 seconds, and the binding equals the current sign-in's. Anything else is ignored |

@@ -40,6 +40,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.container_actions import engine_detail
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_objects import (
     MAX_LABEL_VALUE_CHARS,
@@ -355,7 +356,7 @@ class NodeService:
         SelfProtected when asked to drain the node that runs the container dockmin runs in.
         """
         audit = current_audit()
-        await self._admit(actor, environment_id, node_id)
+        environment_id = await self._admit(actor, environment_id, node_id)
         if availability not in AVAILABILITIES:
             audit.reason = "invalid"
             raise ValidationFailed({"availability": "Choose active, pause or drain."})
@@ -424,7 +425,7 @@ class NodeService:
         (fewer reachable managers than the new quorum) or `node_not_ready`.
         """
         audit = current_audit()
-        await self._admit(actor, environment_id, node_id)
+        environment_id = await self._admit(actor, environment_id, node_id)
         if role not in ROLES:
             audit.reason = "invalid"
             raise ValidationFailed({"role": "Choose manager or worker."})
@@ -512,7 +513,7 @@ class NodeService:
         `labels_truncated` when the stored labels are too large to have been shown whole.
         """
         audit = current_audit()
-        await self._admit(actor, environment_id, node_id)
+        environment_id = await self._admit(actor, environment_id, node_id)
         try:
             labels = parse_labels(form)
         except ValidationFailed:
@@ -593,7 +594,7 @@ class NodeService:
         absent.
         """
         audit = current_audit()
-        await self._admit(actor, environment_id, node_id)
+        environment_id = await self._admit(actor, environment_id, node_id)
         if self._self_identity().protects_node(environment_id, node_id):
             audit.reason = SELF_PROTECTED_REASON
             raise SelfProtected(SELF_NODE_REMOVAL)
@@ -636,14 +637,15 @@ class NodeService:
             )
         return NodeRemoved(environment_id, node_id, hostname)
 
-    async def _admit(self, actor: Principal, environment_id: int, node_id: str) -> None:
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+    async def _admit(self, actor: Principal, environment_id: int, node_id: str) -> EnvironmentPass:
+        checked = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         if SWARM_OBJECT_ID.fullmatch(node_id) is None:
             raise ResourceNotFound("not found")
         require_administrator(actor)
+        return checked
 
     async def _load(
-        self, client: EngineClient, environment_id: int, node_id: str
+        self, client: EngineClient, environment_id: EnvironmentPass, node_id: str
     ) -> tuple[SwarmNode, NodeDocument]:
         audit = current_audit()
         self._inspector.forget_node(environment_id, node_id)

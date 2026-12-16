@@ -41,7 +41,7 @@ PLAINTEXTS = (
 
 
 async def _stored_hashes(app: FastAPI) -> list[str]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited("SELECT password_hash FROM user", (), limit=100)
     return [row["password_hash"] for row in rows]
 

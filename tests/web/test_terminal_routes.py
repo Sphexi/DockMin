@@ -125,7 +125,7 @@ async def test_the_ticket_request_needs_the_token_and_issues_a_ticket_without_op
     assert "A terminal needs JavaScript." in page
     assert "Press Ctrl+Shift+F6 to move focus out of the terminal." in page
     assert docker_mutations(shared_host) == []
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         assert await activity_rows(db) == []
 
 
@@ -158,7 +158,7 @@ async def test_a_ticket_request_that_cannot_be_granted_is_refused_with_a_page_th
     restricted_stack: list[str],
     shared_host: ContainerEngine,
 ) -> None:
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     busy = ObjectKey(world.remote_id, "container", API)
     taken = [engine.stream_slots.acquire(STANDARD_ID, kind="terminal") for _ in range(2)]
     async with engine.locks.hold(busy, LockHolder(UserActor(1), "someone-else", "stop")):

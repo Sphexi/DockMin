@@ -147,7 +147,7 @@ class Browsers:
 
         Every request carries origin as its Origin header, as a browser's would; None sends none.
         """
-        settings = self._app.state.settings
+        settings = self._app.state.runtime.settings
         cookies = {csrf_cookie_name(settings): SEEDED_CSRF_TOKEN}
         if session_token is not None:
             cookies[session_cookie_name(settings)] = session_token
@@ -212,13 +212,13 @@ async def read_categories(db: Session) -> list[str]:
 
 async def auth_events(app: FastAPI) -> list[dict[str, Any]]:
     """Return every recorded event of a running application."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         return await read_events(db)
 
 
 async def fetch_scalar(app: FastAPI, sql: str, params: tuple[Any, ...] = ()) -> Any:
     """Return the first column of the first row of a query."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         row = await db.fetch_one(sql, params)
     return None if row is None else row[0]
 

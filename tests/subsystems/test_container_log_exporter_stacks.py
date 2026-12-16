@@ -23,6 +23,7 @@ from tests.automation_support import cid, counts
 from tests.docker_engine.fake_engine import Reply, Scope, split_version
 from tests.docker_engine.helpers import log_frame
 from tests.docker_engine.swarm_engine import plain_spec
+from tests.environment_passes import passed
 from tests.subsystems.exporter_support import PREFIX
 from tests.subsystems.test_container_log_exporter import (
     MULTIPLEXED,
@@ -221,7 +222,7 @@ async def test_a_swarm_stack_on_an_environment_that_stopped_being_a_manager_is_r
     with pytest.raises(ValidationFailed) as refused:
         await stack_world.subject.subsystem.authorise_target(
             ADMIN,
-            ENV_A,
+            passed(ENV_A),
             json.dumps(SHOP),
             None,  # type: ignore[arg-type]
         )
@@ -471,7 +472,7 @@ async def test_a_service_pattern_is_refused_off_swarm_at_save_and_matches_nothin
     with pytest.raises(ValidationFailed) as refused:
         await stack_world.subject.subsystem.authorise_target(
             ADMIN,
-            ENV_A,
+            passed(ENV_A),
             text,
             None,  # type: ignore[arg-type]
         )

@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -21,12 +22,12 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from starlette.applications import Starlette
 
 from app.auth.errors import ProductError
 from app.auth.principal import Principal
 from app.backup.paths import remove_directory
 from app.config import DB_FILENAME
+from app.db.engine import Session
 from app.db.repositories.activity_event import (
     MAX_DETAIL_TEXT,
     ActivityEvent,
@@ -34,7 +35,7 @@ from app.db.repositories.activity_event import (
     ActivityFilter,
     DetailValue,
 )
-from app.db.repositories.clocked import format_timestamp
+from app.db.repositories.clocked import Clock, format_timestamp
 from app.db.repositories.setting import SettingRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, NotFound
@@ -46,9 +47,9 @@ from app.registry_client.references import (
     digests_for,
     parse_reference,
 )
-from app.self_identity import source_of
+from app.self_identity import SelfIdentitySource
 from app.services.activity import ActivityRecorder, UserActor
-from app.services.assembly import build_host_clients, open_image_services
+from app.services.authorisation import administrator_pass
 from app.services.container_derivation import (
     BLOCKER_MESSAGES,
     DaemonDefaults,
@@ -58,6 +59,9 @@ from app.services.container_derivation import (
 )
 from app.services.container_review import container_document, image_document
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass, system_pass
+from app.services.images import ImageActionService
+from app.services.object_inspector import HostClients
 from app.services.pull_credentials import CredentialChoice
 from app.services.shutdown import ASSUMED_STOP_TIMEOUT
 
@@ -792,6 +796,18 @@ class _Requester:
 HelperState = Literal["running", "stopped", "absent", "unknown"]
 
 
+@dataclass(frozen=True, slots=True)
+class UpdateHost:
+    """What updates act through; the openers must use the database and Engine of the moment."""
+
+    data_dir: Path
+    clock: Clock
+    session: Callable[[], AbstractAsyncContextManager[Session]]
+    hosts: Callable[[Session], HostClients]
+    images: Callable[[], AbstractAsyncContextManager[ImageActionService]]
+    identity: SelfIdentitySource
+
+
 class UpdateDispatcher:
     """Runs accepted updates after their response and records the outcome of finished ones.
 
@@ -803,12 +819,12 @@ class UpdateDispatcher:
 
     def __init__(
         self,
-        app: Starlette,
+        host: UpdateHost,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         poll_seconds: float = RESULT_POLL_SECONDS,
     ) -> None:
-        self._app = app
+        self._host = host
         self._sleep = sleep
         self._poll = poll_seconds
         self._tasks: set[asyncio.Task[None]] = set()
@@ -843,7 +859,7 @@ class UpdateDispatcher:
         """End a claim that was never dispatched and remove the directory it reserved."""
         if update_id in self._claimed:
             self._claimed.discard(update_id)
-            remove_directory(update_root(self._app.state.settings.data_dir) / update_id)
+            remove_directory(update_root(self._host.data_dir) / update_id)
 
     def mark_stopping(self) -> None:
         """Record that the process is shutting down, so nothing more is recorded."""
@@ -877,7 +893,7 @@ class UpdateDispatcher:
         Never raises: a failure is logged, and what was left is found again at the next start.
         """
         try:
-            data_dir: Path = self._app.state.settings.data_dir
+            data_dir: Path = self._host.data_dir
             for update_id in await asyncio.to_thread(_update_ids, data_dir):
                 found = await asyncio.to_thread(_load, update_root(data_dir) / update_id)
                 if found.recorded or found.result is not None or found.result_unreadable:
@@ -974,15 +990,12 @@ class UpdateDispatcher:
             self.release(job.update_id)
 
     async def _pull(self, job: UpdateJob, reference: str, digest: str) -> None:
-        state = self._app.state
         try:
-            async with open_image_services(
-                state.database, state.auth, state.engine, state.registries
-            ) as services:
-                plan = await services.actions.prepare_pull(
+            async with self._host.images() as images:
+                plan = await images.prepare_pull(
                     job.principal, job.environment_id, reference, job.choice
                 )
-                outcome = await services.actions.pull(job.principal, job.environment_id, plan)
+                outcome = await images.pull(job.principal, job.environment_id, plan)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -995,10 +1008,9 @@ class UpdateDispatcher:
         if outcome.digest != digest:
             raise _Abandon("digest_changed")
 
-    async def _home(self, environment_id: int) -> tuple[EngineClient, str]:
-        state = self._app.state
-        async with state.database.session() as db:
-            hosts = build_host_clients(db, state.auth, state.engine)
+    async def _home(self, environment_id: EnvironmentPass) -> tuple[EngineClient, str]:
+        async with self._host.session() as db:
+            hosts = self._host.hosts(db)
             environment = await hosts.environment(environment_id)
             client = await hosts.client(environment_id)
         if environment.socket_path is None:
@@ -1016,10 +1028,11 @@ class UpdateDispatcher:
         return image.id
 
     async def _prepare(self, job: UpdateJob) -> tuple[EngineClient, OwnContainer, str]:
-        state = self._app.state
-        data_dir: Path = state.settings.data_dir
+        data_dir: Path = self._host.data_dir
         try:
-            client, socket_path = await self._home(job.environment_id)
+            client, socket_path = await self._home(
+                administrator_pass(job.principal, job.environment_id)
+            )
             # Pulling the running tag moves it, and on some Engines its digest, off the running
             # image. The container id is fixed, so its image is still the one the request checked.
             own = await read_own_container(
@@ -1054,7 +1067,7 @@ class UpdateDispatcher:
             body["Image"] = job.target_reference
             plan = UpdatePlan(
                 update_id=job.update_id,
-                created_at=format_timestamp(state.auth.clock()),
+                created_at=format_timestamp(self._host.clock()),
                 requested_by_user_id=job.principal.user_id,
                 request_event_id=job.request_event_id,
                 engine_api_version=daemon.negotiated_api_version,
@@ -1123,15 +1136,14 @@ class UpdateDispatcher:
             logger.warning("update_helper_remove_failed", extra={"error": type(error).__name__})
 
     async def _abandon(self, job: UpdateJob, reason: AbandonReason) -> None:
-        state = self._app.state
         message = _ABANDON_TEXT[reason]
         self._advance(job.update_id, "abandoned", reason=reason, message=message)
-        directory = update_root(state.settings.data_dir) / job.update_id
+        directory = update_root(self._host.data_dir) / job.update_id
         if self._stopping:
             return
         try:
-            async with state.database.session() as db:
-                await ActivityRecorder(db, state.auth.clock).record_failure(
+            async with self._host.session() as db:
+                await ActivityRecorder(db, self._host.clock).record_failure(
                     UserActor(job.principal.user_id),
                     action="instance_update_abandoned",
                     target_type="instance",
@@ -1151,7 +1163,7 @@ class UpdateDispatcher:
         await asyncio.to_thread(remove_directory, directory)
 
     async def _wait_for_result(self, update_id: str, seconds: float) -> None:
-        directory = update_root(self._app.state.settings.data_dir) / update_id
+        directory = update_root(self._host.data_dir) / update_id
         attempts = max(1, int(seconds / self._poll))
         for turn in range(attempts):
             if self._stopping or not await asyncio.to_thread(directory.is_dir):
@@ -1169,7 +1181,7 @@ class UpdateDispatcher:
         """Report whether the helper is gone or stopped, and left no result."""
         if await self._helper_state(update_id) not in ("stopped", "absent"):
             return False
-        directory = update_root(self._app.state.settings.data_dir) / update_id
+        directory = update_root(self._host.data_dir) / update_id
         return not await asyncio.to_thread((directory / RESULT_FILE).exists)
 
     async def _requester(self, update_id: str, plan: _PlanDocument | None) -> _Requester | None:
@@ -1181,10 +1193,9 @@ class UpdateDispatcher:
                 plan.old.id,
                 plan.old.name,
             )
-        state = self._app.state
-        async with state.database.session() as db:
+        async with self._host.session() as db:
             row = await find_request_by_update(
-                ActivityEventRepository(db, state.auth.clock), update_id
+                ActivityEventRepository(db, self._host.clock), update_id
             )
         if row is None or row.actor_user_id is None or row.target_id is None:
             return None
@@ -1198,8 +1209,7 @@ class UpdateDispatcher:
         )
 
     async def _complete(self, update_id: str, lost: Literal["helper_lost"] | None) -> None:
-        state = self._app.state
-        directory = update_root(state.settings.data_dir) / update_id
+        directory = update_root(self._host.data_dir) / update_id
         found = await asyncio.to_thread(_load, directory)
         marker = found.recorded
         keep = False
@@ -1217,7 +1227,7 @@ class UpdateDispatcher:
                     return
                 else:
                     reason = lost if found.helper_possible else "helper_not_started"
-                outcome = _lost_outcome(reason, format_timestamp(state.auth.clock()))
+                outcome = _lost_outcome(reason, format_timestamp(self._host.clock()))
             who = await self._requester(update_id, found.plan)
             if who is None:
                 logger.error("update_request_unknown", extra={"update_id": update_id})
@@ -1241,7 +1251,6 @@ class UpdateDispatcher:
             await asyncio.to_thread(remove_directory, directory)
 
     async def _record(self, who: _Requester, outcome: _Outcome, copied: bool) -> int | None:
-        state = self._app.state
         action = outcome.action
         target_id = (
             outcome.new_container_id if outcome.label == "succeeded" else None
@@ -1278,8 +1287,8 @@ class UpdateDispatcher:
             "container_name": who.container_name,
             "excerpt": _stored_excerpt(_scrubbed(excerpt)),
         }
-        async with state.database.session() as db:
-            clock = state.auth.clock
+        async with self._host.session() as db:
+            clock = self._host.clock
             events = ActivityEventRepository(db, clock)
             existing = await _find_outcome(events, who, action, target_id)
             if existing is not None:
@@ -1313,13 +1322,12 @@ class UpdateDispatcher:
             return row.id
 
     async def _home_client(self) -> EngineClient | None:
-        state = self._app.state
-        environment_id = source_of(self._app)().restartable_via
+        environment_id = self._host.identity().restartable_via
         if environment_id is None:
             return None
         try:
-            async with state.database.session() as db:
-                return await build_host_clients(db, state.auth, state.engine).client(environment_id)
+            async with self._host.session() as db:
+                return await self._host.hosts(db).client(system_pass(environment_id))
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -1329,7 +1337,7 @@ class UpdateDispatcher:
             return None
 
     def _own_name(self) -> str | None:
-        identity = source_of(self._app)()
+        identity = self._host.identity()
         return next(
             (
                 home.container_name
@@ -1546,17 +1554,3 @@ def helper_body(job: UpdateJob, own: OwnContainer, image_id: str) -> dict[str, A
             "CapDrop": ["ALL"],
         },
     }
-
-
-def update_dispatcher_of(app: Starlette) -> UpdateDispatcher:
-    """Return the application's update dispatcher, creating it on first use."""
-    dispatcher = getattr(app.state, "update_dispatcher", None)
-    if not isinstance(dispatcher, UpdateDispatcher):
-        dispatcher = UpdateDispatcher(app)
-        app.state.update_dispatcher = dispatcher
-    return dispatcher
-
-
-async def finish_updates(app: Starlette) -> None:
-    """Record the updates that finished while dockmin was not running, and watch the rest."""
-    await update_dispatcher_of(app).recover()

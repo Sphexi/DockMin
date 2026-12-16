@@ -36,6 +36,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.container_names import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import audited_client, failure_reason
 from app.services.object_inspector import (
     EngineObjectInspector,
@@ -54,7 +55,6 @@ __all__ = [
     "DownloadBody",
     "DownloadStream",
     "Listing",
-    "build_container_files",
 ]
 
 LISTINGS_PER_USER: Final = 2
@@ -396,7 +396,7 @@ class ContainerFilesService:
         SelfProtected, ContainerFileRefused, ContainerFileBusy, EnvironmentUnavailable.
         """
         _require_administrator(actor)
-        container = await self._readable(actor, environment_id, container_id)
+        environment_id, container = await self._readable(actor, environment_id, container_id)
         self._refuse_protected(environment_id, container)
         with self._slots.hold_listing(actor.user_id):
             client = await self._hosts.client(environment_id)
@@ -438,7 +438,7 @@ class ContainerFilesService:
         audit = current_audit()
         _require_administrator(actor)
         try:
-            container = await self._readable(actor, environment_id, container_id)
+            environment_id, container = await self._readable(actor, environment_id, container_id)
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
@@ -488,7 +488,7 @@ class ContainerFilesService:
         return DownloadStream(filename, media_type, headers, body, size)
 
     async def _source(
-        self, environment_id: int, container_id: str, path: str
+        self, environment_id: EnvironmentPass, container_id: str, path: str
     ) -> tuple[_Source, str, str, int | None]:
         client = await audited_client(self._hosts, environment_id)
         base = posixpath.basename(path)
@@ -548,11 +548,11 @@ class ContainerFilesService:
 
     async def _readable(
         self, actor: Principal, environment_id: int, container_id: str
-    ) -> ContainerInspect:
-        await self._authoriser.require_access(
+    ) -> tuple[EnvironmentPass, ContainerInspect]:
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "read"
         )
-        return await self._inspector.inspect(environment_id, container_id)
+        return environment_id, await self._inspector.inspect(environment_id, container_id)
 
     def _refuse_protected(self, environment_id: int, container: ContainerInspect) -> None:
         identity: SelfIdentity = self._self_identity()
@@ -578,20 +578,3 @@ def _name_reason(error: BaseException) -> None:
         audit.reason = error.reason
     elif isinstance(error, EnvironmentUnavailable):
         audit.reason = error.kind
-
-
-def build_container_files(
-    authoriser: Authoriser,
-    inspector: EngineObjectInspector,
-    activity: ActivityRecorder,
-    slots: ContainerFileSlots,
-    self_identity: SelfIdentitySource | None = None,
-) -> ContainerFilesService:
-    """Wire the container files service over the instance's shared slots."""
-    return ContainerFilesService(
-        authoriser=authoriser,
-        inspector=inspector,
-        activity=activity,
-        self_identity=self_identity,
-        slots=slots,
-    )

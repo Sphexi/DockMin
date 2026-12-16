@@ -54,6 +54,7 @@ from app.services.containers import (
     short_id,
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.grantees import GranteeDirectory
 from app.services.host_objects import (
     DEFAULT_PAGE_SIZE,
@@ -882,7 +883,8 @@ class _SwarmObjectQueries:
         size = check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         listed = await self._list(client, environment_id)
         entries = [
@@ -917,7 +919,7 @@ class _SwarmObjectQueries:
         Case is ignored. ResourceNotFound unless the environment is a Swarm manager the caller
         may see; one manager read, EnvironmentUnavailable when it cannot be read.
         """
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         client = await self._hosts.client(environment_id)
         wanted = prefix.casefold()
         entries = [
@@ -937,7 +939,8 @@ class _SwarmObjectQueries:
 
     async def create_context(self, actor: Principal, environment_id: int) -> ObjectFormContext:
         """Describe the create form; ResourceNotFound or PermissionDenied for a non-creator."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         await self._authoriser.require_create(actor, environment_id)
         limit = MAX_CONFIG_BYTES if self.kind == "config" else MAX_SECRET_BYTES
         use_driver = self.kind == "secret" and actor.is_administrator
@@ -950,7 +953,8 @@ class _SwarmObjectQueries:
         self, actor: Principal, environment_id: int, object_id: str
     ) -> ObjectLabelForm:
         """Describe the label edit form; write holders only, ResourceNotFound otherwise."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         await self._authorise(actor, environment_id, object_id, "write")
         swarm_object = await self._fetch(environment_id, object_id)
         stored = swarm_object.labels
@@ -977,7 +981,8 @@ class _SwarmObjectQueries:
 
         Values are shown as the caller may see them. Write holders only.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         await self._authorise(actor, environment_id, object_id, "write")
         submitted = _submitted_labels(form)
         swarm_object = await self._fetch(environment_id, object_id)
@@ -1005,7 +1010,7 @@ class _SwarmObjectQueries:
             lines=_label_lines(reserved_labels(stored)),
         )
 
-    async def _driver_names(self, environment_id: int) -> tuple[str, ...]:
+    async def _driver_names(self, environment_id: EnvironmentPass) -> tuple[str, ...]:
         try:
             client = await self._hosts.client(environment_id)
             plugins = await client.plugins.list("secretprovider")
@@ -1019,7 +1024,8 @@ class _SwarmObjectQueries:
         self, actor: Principal, environment_id: int, object_id: str
     ) -> ObjectRemoveImpact:
         """Name the services that reference the object; write holders only."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         await self._authorise(actor, environment_id, object_id, "write")
         swarm_object = await self._fetch(environment_id, object_id)
         client = await self._hosts.client(environment_id)
@@ -1044,7 +1050,7 @@ class _SwarmObjectQueries:
         self, actor: Principal, environment_id: int, object_id: str
     ) -> AccessPanel:
         """Return the access tab's content; administrators only."""
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authorise(actor, environment_id, object_id, "read")
         swarm_object = await self._fetch(environment_id, object_id)
         if not actor.is_administrator:
@@ -1062,20 +1068,22 @@ class _SwarmObjectQueries:
 
     async def origin_name(self, actor: Principal, environment_id: int, object_id: str) -> str:
         """Return the name of an object the caller may read; ResourceNotFound otherwise."""
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authorise(actor, environment_id, object_id, "read")
         return (await self._fetch(environment_id, object_id)).name[:MAX_NAME]
 
     async def _authorise(
         self, actor: Principal, environment_id: int, object_id: str, level: Literal["read", "write"]
-    ) -> None:
+    ) -> EnvironmentPass:
         if not is_canonical_id(self.kind, object_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        return await self._authoriser.require_access(
             actor, ResourceKey(environment_id, self.kind, object_id), level
         )
 
-    async def _fetch(self, environment_id: int, object_id: str) -> SwarmConfig | SwarmSecret:
+    async def _fetch(
+        self, environment_id: EnvironmentPass, object_id: str
+    ) -> SwarmConfig | SwarmSecret:
         if self.kind == "config":
             return (await self._inspector.config(environment_id, object_id)).config
         return await self._inspector.secret(environment_id, object_id)
@@ -1106,7 +1114,7 @@ class _SwarmObjectQueries:
     async def _detail_fields(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         object_id: str,
         swarm_object: SwarmConfig | SwarmSecret,
     ) -> dict[str, Any]:
@@ -1159,7 +1167,7 @@ class SwarmConfigQueries(_SwarmObjectQueries):
 
     async def detail(self, actor: Principal, environment_id: int, object_id: str) -> ConfigDetail:
         """Return one config for the detail page; ResourceNotFound unless the caller may see it."""
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authorise(actor, environment_id, object_id, "read")
         document = await self._inspector.config(environment_id, object_id)
         fields = await self._detail_fields(actor, environment_id, object_id, document.config)
@@ -1175,7 +1183,7 @@ class SwarmSecretQueries(_SwarmObjectQueries):
 
     async def detail(self, actor: Principal, environment_id: int, object_id: str) -> SecretDetail:
         """Return one secret for the detail page; ResourceNotFound unless the caller may see it."""
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authorise(actor, environment_id, object_id, "read")
         secret = await self._inspector.secret(environment_id, object_id)
         fields = await self._detail_fields(actor, environment_id, object_id, secret)
@@ -1233,7 +1241,7 @@ class _SwarmObjectActions:
         `secret_driver`, with the driver name and the option count.
         """
         audit = current_audit()
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         await self._authoriser.require_create(actor, environment_id)
         request = self._validated(form, upload)
         audit.detail.update(name=request.name, labels=len(request.labels))
@@ -1283,7 +1291,7 @@ class _SwarmObjectActions:
         audit = current_audit()
         if not is_canonical_id(self.kind, object_id):
             raise ResourceNotFound("not found")
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         try:
             await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, self.kind, object_id), "write"
@@ -1347,7 +1355,7 @@ class _SwarmObjectActions:
         audit = current_audit()
         if not is_canonical_id(self.kind, object_id):
             raise ResourceNotFound("not found")
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         try:
             await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, self.kind, object_id), "write"
@@ -1472,7 +1480,7 @@ class _SwarmObjectActions:
     async def _labels_failure(
         self,
         error: EngineError,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         swarm_object: SwarmConfig | SwarmSecret,
     ) -> ProductError:
         audit = current_audit()
@@ -1560,7 +1568,7 @@ class _SwarmObjectActions:
         return SwarmObjectRefused(self.kind, engine_detail(error))
 
     async def _load(
-        self, environment_id: int, object_id: str
+        self, environment_id: EnvironmentPass, object_id: str
     ) -> tuple[SwarmConfig | SwarmSecret, EngineClient]:
         audit = current_audit()
         try:

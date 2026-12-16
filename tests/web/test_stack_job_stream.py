@@ -86,7 +86,7 @@ async def test_a_finished_job_streams_one_last_event_and_only_its_starter_or_an_
     world: World,
     stack_host: object,
 ) -> None:
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     secret = variable_fields(("TOKEN", STDERR_SENTINEL, True))
     done = await start(admin_client, world, "done")
     failed = await start(admin_client, world, "failed", up="fail", **secret)
@@ -138,7 +138,7 @@ async def test_the_stream_gate_asks_the_host_nothing_and_the_per_user_limit_is_a
     world: World,
     stack_host: object,
 ) -> None:
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     done = await start(admin_client, world, "done")
     await settle_stack_job(world.app, done)
     attempts: list[Any] = []
@@ -196,7 +196,7 @@ async def test_an_idle_job_stream_sends_keep_alive_comments_and_closes_with_a_re
     monkeypatch.setattr(stream_routes, "POLL_SECONDS", QUICK)
     monkeypatch.setattr(stream_routes, "KEEP_ALIVE_SECONDS", 3 * QUICK)
     await install_scripted_compose(
-        world.app.state.engine.compose, stack_host, operation_timeout=HANG_TIMEOUT
+        world.app.state.runtime.engine.compose, stack_host, operation_timeout=HANG_TIMEOUT
     )
     job_id = await start(admin_client, world, "hung", up="hang")
     await reported(admin_client, world, job_id, "Container hung-web-1")
@@ -212,6 +212,6 @@ async def test_an_idle_job_stream_sends_keep_alive_comments_and_closes_with_a_re
     assert quiet.body.rstrip().endswith(": keep-alive")
     assert expired.body.startswith("event: progress")
     assert expired.body.endswith(f"retry: {stream_routes.RETRY_MILLISECONDS}\n\n")
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
     assert await leftover_tasks(before) == set()
     await settle_stack_job(world.app, job_id)

@@ -32,8 +32,8 @@ def app(settings: Settings, attach_app: AttachApp) -> FastAPI:
 async def job_id(started_app: FastAPI) -> int:
     """The refresher's job, given a short history so the run routes have something to page."""
     job = await refresher_job_id(started_app)
-    async with started_app.state.database.session() as db:
-        runs = JobRunRepository(db, started_app.state.auth.clock)
+    async with started_app.state.runtime.database.session() as db:
+        runs = JobRunRepository(db, started_app.state.runtime.auth.clock)
         for _ in range(HISTORY):
             run = await runs.start(job, trigger="manual", scheduled_for=None)
             await runs.finish(
@@ -49,8 +49,8 @@ async def job_id(started_app: FastAPI) -> int:
 @pytest.fixture
 async def rule_job_id(started_app: FastAPI) -> int:
     """An automation's job, which has a rule where the refresher's job has none."""
-    clock = started_app.state.auth.clock
-    async with started_app.state.database.session() as db, db.transaction():
+    clock = started_app.state.runtime.auth.clock
+    async with started_app.state.runtime.database.session() as db, db.transaction():
         rule = await AutomationRuleRepository(db, clock).insert(
             name="Nightly",
             subsystem=UPDATER,

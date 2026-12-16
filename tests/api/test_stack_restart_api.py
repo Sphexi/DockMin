@@ -62,7 +62,7 @@ STOPPED_WARNING = (
 @pytest.fixture
 async def stack_host(world: World, container_host: ContainerEngine) -> ContainerEngine:
     container_host.add_image(IMAGE)
-    await install_scripted_compose(world.app.state.engine.compose, container_host)
+    await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
     return container_host
 
 
@@ -164,11 +164,11 @@ async def test_a_json_restart_that_cannot_run_answers_a_stable_reason_and_runs_n
     key = ObjectKey(world.remote_id, "stack", NAME)
     holder = LockHolder(UserActor(ADMIN_ID), ADMIN_USERNAME, "redeploy")
 
-    async with world.app.state.engine.locks.hold(key, holder):
+    async with world.app.state.runtime.engine.locks.hold(key, holder):
         busy = await admin_api.post(f"{url}/restart")
-    world.app.state.self_identity = home_identity(world.remote_id, compose_project=NAME)
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, compose_project=NAME)
     protected = await admin_api.post(f"{url}/restart")
-    world.app.state.self_identity = None
+    world.app.state.runtime.self_identity = None
     never_deployed = await admin_api.post(f"{base(world)}/fresh/restart")
     stop_service(stack_host, NAME, "web")
     stopped = await admin_api.post(f"{url}/restart")

@@ -30,7 +30,7 @@ WEBSOCKET_PATH = "/environments/1/containers/c/terminal/ws"
 
 
 async def link(app: FastAPI, user_id: int, identity: str) -> None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET external_identity = ? WHERE id = ?", (identity, user_id))
 
 

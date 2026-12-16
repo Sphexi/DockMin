@@ -10,7 +10,8 @@ from httpx import AsyncClient
 from app.config import ENV_PREFIX, ConfigError, load_settings
 from app.db.repositories.activity_event import MAX_DETAIL_TEXT
 from app.services.activity import ActivityRecorder, UserActor
-from app.services.self_update import finish_updates, reserve_update
+from app.services.self_update import reserve_update
+from app.wiring.instance import finish_updates
 from tests.auth_support import ADMIN_ID
 from tests.docker_engine.container_engine import ContainerEngine
 from tests.updater.hosting import (
@@ -405,7 +406,7 @@ class TestCompletion:
         selfhost.dispatcher()
         seed_update(selfhost, outcome=outcome, reason=reason)
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         [row] = await selfhost.rows(OUTCOME_ROWS)
         [detail] = await selfhost.details(action)
@@ -413,7 +414,7 @@ class TestCompletion:
         assert detail["update_id"] == UPDATE_ID and detail["request_event_id"] == 1
         assert detail["container_name"] == SELF_NAME
         assert row["target_id"] == (CREATED_BY_HELPER if outcome == "succeeded" else SELF_ID)
-        async with selfhost.app.state.database.session() as db:
+        async with selfhost.app.state.runtime.database.session() as db:
             actor = await db.fetch_one(
                 "SELECT actor_user_id FROM activity_event WHERE action = ?", (action,)
             )
@@ -436,7 +437,7 @@ class TestCompletion:
         directory = seed_update(selfhost, outcome=outcome, reason=reason)
         add_helper(selfhost, UPDATE_ID, 0x501, "exited")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert not (directory / "plan.json").exists()
         assert directory.exists() == kept
@@ -451,7 +452,7 @@ class TestCompletion:
         directory = seed_update(selfhost, outcome="rollback_failed", reason="exited")
         copy_database(directory)
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         [detail] = await selfhost.details("instance_update_rolled_back")
         assert (detail["reason"], detail["cause"]) == ("rollback_failed", "exited")
@@ -467,8 +468,8 @@ class TestCompletion:
 
         await asyncio.gather(dispatcher.complete(UPDATE_ID), dispatcher.complete(UPDATE_ID))
         left = directory.exists() and (directory / "recorded").exists()
-        await finish_updates(selfhost.app)
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert left
         assert [r["action"] for r in await selfhost.rows(OUTCOME_ROWS)] == ["instance_updated"]
@@ -496,10 +497,10 @@ class TestCompletion:
             selfhost, outcome="rolled_back", reason="unhealthy", excerpt=(*secret, *lines[1:])
         )
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         [detail] = await selfhost.details("instance_update_rolled_back")
-        async with selfhost.app.state.database.session() as db:
+        async with selfhost.app.state.runtime.database.session() as db:
             stored = await db.fetch_one(
                 "SELECT value FROM setting WHERE key = 'instance_update_outcome'"
             )
@@ -519,7 +520,7 @@ class TestCompletion:
         selfhost.host.add("f" * 64, OLD_PREVIOUS, state="exited")
         seed_update(selfhost, outcome="succeeded")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         [detail] = await selfhost.details("instance_updated")
         assert detail["previous_container_left"] is True
@@ -531,7 +532,7 @@ class TestCompletion:
         directory = seed_update(selfhost)
         (directory / "result.json").write_text("{not json", encoding="utf-8")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         rows = await selfhost.rows(OUTCOME_ROWS)
         assert [(r["action"], r["reason"]) for r in rows] == [
@@ -561,7 +562,7 @@ class TestHelperRemoval:
         )
         add_helper(selfhost, OTHER_UPDATE_ID, 0x505, "running")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert selfhost.others() == [
             f"{0x502:064x}",
@@ -577,7 +578,7 @@ class TestHelperRemoval:
         seed_update(selfhost, outcome="succeeded")
         add_helper(selfhost, UPDATE_ID, 0x501, "running")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         [removal] = selfhost.host.calls("DELETE")
         assert removal.query["force"] == "true"
@@ -591,7 +592,7 @@ class TestHelperRemoval:
         directory = seed_update(selfhost, outcome="succeeded")
         add_helper(selfhost, UPDATE_ID, 0x501, "exited")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert directory.exists() and not (directory / "plan.json").exists()
         assert len(selfhost.helpers()) == 1
@@ -615,7 +616,7 @@ class TestHelperRemoval:
             image_id=OTHER_IMAGE_ID,
         )
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert selfhost.others() == [
             f"{0x502:064x}",
@@ -635,8 +636,8 @@ class TestRecovery:
         if state:
             add_helper(selfhost, UPDATE_ID, 0x501, state)
 
-        await finish_updates(selfhost.app)
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
+        await finish_updates(selfhost.app.state.runtime)
 
         rows = await selfhost.rows(OUTCOME_ROWS)
         [detail] = await selfhost.details("instance_update_lost")
@@ -653,7 +654,7 @@ class TestRecovery:
     ) -> None:
         dispatcher = selfhost.dispatcher()
         reserve_update(selfhost.data_dir, UPDATE_ID)
-        async with selfhost.app.state.database.session() as db:
+        async with selfhost.app.state.runtime.database.session() as db:
             await ActivityRecorder(db).record_event(
                 UserActor(ADMIN_ID),
                 action="instance_update_requested",
@@ -663,7 +664,7 @@ class TestRecovery:
                 detail={"update_id": UPDATE_ID, "container_name": SELF_NAME},
             )
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         rows = await selfhost.rows(OUTCOME_ROWS)
         assert [(r["action"], r["reason"]) for r in rows] == [
@@ -680,7 +681,7 @@ class TestRecovery:
         copy_database(directory)
         (directory / "recorded").write_text("{not json", encoding="utf-8")
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert (directory / "db-before" / "dockmin.db").exists()
 
@@ -690,7 +691,7 @@ class TestRecovery:
         selfhost.dispatcher()
         directory = seed_update(selfhost)
         helper = add_helper(selfhost, UPDATE_ID, 0x501, "running")
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
         waiting = await selfhost.rows(OUTCOME_ROWS)
 
         helper.state = "exited"
@@ -706,7 +707,7 @@ class TestRecovery:
         selfhost.dispatcher()
         directory = seed_update(selfhost)
         helper = add_helper(selfhost, UPDATE_ID, 0x501, "running")
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         del selfhost.host.boxes[helper.id]
         await until(lambda: (directory / "recorded").exists())
@@ -724,7 +725,7 @@ class TestRecovery:
         directory = seed_update(selfhost)
         selfhost.host.listing_status = 500
 
-        await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app.state.runtime)
 
         assert await selfhost.rows(OUTCOME_ROWS) == []
         assert directory.exists()

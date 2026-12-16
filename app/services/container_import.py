@@ -54,6 +54,7 @@ from app.services.container_import_plan import (
 from app.services.container_import_store import PreparedContainer, PreparedContainerStore
 from app.services.container_spec import FormState
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.export_integrity import (
     ArchiveIntegrity,
     IntegrityMismatch,
@@ -439,7 +440,8 @@ class ContainerImportService:
 
         StackUploadGone when the upload is not held for this session.
         """
-        environment = await self._require_environment(actor, environment_id)
+        environment_id = await self._require_environment(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         held = await self._held(actor, session_id, environment_id, upload_id)
         manifest = held.summary.manifest
         plan = await self._plan(held, environment_id, choices or ContainerChoices())
@@ -545,7 +547,7 @@ class ContainerImportService:
         ObjectBusy.
         """
         require_administrator(actor)
-        await self._require_environment(actor, environment_id)
+        environment_id = await self._require_environment(actor, environment_id)
         held = await self._held_for(actor, environment_id, upload_id)
         try:
             return await self._prepare(actor, environment_id, held, choices, expected_plan)
@@ -555,7 +557,7 @@ class ContainerImportService:
     async def _prepare(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         held: HeldStack,
         choices: ContainerChoices,
         expected_plan: str,
@@ -652,10 +654,11 @@ class ContainerImportService:
             sum(1 for item in section.environment if item.secret),
         )
 
-    async def _require_environment(self, actor: Principal, environment_id: int) -> Any:
+    async def _require_environment(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         require_administrator(actor)
-        await self._authoriser.require_environment(actor, environment_id)
-        return await self._hosts.environment(environment_id)
+        checked = await self._authoriser.require_environment(actor, environment_id)
+        await self._hosts.environment(environment_id)
+        return checked
 
     async def _held(
         self, actor: Principal, session_id: int, environment_id: int, upload_id: str
@@ -782,7 +785,7 @@ class ContainerImportService:
         return dict(FormState.from_form(values).values)
 
     async def _plan(
-        self, held: HeldStack, environment_id: int, choices: ContainerChoices
+        self, held: HeldStack, environment_id: EnvironmentPass, choices: ContainerChoices
     ) -> ContainerImportPlan:
         manifest = held.summary.manifest
         section = _section(manifest)

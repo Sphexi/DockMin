@@ -45,6 +45,7 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, StackFiles, build_target
 from app.services.container_actions import BusyView
+from app.services.environment_pass import EnvironmentPass
 from app.services.git_source import Snapshot
 from app.services.guards import require_administrator
 from app.services.host_objects import audited_client, hold_all, in_transaction
@@ -339,7 +340,7 @@ class StackService:
         if template is not None:
             audit.detail["template"] = template
         with named_reasons():
-            await self._authoriser.require_create(actor, environment_id)
+            environment_id = await self._authoriser.require_create(actor, environment_id)
             if not allow_builds:
                 await refuse_builds_over_json(compose_text)
             environment = await self._hosts.environment(environment_id)
@@ -367,6 +368,7 @@ class StackService:
                         validated = await self._validator.validate(
                             actor,
                             validation_request(
+                                environment_id=environment_id,
                                 environment=environment,
                                 client=client,
                                 cli=cli,
@@ -501,7 +503,9 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             environment = await self._hosts.environment(environment_id)
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
@@ -534,6 +538,7 @@ class StackService:
                     validated = await self._validator.validate(
                         actor,
                         validation_request(
+                            environment_id=environment_id,
                             environment=environment,
                             client=client,
                             cli=cli,
@@ -591,7 +596,9 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             checked = checked_file_name(file)
@@ -624,6 +631,7 @@ class StackService:
                     await self._validator.validate(
                         actor,
                         validation_request(
+                            environment_id=environment_id,
                             environment=environment,
                             client=client,
                             cli=cli,
@@ -716,7 +724,9 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             if FILE_NAME.fullmatch(file) is None:
@@ -752,6 +762,7 @@ class StackService:
                     await self._validator.validate(
                         actor,
                         validation_request(
+                            environment_id=environment_id,
                             environment=environment,
                             client=client,
                             cli=cli,
@@ -1066,7 +1077,7 @@ class StackService:
         audit = current_audit()
         audit.detail.update(method=RESTART_METHOD, trigger="schedule")
         with named_reasons():
-            row = await self._runner.automation_stack(actor, environment_id, name)
+            environment_id, row = await self._runner.automation_stack(actor, environment_id, name)
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             self._runner.refuse_self(environment_id, row.name)
@@ -1141,7 +1152,9 @@ class StackService:
         audit = current_audit()
         audit.detail["method"] = RESTART_METHOD
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             self._runner.refuse_self(environment_id, row.name)
@@ -1237,7 +1250,9 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             audit.target_id = row.name
             audit.detail.update(
                 stack_id=row.id, volumes=remove_volumes, remove_orphans=remove_orphans
@@ -1276,7 +1291,7 @@ class StackService:
                 volumes: tuple[str, ...] = ()
                 if remove_volumes:
                     volumes = await self._lock_volumes(
-                        actor, row, client, expected_volumes, held, holder
+                        actor, environment_id, row, client, expected_volumes, held, holder
                     )
                 project = (
                     await held.enter_async_context(
@@ -1330,7 +1345,9 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            environment_id, row = await self._queries.reach_stack(
+                actor, environment_id, name, "write"
+            )
             require_administrator(actor)
             audit.target_id = row.name
             self._release_imported(environment_id, row.name)
@@ -1345,7 +1362,7 @@ class StackService:
                 )
             await self._runtime.files.discard(row.project_directory)
 
-    async def _namespace_survives(self, environment_id: int, name: str) -> bool:
+    async def _namespace_survives(self, environment_id: EnvironmentPass, name: str) -> bool:
         """Report whether a Swarm namespace may fold to the name; only a Swarm host is read."""
         environment = await self._hosts.environment(environment_id)
         if not swarm_namespaces_apply(environment):
@@ -1407,7 +1424,7 @@ class StackService:
             compose_text, variables, files = adoption_inputs(prepared)
         audit = current_audit()
         with named_reasons():
-            await self._authoriser.require_environment(actor, environment_id)
+            environment_id = await self._authoriser.require_environment(actor, environment_id)
             require_administrator(actor)
             environment = await self._hosts.environment(environment_id)
             checked = checked_name(name)
@@ -1447,6 +1464,7 @@ class StackService:
                         validated = await self._validator.validate(
                             actor,
                             validation_request(
+                                environment_id=environment_id,
                                 environment=environment,
                                 client=client,
                                 cli=cli,
@@ -1607,13 +1625,14 @@ class StackService:
     async def _lock_volumes(
         self,
         actor: Principal,
+        environment_id: EnvironmentPass,
         row: StoredStack,
         client: EngineClient,
         expected: str | None,
         held: AsyncExitStack,
         holder: LockHolder,
     ) -> tuple[str, ...]:
-        plan = await self._queries.plan_volumes(actor, row, client=client)
+        plan = await self._queries.plan_volumes(actor, environment_id, row, client=client)
         if expected is None or plan.digest != expected:
             raise ChangedSinceReview
         if plan.cannot_change:

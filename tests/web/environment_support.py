@@ -100,10 +100,10 @@ def bearer(token: str) -> dict[str, str]:
 
 async def seed_world(app: FastAPI) -> World:
     """Add a local, a remote and an unreachable environment, with a group, tags and snapshots."""
-    clock = app.state.auth.clock
+    clock = app.state.runtime.auth.clock
     stamp = format_timestamp(clock())
     material = valid_material()
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         local = await seed_environment(db, clock, LOCAL_NAME, endpoint=LOCAL_SOCKET)
         remote = await seed_environment(
             db, clock, REMOTE_NAME, kind="tcp_tls", endpoint=REMOTE_ENDPOINT
@@ -115,7 +115,7 @@ async def seed_world(app: FastAPI) -> World:
             "UPDATE environment SET failed_stage = 'tcp', status_message = ? WHERE id = ?",
             (DOWN_MESSAGE, down.id),
         )
-        tls = EnvironmentTlsRepository(db, app.state.vault, clock)
+        tls = EnvironmentTlsRepository(db, app.state.runtime.vault, clock)
         for environment_id in (remote.id, down.id):
             await tls.replace(
                 environment_id,
@@ -244,7 +244,7 @@ def filled(path: str, **ids: int) -> str:
 
 
 async def rows(world: World, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         found = await db.fetch_limited(sql, params, limit=100)
     return [dict(row) for row in found]
 
@@ -345,7 +345,7 @@ def container_rows_in(html: str) -> list[list[str]]:
 
 async def hold_unreachable(world: World, environment_id: int) -> None:
     """Store the environment as unreachable, so its page makes no read of the host."""
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment SET status = 'unreachable', failed_stage = 'tcp' WHERE id = ?",
             (environment_id,),

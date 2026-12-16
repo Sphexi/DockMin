@@ -78,7 +78,7 @@ async def test_the_dashboard_lists_every_environment_and_shows_the_unreachable_o
 async def test_the_dashboard_makes_no_engine_call_and_still_renders_when_no_snapshot_exists(
     admin_client: AsyncClient, world: World
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM environment_snapshot")
 
     response = await admin_client.get("/")
@@ -176,7 +176,7 @@ async def test_an_htmx_request_gets_the_table_fragment_and_a_history_restore_get
 async def test_a_snapshot_older_than_three_refresh_intervals_is_badged_stale_on_the_dashboard(
     admin_client: AsyncClient, world: World
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment_snapshot SET captured_at = ? WHERE environment_id = ?",
             (LONG_AGO, world.local_id),
@@ -394,7 +394,7 @@ TABLE_ROW = re.compile(r"<tr>.*?</tr>", re.DOTALL)
 
 
 async def record_stacks(world: World, environment_id: int, count: int | None) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment_snapshot SET stack_count = ? WHERE environment_id = ?",
             (count, environment_id),
@@ -402,8 +402,8 @@ async def record_stacks(world: World, environment_id: int, count: int | None) ->
 
 
 async def record_compose(world: World, environment_id: int, version: str) -> None:
-    async with world.app.state.database.session() as db:
-        await EnvironmentRepository(db, world.app.state.auth.clock).record_compose_version(
+    async with world.app.state.runtime.database.session() as db:
+        await EnvironmentRepository(db, world.app.state.runtime.auth.clock).record_compose_version(
             environment_id, version
         )
 
@@ -442,7 +442,7 @@ async def test_the_sidebar_links_stacks_and_the_page_names_a_compose_below_the_f
 ) -> None:
     target = f"/environments/{world.remote_id}"
     stacks = f"{target}/stacks"
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, ("blog", "compose"))
     await record_compose(world, world.remote_id, SUPPORTED_COMPOSE)
     supported = await admin_client.get(target)
@@ -465,7 +465,7 @@ async def test_the_footer_names_the_compose_version_the_runtime_holds_after_a_re
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     later = tmp_path / "later-compose"
     monkeypatch.setattr(compose_setup, "DETECTION_RETRY_SECONDS", 0.0)
 
@@ -494,7 +494,7 @@ SUMMARY = re.compile(r'<p id="results-summary"[^>]*>\s*(\d+) images?')
 
 
 async def store_update(world: World, environment_id: int, reference: str, state: str) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO image_update_status (environment_id, image_reference, state, "
             "remote_digest, checked_at) VALUES (?, ?, ?, ?, ?)",
@@ -547,7 +547,7 @@ async def test_loading_the_environment_page_asks_no_registry_for_anything(
         raise AssertionError("a registry was contacted")
 
     manifests = ScriptedManifests()
-    registries = world.app.state.registries
+    registries = world.app.state.runtime.registries
     real = (registries.manifests, registries.http)
     registries.manifests = manifests
     registries.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
@@ -568,7 +568,7 @@ async def test_loading_the_environment_page_asks_no_registry_for_anything(
 async def test_an_unreachable_environment_shows_the_figures_kept_in_the_database_and_reads_nothing(
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.down_id, ("blog", "compose"))
 
     page = await admin_client.get(f"/environments/{world.down_id}")
@@ -603,7 +603,7 @@ async def test_a_host_that_cannot_be_read_says_so_and_shows_dashes_for_what_it_h
 async def test_the_stack_grid_and_container_table_list_what_the_host_holds(
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.local_id, (STACK, "compose"), ("idle", "compose"))
 
     page = await admin_client.get(f"/environments/{world.local_id}")

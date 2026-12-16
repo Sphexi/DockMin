@@ -13,10 +13,11 @@ from app.auth.principal import Principal
 from app.auth.services import AuthRuntime, build_session_service
 from app.auth.token_format import token_pattern
 from app.config import Settings
-from app.db.engine import Database, DatabaseClosed, Session
+from app.db.engine import DatabaseClosed, Session
 from app.db.repositories.api_token import ApiTokenRepository
 from app.db.repositories.clocked import parse_timestamp
 from app.db.repositories.user import UserRepository
+from app.runtime import runtime_of
 
 # The methods on which an access platform's header may open a session.
 EXCHANGE_METHODS: Final = frozenset({"GET", "HEAD"})
@@ -25,13 +26,13 @@ _API_TOKEN: Final = token_pattern(tokens.TOKEN_MARK)
 
 def carries_credential(connection: HTTPConnection) -> bool:
     """Report whether the request presents anything that could resolve to a user, valid or not."""
-    state = connection.app.state
-    settings: Settings = state.settings
+    state = runtime_of(connection)
+    settings = state.settings
     if _bearer(connection) is not None or sessions.session_cookie_name(settings) in (
         connection.cookies
     ):
         return True
-    runtime: AuthRuntime = state.auth
+    runtime = state.auth
     return (
         runtime.platform is not None
         and connection.scope["type"] == "http"
@@ -47,8 +48,8 @@ async def credential_is_valid(connection: HTTPConnection) -> bool:
     Records no activity and opens no session, so it must not stand in for resolving the principal.
     A database that is absent, closed or busy makes the answer False.
     """
-    state = connection.app.state
-    database: Database | None = getattr(state, "database", None)
+    state = runtime_of(connection)
+    database = state.database
     presented = _bearer(connection)
     cookie = connection.cookies.get(sessions.session_cookie_name(state.settings))
     if database is None or (presented is None and cookie is None):

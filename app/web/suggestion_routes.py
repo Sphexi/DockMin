@@ -12,18 +12,14 @@ from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind
+from app.runtime import runtime_of
 from app.services.activity import SUBSYSTEMS
-from app.services.assembly import Suggestions
-from app.services.name_suggestions import (
-    EVERY_STACK_KIND,
-    EnvironmentKind,
-    GlobalKind,
-    NameOption,
-)
+from app.services.name_suggestions import EVERY_STACK_KIND, EnvironmentKind, GlobalKind, NameOption
 from app.subsystems.base import Subsystem
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
 from app.web.templating import render_partial
+from app.wiring.providers.hosts import Suggestions
 
 router = APIRouter(tags=["suggestions"], dependencies=[Depends(require_user)])
 
@@ -81,14 +77,6 @@ class SuggestionFlights:
                 del self._running[key]
 
 
-def _flights(request: Request) -> SuggestionFlights:
-    flights = getattr(request.app.state, "suggestion_flights", None)
-    if not isinstance(flights, SuggestionFlights):
-        flights = SuggestionFlights()
-        request.app.state.suggestion_flights = flights
-    return flights
-
-
 def _typed(request: Request, field: str | None) -> str | None:
     """Return the text typed into the named field; 404 for a field name that is not one."""
     if field is None or FIELD_NAME.fullmatch(field) is None:
@@ -108,7 +96,7 @@ def _rule_target(
     chosen = RULE_TARGET_KINDS.get(target_kind or "")
     if chosen is None or subsystem is None or not SUBSYSTEMS.get(subsystem):
         return None, frozenset()
-    scheduler = getattr(request.app.state, "scheduler", None)
+    scheduler = runtime_of(request).scheduler
     handler = None if scheduler is None else scheduler.handlers.get(subsystem)
     if not isinstance(handler, Subsystem) or target_kind not in handler.target_kinds:
         return None, frozenset()
@@ -142,7 +130,7 @@ async def environment_suggestions(
     typed = _typed(request, field)
     if chosen is None or typed is None:
         return _options(request, ())
-    found = await _flights(request).run(
+    found = await runtime_of(request).suggestion_flights.run(
         actor,
         kind,
         suggestions.in_environment(actor, environment_id, chosen, typed, stack_kinds=stack_kinds),
@@ -165,5 +153,7 @@ async def global_suggestions(
     typed = _typed(request, field)
     if typed is None:
         return _options(request, ())
-    found = await _flights(request).run(actor, kind, suggestions.global_names(actor, chosen, typed))
+    found = await runtime_of(request).suggestion_flights.run(
+        actor, kind, suggestions.global_names(actor, chosen, typed)
+    )
     return _options(request, found)

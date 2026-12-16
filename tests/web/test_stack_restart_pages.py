@@ -147,14 +147,14 @@ async def test_a_confirmation_that_no_longer_matches_the_containers_refuses_and_
     await create(admin_client, world, NAME, scripted(THREE_SERVICES, record))
     reviewed = form_values((await admin_client.get(f"{base}/restart")).text)
     stack_host.add(STRAY, "stray", labels={STACK_LABEL: NAME, SERVICE_LABEL: "ghost"})
-    before = len(world.app.state.engine.stack_jobs)
+    before = len(world.app.state.runtime.engine.stack_jobs)
 
     stale = await admin_client.post(f"{base}/restart", data=reviewed)
     unbound = await admin_client.post(f"{base}/restart", data=csrf_form(admin_client))
 
     assert [stale.status_code, unbound.status_code] == [CONFLICT, CONFLICT]
     assert STALE in flat(stale) and "Review again" in flat(stale)
-    assert len(world.app.state.engine.stack_jobs) == before
+    assert len(world.app.state.runtime.engine.stack_jobs) == before
     assert lifecycle_calls(record) == []
     assert await stack_rows(world, RESTART_FAILURES) == [{"reason": "changed_since_review"}] * 2
 
@@ -193,8 +193,8 @@ async def test_dockmins_own_stack_is_not_offered_a_restart_and_the_run_is_refuse
     record = tmp_path / "calls.jsonl"
     await create(admin_client, world, NAME, scripted(THREE_SERVICES, record))
     reviewed = form_values((await admin_client.get(f"{base}/restart")).text)
-    world.app.state.self_identity = home_identity(world.remote_id, compose_project=NAME)
-    before = len(world.app.state.engine.stack_jobs)
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, compose_project=NAME)
+    before = len(world.app.state.runtime.engine.stack_jobs)
 
     detail = await admin_client.get(base)
     confirm = await admin_client.get(f"{base}/restart")
@@ -203,7 +203,7 @@ async def test_dockmins_own_stack_is_not_offered_a_restart_and_the_run_is_refuse
     assert detail.status_code == OK and not restart_link(detail)
     assert confirm.status_code == CONFLICT and "Protected" in flat(confirm)
     assert refused.status_code == CONFLICT and "Protected" in flat(refused)
-    assert len(world.app.state.engine.stack_jobs) == before
+    assert len(world.app.state.runtime.engine.stack_jobs) == before
     assert lifecycle_calls(record) == []
 
 
@@ -223,7 +223,7 @@ async def test_a_standard_user_without_write_on_every_container_is_refused_and_h
     stack_host.add(HIDDEN, "mine-secret-1", labels={STACK_LABEL: MINE, SERVICE_LABEL: "secret"})
     await plant_control(world.app, world.remote_id, "container", EXTRA, public=True, level="read")
     await plant_control(world.app, world.remote_id, "container", HIDDEN, administrators_only=True)
-    before = len(world.app.state.engine.stack_jobs)
+    before = len(world.app.state.runtime.engine.stack_jobs)
 
     page = await standard_client.get(f"{base}/restart")
     admin_page = await admin_client.get(f"{base}/restart")
@@ -240,7 +240,7 @@ async def test_a_standard_user_without_write_on_every_container_is_refused_and_h
     assert "1 container" not in flat(admin_page) and "expected_containers" in admin_page.text
     assert refused.status_code == FORBIDDEN and MEMBERS_REFUSED in flat(refused)
     assert unbound.status_code == CONFLICT
-    assert len(world.app.state.engine.stack_jobs) == before
+    assert len(world.app.state.runtime.engine.stack_jobs) == before
     assert lifecycle_calls(record) == []
     assert await stack_rows(world, RESTART_FAILURES) == [
         {"reason": "restricted"},
@@ -268,7 +268,7 @@ async def test_a_standard_user_on_a_local_socket_environment_cannot_restart(
             expected_digest=digest_in(panel.text),
         ),
     )
-    before = len(world.app.state.engine.stack_jobs)
+    before = len(world.app.state.runtime.engine.stack_jobs)
 
     detail = await standard_client.get(base)
     confirm = await standard_client.get(f"{base}/restart")
@@ -276,5 +276,5 @@ async def test_a_standard_user_on_a_local_socket_environment_cannot_restart(
 
     assert detail.status_code == OK and not restart_link(detail)
     assert (confirm.status_code, posted.status_code) == (FORBIDDEN, FORBIDDEN)
-    assert len(world.app.state.engine.stack_jobs) == before
+    assert len(world.app.state.runtime.engine.stack_jobs) == before
     assert lifecycle_calls(record) == []

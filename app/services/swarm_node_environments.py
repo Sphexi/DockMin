@@ -10,6 +10,7 @@ from app.db.repositories.environment import Environment
 from app.docker_engine.errors import EngineError
 from app.docker_engine.models import SwarmInfo, SwarmNode, SystemInfo
 from app.logging import get_logger
+from app.services.environment_pass import EnvironmentPass
 from app.services.swarm_service_views import ServiceInvalid
 
 logger = get_logger(__name__)
@@ -34,7 +35,7 @@ class NodeEnvironmentAmbiguous(ServiceInvalid):
 @dataclass(frozen=True, slots=True)
 class NodeEnvironmentChoice:
     node_id: str
-    environment_id: int
+    environment_id: EnvironmentPass
     environment_name: str
 
 
@@ -57,11 +58,13 @@ class _HostClient(Protocol):
 class _Hosts(Protocol):
     async def environment(self, environment_id: int) -> Environment: ...
 
-    async def client(self, environment_id: int) -> _HostClient: ...
+    async def client(self, environment_id: EnvironmentPass) -> _HostClient: ...
 
 
 class _EnvironmentGate(Protocol):
-    async def environment_visible(self, principal: Principal, environment_id: int) -> bool: ...
+    async def environment_pass(
+        self, principal: Principal, environment_id: int
+    ) -> EnvironmentPass | None: ...
 
 
 class _EnvironmentIds(Protocol):
@@ -84,9 +87,9 @@ async def resolve_node_environment(
     authoriser: _EnvironmentGate,
     hosts: _Hosts,
     environments: _EnvironmentIds,
-    manager_environment_id: int,
+    manager_environment_id: EnvironmentPass,
     node_id: str,
-) -> int | None:
+) -> EnvironmentPass | None:
     """Return the one environment verified as the node, or None when none is.
 
     Raises NodeEnvironmentAmbiguous when two environments verify.
@@ -104,7 +107,7 @@ async def node_environment_choices(
     authoriser: _EnvironmentGate,
     hosts: _Hosts,
     environments: _EnvironmentIds,
-    manager_environment_id: int,
+    manager_environment_id: EnvironmentPass,
 ) -> tuple[NodeEnvironmentChoice, ...]:
     """Return every reachable environment verified as a node of the manager's cluster."""
     return tuple(
@@ -119,7 +122,7 @@ async def _verified(
     authoriser: _EnvironmentGate,
     hosts: _Hosts,
     environments: _EnvironmentIds,
-    manager_environment_id: int,
+    manager_environment_id: EnvironmentPass,
     *,
     node_id: str | None,
 ) -> list[NodeEnvironmentChoice]:
@@ -131,14 +134,14 @@ async def _verified(
         return []
     results = await asyncio.gather(
         *(
-            _probe(hosts, manager_environment_id, manager_node_id, row, node_id)
-            for row in candidates
+            _probe(hosts, manager_environment_id, manager_node_id, checked, row, node_id)
+            for checked, row in candidates
         )
     )
     return [choice for choice in results if choice is not None]
 
 
-async def _manager_node_id(hosts: _Hosts, manager_environment_id: int) -> str | None:
+async def _manager_node_id(hosts: _Hosts, manager_environment_id: EnvironmentPass) -> str | None:
     try:
         async with asyncio.timeout(NODE_PROBE_TIMEOUT_SECONDS):
             info = (await (await hosts.client(manager_environment_id)).system.info()).swarm
@@ -156,10 +159,10 @@ async def _candidates(
     authoriser: _EnvironmentGate,
     hosts: _Hosts,
     environments: _EnvironmentIds,
-    manager_environment_id: int,
-) -> list[Environment] | None:
+    manager_environment_id: EnvironmentPass,
+) -> list[tuple[EnvironmentPass, Environment]] | None:
     """Return the active-Swarm environments the caller may see, or None past the bound."""
-    rows: list[Environment] = []
+    rows: list[tuple[EnvironmentPass, Environment]] = []
     after = 0
     while ids := await environments.list_ids_page(limit=_PAGE, after_id=after):
         after = ids[-1]
@@ -169,7 +172,8 @@ async def _candidates(
             row = await _stored(hosts, environment_id)
             if row is None or row.swarm_state != _ACTIVE:
                 continue
-            if not await authoriser.environment_visible(actor, environment_id):
+            checked = await authoriser.environment_pass(actor, environment_id)
+            if checked is None:
                 continue
             if len(rows) == MAX_NODE_CANDIDATES:
                 logger.info(
@@ -177,7 +181,7 @@ async def _candidates(
                     extra={"environment_id": manager_environment_id},
                 )
                 return None
-            rows.append(row)
+            rows.append((checked, row))
     return rows
 
 
@@ -190,14 +194,15 @@ async def _stored(hosts: _Hosts, environment_id: int) -> Environment | None:
 
 async def _probe(
     hosts: _Hosts,
-    manager_environment_id: int,
+    manager_environment_id: EnvironmentPass,
     manager_node_id: str,
+    environment_id: EnvironmentPass,
     row: Environment,
     wanted: str | None,
 ) -> NodeEnvironmentChoice | None:
     try:
         async with asyncio.timeout(NODE_PROBE_TIMEOUT_SECONDS):
-            info = (await (await hosts.client(row.id)).system.info()).swarm
+            info = (await (await hosts.client(environment_id)).system.info()).swarm
             if wanted is not None and info.node_id != wanted:
                 return None
             if not verifies(info, info.node_id, manager_node_id):
@@ -213,5 +218,5 @@ async def _probe(
     if node.id != info.node_id:
         return None
     return NodeEnvironmentChoice(
-        node_id=info.node_id, environment_id=row.id, environment_name=row.name
+        node_id=info.node_id, environment_id=environment_id, environment_name=row.name
     )

@@ -155,7 +155,7 @@ async def list_target(
     environment_id: int | None,
     name: str,
     *,
-    require_environment: Callable[[Principal, int], Awaitable[None]],
+    require_environment: Callable[[Principal, int], Awaitable[object]],
     environment_type: Callable[[int], Awaitable[str | None]],
 ) -> OriginTarget:
     """Return a list origin the viewer may open; ResourceNotFound otherwise."""

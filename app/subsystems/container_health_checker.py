@@ -36,6 +36,7 @@ from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
 from app.services.container_evidence import engine_moment, health_evidence
 from app.services.containers import display_name, parse_engine_time
+from app.services.environment_pass import EnvironmentPass
 from app.services.network_joiners import StaleNetwork, joined_reference, stale_network_of
 from app.services.object_inspector import EnvironmentUnavailable, unavailable_from
 from app.services.object_locks import ObjectKey
@@ -74,7 +75,6 @@ from app.subsystems.base import (
 )
 from app.subsystems.container_state_classifier import UNHEALTHY_ACTION
 from app.subsystems.pattern_targets import match_containers, no_match, visible_stack_names
-from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     CONTAINER_KINDS,
     ContainerPatternTarget,
@@ -92,6 +92,7 @@ from app.subsystems.selectors import (
     term_text,
 )
 from app.subsystems.target_previews import preview_matches
+from app.wiring.runs import RunServices, check_target, run_services
 
 NAME: Final = HEALTH_CHECKER
 RESTARTED_ACTION: Final = "container_restarted"
@@ -193,7 +194,7 @@ class _Pass:
     services: RunServices
     params: HealthCheckerParameters
     selector: Selector
-    environment_id: int
+    environment_id: EnvironmentPass
     rule: AutomationRule
     tally: ObjectTally
     rotation: int
@@ -791,7 +792,7 @@ class ContainerHealthChecker(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:
@@ -932,7 +933,7 @@ class ContainerHealthChecker(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         selector: Selector,
         matched: _Matched,
     ) -> list[ContainerSummary]:
@@ -972,7 +973,7 @@ class ContainerHealthChecker(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         selector: Selector,
         *,
         unhealthy_only: bool = True,

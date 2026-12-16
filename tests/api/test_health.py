@@ -46,7 +46,7 @@ async def test_ready_reports_every_check_up(started_client: AsyncClient) -> None
 async def test_ready_returns_503_and_marks_database_down_without_its_error_when_unreadable(
     started_client: AsyncClient, app: FastAPI
 ) -> None:
-    app.state.database.path.write_bytes(NOT_A_DATABASE)
+    app.state.runtime.database.path.write_bytes(NOT_A_DATABASE)
 
     response = await started_client.get("/api/ready")
 
@@ -86,7 +86,7 @@ async def test_ready_returns_503_and_marks_data_dir_down_when_it_is_missing(
 async def test_ready_reports_a_raising_check_as_down_without_its_error(
     client: AsyncClient, app: FastAPI
 ) -> None:
-    app.state.readiness_checks["broken"] = _broken_check
+    app.state.runtime.readiness_checks["broken"] = _broken_check
 
     response = await client.get("/api/ready")
 

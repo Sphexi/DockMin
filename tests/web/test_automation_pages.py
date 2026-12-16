@@ -110,7 +110,7 @@ async def test_every_page_of_a_rule_renders_never_cached_and_without_inline_code
     admin_client: AsyncClient, world: World, rule: int
 ) -> None:
     await admin_client.post(f"/automation/rules/{rule}/dry-run", data=csrf_form(admin_client))
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     run_id = (await rows(world.app, "SELECT id FROM job_run ORDER BY id DESC LIMIT 1"))[0]["id"]
     pages = [
         "/automation",
@@ -382,7 +382,7 @@ async def test_the_run_page_lists_the_targets_their_outcomes_and_the_names_not_f
         param_window_seconds="",
     )
     await admin_client.post(f"/automation/rules/{rule_id}/dry-run", data=csrf_form(admin_client))
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     run_id = (await rows(world.app, "SELECT id FROM job_run ORDER BY id DESC LIMIT 1"))[0]["id"]
 
     text = text_of(await admin_client.get(f"/automation/rules/{rule_id}/runs/{run_id}"))
@@ -432,7 +432,7 @@ async def test_a_rule_goes_through_edit_dry_run_enable_pause_run_disable_and_del
     )
     saved_notices = await landed_texts(client, saved)
     dry = await client.post(f"/automation/rules/{rule}/dry-run", data=csrf_form(client))
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     dry_page = await client.get(location(dry))
     bound = await rule_binding(world.app, rule)
     refused = await client.post(f"/automation/rules/{rule}/run", data=csrf_form(client, **bound))
@@ -449,7 +449,7 @@ async def test_a_rule_goes_through_edit_dry_run_enable_pause_run_disable_and_del
     resumed_notices = await landed_texts(client, resumed)
     reviewed = await reviewed_run_data(client, f"/automation/rules/{rule}/run")
     started = await client.post(f"/automation/rules/{rule}/run", data=reviewed)
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     disabled = await client.post(f"/automation/rules/{rule}/disable", data=csrf_form(client))
     disabled_notices = await landed_texts(client, disabled)
     delete_page = await client.get(f"/automation/rules/{rule}/delete")
@@ -483,7 +483,7 @@ async def test_enabling_from_a_stale_review_is_refused_and_the_rule_stays_disabl
     admin_client: AsyncClient, world: World, rule: int
 ) -> None:
     stale = await enable_data(admin_client, rule)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE automation_rule SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = ?",
             (rule,),
@@ -637,7 +637,7 @@ async def test_a_run_history_pages_and_serves_a_fragment_to_htmx(
 ) -> None:
     for _ in range(2):
         await admin_client.post(f"/automation/rules/{rule}/dry-run", data=csrf_form(admin_client))
-        await world.app.state.scheduler.scheduler.idle()
+        await world.app.state.runtime.scheduler.scheduler.idle()
 
     paged = await admin_client.get(f"/automation/rules/{rule}?limit=1")
     fragment = await admin_client.get(f"/automation/rules/{rule}", headers={"HX-Request": "true"})
@@ -684,7 +684,7 @@ async def test_the_jobs_pages_link_a_rule_and_offer_its_dry_run(
     ran = await admin_client.post(
         f"/jobs/{job_id}/run", data=csrf_form(admin_client, dry_run="yes")
     )
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     run_page = await admin_client.get(location(ran))
 
     assert f'href="/automation/rules/{rule}"' in page.text
@@ -714,7 +714,7 @@ INSERT_EVENTS = (
 
 
 async def exporter_rule(world: World) -> int:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(INSERT_TARGET)
     async with job_services(world.app) as services:
         rule = await services.rules.create(
@@ -731,10 +731,10 @@ async def exporter_rule(world: World) -> int:
 
 
 async def move_cursor(world: World, rule_id: int, last_event_id: int) -> None:
-    async with world.app.state.database.session() as db, db.transaction():
-        await ActivityExportCursorRepository(db, world.app.state.auth.clock).move_export_cursor(
-            rule_id, last_event_id=last_event_id, object_key="k"
-        )
+    async with world.app.state.runtime.database.session() as db, db.transaction():
+        await ActivityExportCursorRepository(
+            db, world.app.state.runtime.auth.clock
+        ).move_export_cursor(rule_id, last_event_id=last_event_id, object_key="k")
 
 
 async def total_events(world: World) -> int:
@@ -763,7 +763,7 @@ async def test_the_run_confirmation_of_an_instance_wide_rule_names_this_instance
 async def test_the_run_confirmation_warns_while_automation_is_paused_after_a_restore(
     admin_client: AsyncClient, world: World, rule: int
 ) -> None:
-    world.app.state.restore_gate.hold_automation()
+    world.app.state.runtime.restore_gate.hold_automation()
 
     page = await admin_client.get(f"/automation/rules/{rule}/run")
 
@@ -824,8 +824,8 @@ async def test_the_delete_page_mentions_retention_only_when_retention_is_on(
 ) -> None:
     rule_id = await exporter_rule(world)
     await move_cursor(world, rule_id, await total_events(world) - 1)
-    settings = world.app.state.settings.model_copy(update={"activity_retention_days": days})
-    monkeypatch.setattr(world.app.state, "settings", settings)
+    settings = world.app.state.runtime.settings.model_copy(update={"activity_retention_days": days})
+    monkeypatch.setattr(world.app.state.runtime, "settings", settings)
 
     text = await delete_page_text(admin_client, rule_id)
 
@@ -988,8 +988,8 @@ NOSCRIPT_REFRESH = "5"
 
 
 async def unfinished_run(world: World, rule_id: int) -> int:
-    clock = world.app.state.auth.clock
-    async with world.app.state.database.session() as db:
+    clock = world.app.state.runtime.auth.clock
+    async with world.app.state.runtime.database.session() as db:
         job = await ScheduledJobRepository(db, clock).get_for_rule(rule_id)
         assert job is not None
         run = await JobRunRepository(db, clock).start(
@@ -1019,7 +1019,7 @@ async def test_a_finished_rule_run_stops_polling_and_asks_for_no_reload(
     admin_client: AsyncClient, world: World, rule: int
 ) -> None:
     await admin_client.post(f"/automation/rules/{rule}/dry-run", data=csrf_form(admin_client))
-    await world.app.state.scheduler.scheduler.idle()
+    await world.app.state.runtime.scheduler.scheduler.idle()
     [run] = await rows(world.app, "SELECT MAX(id) AS id FROM job_run")
     path = f"/automation/rules/{rule}/runs/{run['id']}"
 

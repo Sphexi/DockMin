@@ -17,6 +17,7 @@ from app.client_address import bucket_key
 from app.config import Settings
 from app.logging import LOG_INTERVAL_SECONDS, get_logger
 from app.paths import FAVICON_PATH, PROBE_PATHS
+from app.runtime import runtime_of
 from app.web.admission import is_anonymous, mark_anonymous
 from app.web.limits import ErrorResponder, plain_error, refuse_request
 
@@ -86,19 +87,19 @@ def unenforced_listener(settings: Settings) -> Literal["http", "https", "both"] 
 def counted_address(scope: Scope) -> str | None:
     """Return the key of the peer address, or None when it may stand for many clients."""
     connection = HTTPConnection(scope)
-    if not connection.app.state.settings.client_addresses_enforced:
+    if not runtime_of(connection).settings.client_addresses_enforced:
         return None
     return bucket_key(connection.client.host) if connection.client else "unknown"
 
 
 def _refusal(connection: HTTPConnection) -> int | None:
     """Spend a token; return the seconds to wait when the request is to be refused."""
-    state = connection.app.state
-    limiter: AddressRateLimiter = state.rate_limiter
+    state = runtime_of(connection)
+    limiter = state.rate_limiter
     wait = limiter.take(connection.client.host if connection.client else "unknown")
     if wait is None:
         return None
-    enforced: bool = state.settings.client_addresses_enforced
+    enforced = state.settings.client_addresses_enforced
     if limiter.log_due():
         logger.warning("rate_limit_exceeded", extra={"enforced": enforced})
     return math.ceil(wait) if enforced else None

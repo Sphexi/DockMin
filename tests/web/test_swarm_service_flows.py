@@ -16,6 +16,7 @@ from app.services.swarm_services import SwarmServiceActions
 from tests.auth_support import csrf_form
 from tests.container_support import plant_control
 from tests.docker_engine.swarm_engine import SwarmEngine, plain_spec
+from tests.environment_passes import passed
 from tests.object_support import HTMX, rows_of
 from tests.swarm_support import (
     EMPTY_AUTH,
@@ -311,7 +312,7 @@ async def test_scaling_up_is_one_post_and_scaling_down_needs_a_confirmation_that
     assert down.status_code == SEE_OTHER and "scale?replicas=1" in down.headers["location"]
     assert fields["confirmed"] == "yes" and done.status_code == SEE_OTHER
     assert swarm_host.services[service_id]["Spec"]["Mode"] == {"Replicated": {"Replicas": 1}}
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         rows = await rows_of(db, "service_scaled")
     assert [(r["detail"]["replicas_before"], r["detail"]["replicas_after"]) for r in rows] == [
         (2, 3),
@@ -537,7 +538,7 @@ async def test_saving_a_stack_control_reads_the_members_first_and_covers_them(
         data=csrf_form(admin_client, visibility="public", access_level="read"),
     )
     saved_page = await land(admin_client, saved)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         row = await db.fetch_one(
             "SELECT sub_resource_ids FROM resource_control WHERE resource_type = 'stack'"
         )
@@ -672,7 +673,9 @@ JOB_MODE = {"ReplicatedJob": {"MaxConcurrent": 1, "TotalCompletions": 2}}
 
 def choose_nodes(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     async def choices(self: SwarmServiceQueries, actor: Any, environment_id: int) -> Any:
-        return tuple(NodeEnvironmentChoice(NODE_ID, 10 + n, name) for n, name in enumerate(names))
+        return tuple(
+            NodeEnvironmentChoice(NODE_ID, passed(10 + n), name) for n, name in enumerate(names)
+        )
 
     monkeypatch.setattr(SwarmServiceQueries, "node_choices", choices)
 

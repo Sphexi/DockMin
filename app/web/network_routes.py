@@ -13,7 +13,6 @@ from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, V
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.assembly import Access, Environments, Networks, NetworkServices
 from app.services.container_actions import ContainerGone, ContainerStateConflict, EngineRefused
 from app.services.containers import ContainerListTooLarge
 from app.services.environments import EnvironmentSummary
@@ -83,6 +82,9 @@ from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
 from app.web.templating import is_htmx_request
+from app.wiring.networks import NetworkServices
+from app.wiring.providers.hosts import Environments, Networks
+from app.wiring.providers.request import Access
 
 TABS_REGION: Final = Region("network-tabs", "outerHTML")
 

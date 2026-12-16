@@ -55,7 +55,7 @@ INSTALLED, REQUIRED = "v2.20.2", "v2.32.0"
 @pytest.fixture
 async def stack_host(world: World, container_host: ContainerEngine) -> ContainerEngine:
     container_host.add_image(IMAGE)
-    await install_scripted_compose(world.app.state.engine.compose, container_host)
+    await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
     return container_host
 
 
@@ -179,7 +179,7 @@ async def test_a_request_the_host_state_contradicts_is_a_409_or_400_and_runs_not
     missing_inputs = await admin_api.post(
         f"{url}/alpha/redeploy", json={"expected_file_digest": digest}
     )
-    async with world.app.state.engine.locks.hold(key, holder):
+    async with world.app.state.runtime.engine.locks.hold(key, holder):
         busy = await admin_api.post(f"{url}/alpha/stop")
 
     assert preexisting.status_code == CONFLICT
@@ -246,7 +246,7 @@ async def test_a_missing_or_too_old_compose_is_a_503_naming_both_versions_before
     record = tmp_path / "calls.jsonl"
     await admin_api.post(url, json=stack("alpha", scripted(WEB_SERVICE, record=str(record))))
     deployed = len(recorded(record))
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     digest = {"expected_file_digest": ZERO_DIGEST, "expected_inputs_digest": None}
 
     async def too_old() -> None:
@@ -277,7 +277,7 @@ async def test_a_run_past_its_deadline_is_an_unknown_outcome_and_frees_the_stack
     admin_api: AsyncClient, world: World, stack_host: ContainerEngine, tmp_path: Path
 ) -> None:
     url = base(world)
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     key = ObjectKey(world.remote_id, "stack", "slow")
     await use_compose_limits(compose, stack_host, operation_timeout=SHORT_DEADLINE, slots=4)
     created = await admin_api.post(url, json=stack("slow"))
@@ -297,8 +297,8 @@ async def test_a_run_past_its_deadline_is_an_unknown_outcome_and_frees_the_stack
 
     assert created.status_code == CREATED
     assert hung.status_code == UNAVAILABLE and error_of(hung)["reason"] == "outcome_unknown"
-    assert str(world.app.state.settings.data_dir) not in hung.text
-    assert world.app.state.engine.locks.holder_of(key) is None
+    assert str(world.app.state.runtime.settings.data_dir) not in hung.text
+    assert world.app.state.runtime.engine.locks.holder_of(key) is None
     assert after.status_code == OK
 
 
@@ -306,7 +306,7 @@ async def test_a_mutation_that_finds_no_compose_slot_gives_up_within_its_deadlin
     admin_api: AsyncClient, world: World, stack_host: ContainerEngine
 ) -> None:
     url = base(world)
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     key = ObjectKey(world.remote_id, "stack", "alpha")
     cli = await use_compose_limits(compose, stack_host, operation_timeout=1.0, slots=1)
     await admin_api.post(url, json=stack("alpha"))
@@ -317,7 +317,7 @@ async def test_a_mutation_that_finds_no_compose_slot_gives_up_within_its_deadlin
     after = await admin_api.post(f"{url}/alpha/stop")
 
     assert starved.status_code == UNAVAILABLE and error_of(starved)["reason"] == "compose_busy"
-    assert world.app.state.engine.locks.holder_of(key) is None
+    assert world.app.state.runtime.engine.locks.holder_of(key) is None
     assert after.status_code == OK
 
 
@@ -326,7 +326,7 @@ async def test_json_operations_count_against_the_job_caps_and_a_refused_one_runs
 ) -> None:
     url = base(world)
     record = tmp_path / "calls.jsonl"
-    registry = world.app.state.engine.stack_jobs
+    registry = world.app.state.runtime.engine.stack_jobs
     administrator = Principal(ADMIN_ID, ADMIN_USERNAME, "administrator")
     others = [Principal(HOLDER_PROCESS + n, f"holder-{n}", "standard") for n in range(4)]
     await admin_api.post(url, json=stack("alpha", scripted(WEB_SERVICE, record=str(record))))
@@ -409,7 +409,7 @@ PRIVILEGED = f"services:\n  w:\n    image: {IMAGE}\n    privileged: true\n"
 
 
 async def grant_everyone(world: World, environment_id: int, name: str, level: str) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE resource_control SET is_public = 1, is_administrators_only = 0, "
             "access_level = ? WHERE environment_id = ? AND resource_type = 'stack' "

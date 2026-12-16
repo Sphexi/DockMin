@@ -12,19 +12,14 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments
+from app.runtime import runtime_of
 from app.services.container_import import (
     ContainerImportFailed,
     ContainerImportReview,
     ContainerPrepared,
 )
-from app.services.container_import_assembly import ContainerImports
 from app.services.container_import_plan import ContainerChoices
-from app.services.host_objects import (
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-    busy_view,
-)
+from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge, busy_view
 from app.services.networks import NetworkRefused
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
@@ -50,6 +45,7 @@ from app.web.object_pages import (
 )
 from app.web.problems import unreachable_copy
 from app.web.restore_upload import read_archive_upload
+from app.wiring.providers.hosts import ContainerImports, Environments
 
 UPLOAD_ID_PATTERN: Final = re.compile(r"[0-9a-f]{32}")
 FIELD: Final = re.compile(
@@ -158,7 +154,7 @@ def _failure_of(error: Exception, request: Request, actor: Principal) -> Failure
     if isinstance(error, ContainerImportFailed):
         return Failure(502, "The import failed", str(error))
     if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, request.app.state.auth.clock())
+        busy = busy_view(error, actor, runtime_of(request).auth.clock())
         return Failure(409, "An object is busy", busy_message(busy, "it"))
     if isinstance(error, NetworkRefused | VolumeRefused):
         return Failure(

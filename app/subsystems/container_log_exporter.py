@@ -37,7 +37,6 @@ from app.services.access import (
     is_canonical_id,
 )
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_host_clients
 from app.services.authorisation import Authoriser
 from app.services.container_logs import (
     ContainerLogSource,
@@ -47,6 +46,7 @@ from app.services.container_logs import (
     read_log_context,
 )
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import read_services
 from app.services.log_lines import LogLine, LogLineSplitter, parse_timestamp_ns
 from app.services.log_ndjson import (
@@ -106,7 +106,6 @@ from app.subsystems.pattern_targets import (
     readable_standings,
     visible_stack_names,
 )
-from app.subsystems.run_services import RunServices, run_services
 from app.subsystems.selectors import (
     CONTAINER_KINDS,
     NOT_SWARM,
@@ -131,6 +130,8 @@ from app.subsystems.selectors import (
     term_text,
 )
 from app.subsystems.target_previews import preview_matches
+from app.wiring.access import build_host_clients
+from app.wiring.runs import RunServices, run_services
 
 NAME: Final = "container-log-exporter"
 EXPORTED_ACTION: Final = "container_log_exported"
@@ -289,7 +290,7 @@ class _Matched:
 class _Run:
     context: RunContext
     rule: AutomationRule
-    environment_id: int
+    environment_id: EnvironmentPass
     target_id: int
     selector: Selector
     engine: EngineClient
@@ -521,7 +522,7 @@ class ContainerLogExporter(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:

@@ -42,7 +42,7 @@ GONE_ID = 9999
 
 
 async def owner_of(app: FastAPI) -> int | None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         row = await db.fetch_one("SELECT owner_user_id FROM resource_control")
     assert row is not None
     owner = row["owner_user_id"]
@@ -51,7 +51,7 @@ async def owner_of(app: FastAPI) -> int | None:
 
 async def swap_names(app: FastAPI) -> int:
     """Create a second account, then rename the owner away and give its old name to the second."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         users = UserRepository(db)
         other = await users.create(OTHER_ACCOUNT, PASSWORD_HASH, "standard")
         await users.set_username(STANDARD_ID, RENAMED)

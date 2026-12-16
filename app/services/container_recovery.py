@@ -33,6 +33,7 @@ from app.services.container_provisioning import (
     Transfer,
 )
 from app.services.critical_sections import ShuttingDown
+from app.services.environment_pass import system_pass
 from app.services.network_joiners import joins_by_id, list_joiners
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
@@ -256,7 +257,7 @@ class RecreateRecovery(ProvisioningBase):
         joiners: list[str] = []
         with self._sections.enter("recovery of a recreate"):
             try:
-                client = await self._hosts.client(entry.environment_id)
+                client = await self._hosts.client(system_pass(entry.environment_id))
             except ProductError as error:
                 logger.warning(
                     "open_recreate_host_unavailable",

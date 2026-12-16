@@ -294,7 +294,7 @@ async def test_an_environments_holds_come_from_the_rules_of_the_owner_asked_for(
 @pytest.fixture
 def ticking(started_app: FastAPI) -> Iterator[FakeClock]:
     """Run the application's services on a clock that moves only when told to."""
-    runtime = started_app.state.auth
+    runtime = started_app.state.runtime.auth
     original = runtime.clock
     runtime.clock = FakeClock(datetime.now(UTC).replace(microsecond=0))
     yield runtime.clock
@@ -322,7 +322,7 @@ async def hold_on(
     container_id: str,
     name: str = "db",
 ) -> None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await exhaust(db, clock, rule, container_id, name, environment_id=world.remote_id)
 
 
@@ -447,7 +447,7 @@ async def test_an_owner_who_lost_the_environment_sees_the_rule_with_no_holds(
         rule = await services.rules.create(STANDARD, **arguments(world))
         ticking.advance(STEP)
         await hold_on(started_app, ticking, world, rule, DB)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).remove_user(
             "environment", world.remote_id, STANDARD_ID
         )
@@ -679,7 +679,7 @@ async def enabled_rule_stored_before_auto_release(
 ) -> AutomationRule:
     rule = await services.rules.create(ADMIN, **arguments(world))
     await services.rules.enable(ADMIN, rule.id)
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE automation_rule SET parameters = ? WHERE id = ?",
             (STORED_WITHOUT_AUTO_RELEASE, rule.id),

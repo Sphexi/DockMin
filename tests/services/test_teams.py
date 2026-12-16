@@ -9,8 +9,8 @@ from app.auth.errors import PermissionDenied, TeamNotFound, ValidationFailed
 from app.db.engine import Session
 from app.db.repositories.pagination import Page
 from app.db.repositories.user import UserRepository
-from app.services.assembly import AccessServices
 from app.services.teams import TEAM_NAME_MAX
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     LEADER,

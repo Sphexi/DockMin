@@ -3,9 +3,9 @@
 import pytest
 
 from app.services.access import ResourceKey
-from app.services.assembly import NetworkServices, build_network_services
 from app.services.networks import NetworkChangedSinceReview, NetworkFilters, NetworkInUse
 from app.services.object_inspector import EnvironmentUnavailable
+from app.wiring.networks import NetworkServices, build_network_services
 from tests.access_support import ADMIN, ENV_A, STANDARD, control
 from tests.docker_engine.container_engine import swarm_network_id
 from tests.services.conftest import SwarmRig

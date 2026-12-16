@@ -29,8 +29,8 @@ def test_every_attach_returns_the_one_application_object(
 def test_every_attach_gives_the_application_the_one_template_environment(
     attach_app: AttachApp, shared_app: SharedApp, settings: Settings
 ) -> None:
-    first = attach_app(settings).state.templates
-    second = attach_app(settings).state.templates
+    first = attach_app(settings).state.runtime.templates
+    second = attach_app(settings).state.runtime.templates
 
     assert first is shared_app.templates
     assert second is shared_app.templates
@@ -42,31 +42,32 @@ def test_state_attached_without_an_environment_builds_its_own_and_with_one_uses_
     given = build_templates(development_checks=True)
 
     attach_state(shared_app.app, settings)
-    built = shared_app.app.state.templates
+    built = shared_app.app.state.runtime.templates
     attach_state(shared_app.app, settings, templates=given)
 
     assert built is not given and built is not shared_app.templates
-    assert shared_app.app.state.templates is given
+    assert shared_app.app.state.runtime.templates is given
 
 
 def test_attaching_again_drops_what_a_test_left_on_the_application(
     attach_app: AttachApp, settings: Settings
 ) -> None:
+    replaced_clock = object()
     application = attach_app(settings)
-    application.state.flash_clock = object()
-    application.state.database = object()
+    application.state.runtime.flash_clock = replaced_clock
+    application.state.runtime.database = object()
     application.dependency_overrides[provided] = replacement
     earlier = {
-        name: getattr(application.state, name)
+        name: getattr(application.state.runtime, name)
         for name in ("auth", "flash_key", "results", "rate_limiter", "restore_gate", "restore")
     }
 
     attach_app(settings)
 
-    assert not hasattr(application.state, "flash_clock")
-    assert not hasattr(application.state, "database")
+    assert application.state.runtime.flash_clock is not replaced_clock
+    assert application.state.runtime.database is None
     assert application.dependency_overrides == {}
-    assert all(getattr(application.state, name) is not earlier[name] for name in earlier)
+    assert all(getattr(application.state.runtime, name) is not earlier[name] for name in earlier)
 
 
 @pytest.mark.parametrize(
@@ -105,7 +106,7 @@ def test_settings_read_only_after_the_application_is_built_may_differ_from_the_s
     application = attach_app(different)
 
     assert application is shared_app.app
-    assert application.state.settings is different
+    assert application.state.runtime.settings is different
 
 
 async def test_the_concurrency_limit_is_in_the_built_stack_and_idle_after_a_request(

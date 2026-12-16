@@ -180,7 +180,7 @@ async def test_clearing_the_link_ends_the_users_platform_session_on_its_next_req
 ) -> None:
     await link(started_app, STANDARD_ID, EMAIL)
     client, _ = await signed_in(browsers, signer)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET external_identity = NULL WHERE id = ?", (STANDARD_ID,))
 
     response = await client.get(ACCOUNT_PATH, headers={HEADER: signer.token()})
@@ -333,7 +333,7 @@ async def test_an_unexpected_verifier_error_is_logged_with_its_traceback_and_sig
     async def broken(value: str) -> Assertion:
         raise RuntimeError("keystore exploded")
 
-    started_app.state.auth.platform._verifier.verify = broken
+    started_app.state.runtime.auth.platform._verifier.verify = broken
     token = signer.token()
 
     response = await browsers.open().get(ACCOUNT_PATH, headers={HEADER: token})
@@ -402,7 +402,7 @@ async def test_a_disabled_linked_account_is_refused_and_recorded(
     started_app: FastAPI, browsers: Browsers, signer: Signer
 ) -> None:
     await link(started_app, STANDARD_ID, EMAIL)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET is_enabled = 0 WHERE id = ?", (STANDARD_ID,))
 
     response = await browsers.open().get(ACCOUNT_PATH, headers={HEADER: signer.token()})
@@ -512,7 +512,7 @@ async def test_another_user_agent_opens_its_own_session_and_a_revoked_one_is_not
     assert await session_count(started_app, JWT_SESSIONS) == 2
     assert cookie_set_by(first, SESSION_COOKIE).value != cookie_set_by(other, SESSION_COOKIE).value
 
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM session WHERE sign_in_method = 'jwt'")
     again_client = browsers.open()
     again_client.cookies.clear()

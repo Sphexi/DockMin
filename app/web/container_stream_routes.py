@@ -7,7 +7,7 @@ from contextlib import suppress
 from typing import Annotated, Any
 
 import anyio
-from fastapi import APIRouter, Depends, FastAPI, Path, Request, WebSocket
+from fastapi import APIRouter, Depends, Path, Request, WebSocket
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
@@ -16,8 +16,8 @@ from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.auth.sessions import session_cookie_name
+from app.runtime import AppRuntime, runtime_of
 from app.services.access import is_canonical_id
-from app.services.assembly import app_container_services
 from app.services.container_logs import (
     RETRY_MILLISECONDS,
     LogBatch,
@@ -42,6 +42,7 @@ from app.services.terminals import (
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
 from app.web.templating import render_partial
+from app.wiring.containers import app_container_services
 
 PREFIX = "/environments/{environment_id}/containers"
 SEGMENT_MAX = 128
@@ -195,7 +196,7 @@ async def logs_stream(
     last_event_id = request.headers.get("last-event-id")
     after = request.query_params.get("after")
     try:
-        async with app_container_services(request.app) as services:
+        async with app_container_services(runtime_of(request)) as services:
             stream = await services.logs.open(
                 actor, environment_id, container_id, query, last_event_id, after
             )
@@ -227,7 +228,7 @@ async def logs_download(
     except ValidationFailed as invalid:
         return _invalid_query(invalid)
     try:
-        async with app_container_services(request.app) as services:
+        async with app_container_services(runtime_of(request)) as services:
             download = await services.logs.download(actor, environment_id, container_id, query)
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
@@ -313,14 +314,14 @@ async def _refuse_open(websocket: WebSocket, failure: OpenFailure) -> None:
 
 
 async def _open_bridge(
-    app: FastAPI,
+    state: AppRuntime,
     principal: Principal,
     token: str,
     environment_id: int,
     container_id: str,
     ticket: str,
 ) -> TerminalBridge:
-    async with app_container_services(app) as services:
+    async with app_container_services(state) as services:
         return await services.terminals.open(principal, token, environment_id, container_id, ticket)
 
 
@@ -337,14 +338,14 @@ async def terminal_socket(
     ticket arrives as the first message. The Origin rule and the setup gate run before this body,
     as application-wide dependencies.
     """
-    app = websocket.app
+    state = runtime_of(websocket)
     principal: Principal | None = getattr(websocket.state, "principal", None)
-    token = websocket.cookies.get(session_cookie_name(app.state.settings))
+    token = websocket.cookies.get(session_cookie_name(state.settings))
     if principal is None or principal.session_id is None or token is None:
         await websocket.close(code=CLOSE_POLICY)
         return
     try:
-        async with app_container_services(app) as services:
+        async with app_container_services(state) as services:
             await services.terminals.authorise_socket(principal, environment_id, container_id)
     except (ResourceNotFound, PermissionDenied, EnvironmentUnavailable, ContainerTooLarge):
         await websocket.close(code=CLOSE_POLICY)
@@ -355,7 +356,7 @@ async def terminal_socket(
         return
     try:
         bridge = await open_guarded(
-            _open_bridge(app, principal, token, environment_id, container_id, ticket)
+            _open_bridge(state, principal, token, environment_id, container_id, ticket)
         )
     except ProductError as refused:
         await _refuse_open(websocket, open_failure(refused))

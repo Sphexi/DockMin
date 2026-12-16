@@ -13,9 +13,9 @@ from app.db.repositories.clocked import format_timestamp
 from app.db.repositories.scheduled_job import ScheduledJobRepository
 from app.db.repositories.user import UserRepository
 from app.services.activity import ActivityRecorder, SubsystemActor
-from app.services.assembly import JobServices
 from app.services.automation_quick_add import ObjectKind, QuickAddObject
 from app.services.restart_holds import EXHAUSTED_ACTION
+from app.wiring.automation import JobServices
 from tests.auth_support import ADMIN_ID
 from tests.job_support import execute
 from tests.stack_support import seed_stack_row
@@ -60,8 +60,8 @@ async def insert_rule(
 
     job_disabled leaves the job disabled by repeated failures, as the scheduler would.
     """
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         rule = await AutomationRuleRepository(db, clock).insert(
             name=name,
             subsystem=subsystem,
@@ -106,12 +106,12 @@ async def age_rule(app: FastAPI, rule_id: int) -> None:
 
 async def seed_compose_stack(app: FastAPI, environment_id: int, name: str) -> None:
     """Insert a managed Compose stack row, as a finished creation would have left it."""
-    engine = app.state.engine
-    async with app.state.database.session() as db:
+    engine = app.state.runtime.engine
+    async with app.state.runtime.database.session() as db:
         stand_in = SimpleNamespace(
             db=db,
             registry=SimpleNamespace(vault=engine.vault),
-            clock=app.state.auth.clock,
+            clock=app.state.runtime.auth.clock,
             compose=engine.compose,
         )
         await seed_stack_row(stand_in, environment_id, name, COMPOSE_FILE)  # type: ignore[arg-type]
@@ -141,8 +141,8 @@ async def review(
 
 async def seed_standard_user(app: FastAPI, username: str, *, enabled: bool = True) -> int:
     """Insert a standard user with no grants, optionally disabled, and return its id."""
-    async with app.state.database.session() as db:
-        users = UserRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        users = UserRepository(db, app.state.runtime.auth.clock)
         user = await users.create(username, PASSWORD_HASH, "standard")
         if not enabled:
             await users.disable(user.id)
@@ -153,8 +153,8 @@ async def hold_containers(
     app: FastAPI, rule_id: int, environment_id: int, *container_ids: str
 ) -> None:
     """Record a restart-budget exhaustion by the rule for each container, as its run would."""
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         rule = await AutomationRuleRepository(db, clock).get(rule_id)
         assert rule is not None
         recorder = ActivityRecorder(db, clock)

@@ -5,8 +5,6 @@ import shutil
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -20,26 +18,18 @@ from app.db.repositories.environment_tls import EnvironmentTlsRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.docker_engine.transport import ConnectionSettings, TransportBundle, configure_tls_workdir
+from app.runtime import AppRuntime
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    AccessServices,
-    ContainerServices,
-    EnvironmentServices,
-    ImageServices,
-    NetworkServices,
-    VolumeServices,
-    build_access_services,
-    build_container_services,
-    build_environment_services,
-    build_host_clients,
-    build_image_services,
-    build_network_services,
-    build_volume_services,
-)
 from app.services.image_jobs import ImageJobRegistry
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
-from app.services.swarm_assembly import SwarmServices, build_swarm_services
+from app.wiring.access import AccessServices, build_access_services, build_host_clients
+from app.wiring.containers import ContainerServices, build_container_services
+from app.wiring.environments import EnvironmentServices, build_environment_services
+from app.wiring.images import ImageServices, build_image_services
+from app.wiring.networks import NetworkServices, build_network_services
+from app.wiring.swarm import SwarmServices, build_swarm_services
+from app.wiring.volumes import VolumeServices, build_volume_services
 from tests import stack_support
 from tests.access_support import (
     ENV_A,
@@ -58,6 +48,7 @@ from tests.docker_engine.swarm_engine import SwarmEngine
 from tests.docker_engine.tls_material import valid_material
 from tests.environment_support import FakeEngineRuntime, RecordingPoker, ScriptedProbes
 from tests.registry_support import RegistryRig, build_rig
+from tests.runtime_support import partial_runtime
 from tests.support import CHEAP_ARGON2
 from tests.swarm_stack_support import DefaultingDaemon, StackDaemon, build_swarm_rig
 
@@ -326,15 +317,13 @@ class ImageRig:
     daemon_registry: EngineClientRegistry
 
     @property
-    def app(self) -> Any:
-        """The parts of the application state the background jobs read."""
-        return SimpleNamespace(
-            state=SimpleNamespace(
-                engine=self.engine,
-                registries=self.registry.registries,
-                database=self.database,
-                auth=self.runtime,
-            )
+    def app_runtime(self) -> AppRuntime:
+        """The parts of the application's runtime the background jobs read."""
+        return partial_runtime(
+            engine=self.engine,
+            registries=self.registry.registries,
+            database=self.database,
+            auth=self.runtime,
         )
 
 

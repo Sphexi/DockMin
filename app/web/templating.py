@@ -13,6 +13,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, pass_context
 from jinja2.runtime import Context
 from starlette.responses import HTMLResponse, Response
 
+from app.runtime import runtime_of
 from app.services.activity import request_changed_environment
 from app.services.origins import list_ref
 from app.services.template_markup import plain_text, safe_markup
@@ -145,7 +146,6 @@ def build_environment(*, development_checks: bool = False) -> Environment:
 
 def template_context(request: Request) -> dict[str, Any]:
     """Return the variables every template sees; each is derived from the request alone."""
-    state = request.app.state
     navigation = getattr(request.state, "navigation", None)
     route = request.scope.get("route")
     origin = getattr(request.state, "origin", None)
@@ -156,7 +156,7 @@ def template_context(request: Request) -> dict[str, Any]:
         "theme": requested_theme(request),
         "flashes": pending_flashes(request),
         "product_version": PRODUCT_VERSION,
-        "compose_version": getattr(state, "compose_version", None),
+        "compose_version": runtime_of(request).compose_version,
         "nav_environments": () if navigation is None else navigation.environments,
         "nav_environment": None if navigation is None else navigation.current,
         "nav_environment_remembered": navigation is not None and navigation.remembered,
@@ -177,8 +177,7 @@ def build_templates(*, development_checks: bool = False) -> Jinja2Templates:
 
 def get_templates(request: Request) -> Jinja2Templates:
     """Return the template environment attached to the running application."""
-    templates: Jinja2Templates = request.app.state.templates
-    return templates
+    return runtime_of(request).templates
 
 
 def _with_event(existing: str | None, event: str) -> str:

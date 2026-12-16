@@ -9,6 +9,7 @@ from app.auth.errors import ValidationFailed
 from app.services import swarm_service_base
 from app.services.access import ResourceKey
 from app.services.acting import AutomationAuthority
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import SwarmUnavailable
 from app.services.swarm_node_environments import NodeEnvironmentAmbiguous
 from app.services.swarm_service_base import NODE_UNRESOLVED, volume_node_environment
@@ -19,6 +20,7 @@ from tests.docker_engine.container_engine import (
     swarm_network_id,
 )
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, plain_spec
+from tests.environment_passes import passed
 from tests.object_support import rows_of
 from tests.services.conftest import SwarmRig
 from tests.swarm_support import NAMESPACE_LABEL
@@ -599,11 +601,11 @@ async def test_a_config_lookup_that_fails_is_an_outage_not_a_field_error(
 def resolves_to(monkeypatch: pytest.MonkeyPatch, outcome: int | Exception | None) -> list[str]:
     asked: list[str] = []
 
-    async def resolve(*args: Any) -> int | None:
+    async def resolve(*args: Any) -> EnvironmentPass | None:
         asked.append(args[-1])
         if isinstance(outcome, Exception):
             raise outcome
-        return outcome
+        return None if outcome is None else passed(outcome)
 
     monkeypatch.setattr(swarm_service_base, "resolve_node_environment", resolve)
     return asked
@@ -717,7 +719,7 @@ async def reach(
     spec: dict[str, Any],
     *,
     strict: bool = True,
-    known: dict[str, int | None] | None = None,
+    known: dict[str, EnvironmentPass | None] | None = None,
     before: dict[str, Any] | None = None,
     manager: str | None = MANAGER,
 ) -> tuple[int | None, dict[str, str]]:
@@ -726,7 +728,7 @@ async def reach(
         None,  # type: ignore[arg-type]
         _Hosts(),  # type: ignore[arg-type]
         object(),  # type: ignore[arg-type]
-        ENV_A,
+        passed(ENV_A),
         before,
         spec,
         manager,
@@ -768,7 +770,7 @@ async def test_the_node_environment_of_a_pin_is_resolved_once_per_node_for_a_pla
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked = resolves_to(monkeypatch, ENV_B)
-    known: dict[str, int | None] = {}
+    known: dict[str, EnvironmentPass | None] = {}
 
     first = await reach(STANDARD, volume_spec(WORKER_PIN), known=known)
     second = await reach(STANDARD, volume_spec(WORKER_PIN), known=known)

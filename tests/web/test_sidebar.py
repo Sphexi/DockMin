@@ -28,6 +28,7 @@ from tests.auth_support import (
 )
 from tests.container_support import WEB
 from tests.docker_engine.container_engine import ContainerEngine
+from tests.runtime_support import partial_runtime
 from tests.web.environment_support import (
     DOWN_NAME,
     LOCAL_CONTAINERS,
@@ -172,8 +173,8 @@ class GatedRefresh:
     async def refresh_one(self, environment_id: int) -> None:
         self.entered.set()
         await self.release.wait()
-        stamp = format_timestamp(self._world.app.state.auth.clock())
-        async with self._world.app.state.database.session() as db:
+        stamp = format_timestamp(self._world.app.state.runtime.auth.clock())
+        async with self._world.app.state.runtime.database.session() as db:
             await EnvironmentSnapshotRepository(db).record_counts(
                 environment_id, stamp, SnapshotCounts(container_count=REFRESHED_CONTAINERS)
             )
@@ -187,7 +188,7 @@ async def pending(world: World) -> AsyncIterator[tuple[SnapshotPokes, GatedRefre
     """A refresh queue holding one refresh of the local environment open."""
     service = GatedRefresh(world)
     pokes = SnapshotPokes(service)
-    world.app.state.engine.refresher = pokes
+    world.app.state.runtime.engine.refresher = pokes
     pokes.poke(world.local_id)
     await service.entered.wait()
     yield pokes, service
@@ -320,7 +321,7 @@ async def watched(world: World) -> World:
     """The seeded world with both environment pages free of host reads and session writes logged."""
     await hold_unreachable(world, world.local_id)
     await hold_unreachable(world, world.remote_id)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         for statement in WATCH_NAVIGATION_WRITES:
             await db.execute(statement)
     return world
@@ -395,7 +396,7 @@ async def test_a_standard_user_whose_access_is_removed_gets_no_block_and_the_val
     standard_client: AsyncClient, watched: World
 ) -> None:
     await standard_client.get(f"/environments/{watched.local_id}")
-    async with watched.app.state.database.session() as db:
+    async with watched.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).remove_user(
             "environment", watched.local_id, STANDARD_ID
         )
@@ -411,7 +412,7 @@ async def test_an_administrator_whose_remembered_environment_is_deleted_gets_no_
     admin_client: AsyncClient, watched: World
 ) -> None:
     await admin_client.get(f"/environments/{watched.remote_id}")
-    async with watched.app.state.database.session() as db:
+    async with watched.app.state.runtime.database.session() as db:
         await db.execute("DELETE FROM environment WHERE id = ?", (watched.remote_id,))
 
     page = await admin_client.get(USERS_PATH)
@@ -471,7 +472,9 @@ async def test_resolve_navigation_loads_and_stores_nothing_for_a_fragment_or_a_b
             "type": "http",
             "path": path,
             "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
-            "app": SimpleNamespace(state=SimpleNamespace(database=object())),
+            "app": SimpleNamespace(
+                state=SimpleNamespace(runtime=partial_runtime(database=object()))
+            ),
         }
     )
     request.state.principal = Principal(STANDARD_ID, "user", "standard", 1, None, 1)

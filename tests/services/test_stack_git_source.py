@@ -7,9 +7,10 @@ import pytest
 from app.db.repositories.stack_git_source import GitSourceFields
 from app.git_remote.slots import GitFetchSlots
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients, build_stack_services
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import build_stack_services
 from tests.access_support import ADMIN, ENV_A
 from tests.git_support import FakeGitSnapshots
 from tests.stack_git_support import (

@@ -175,12 +175,12 @@ async def test_deleting_a_registry_set_redirects_to_its_result_and_shows_it_on_t
 
 
 def plant(app: FastAPI) -> dict[int, str]:
-    results: ResultStore = app.state.results
+    results: ResultStore = app.state.runtime.results
     return {user: stored(results, user) for user in (ADMIN_ID, STANDARD_ID)}
 
 
 def survivors(app: FastAPI, planted: dict[int, str]) -> dict[int, bool]:
-    results: ResultStore = app.state.results
+    results: ResultStore = app.state.runtime.results
     return {user: results.get(user, token) is not None for user, token in planted.items()}
 
 

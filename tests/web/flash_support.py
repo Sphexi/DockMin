@@ -19,6 +19,7 @@ from app.web.flash import (
     flash_cookie_name,
     write_flashes,
 )
+from tests.runtime_support import partial_runtime
 
 SEE_OTHER = 303
 NO_CONTENT = 204
@@ -80,7 +81,9 @@ async def landed_texts(client: AsyncClient, response: Response) -> list[str]:
 def fake_app(settings: Settings, key: bytes, clock: Ticker) -> Any:
     """Return just enough of an application for the notice functions: key, settings and clock."""
     return SimpleNamespace(
-        state=SimpleNamespace(flash_key=key, settings=settings, flash_clock=clock)
+        state=SimpleNamespace(
+            runtime=partial_runtime(flash_key=key, settings=settings, flash_clock=clock)
+        )
     )
 
 
@@ -102,7 +105,7 @@ def issue_flash(
     app: Any, flashes: list[Flash], *, session_token: str = ""
 ) -> tuple[StarletteResponse, str]:
     """Write notices as a request holding the session token would; return response and value."""
-    settings: Settings = app.state.settings
+    settings: Settings = app.state.runtime.settings
     cookies = {session_cookie_name(settings): session_token} if session_token else {}
     response = StarletteResponse()
     write_flashes(request_with(app, cookies), response, flashes)

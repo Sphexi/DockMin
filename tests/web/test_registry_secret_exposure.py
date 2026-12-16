@@ -86,7 +86,7 @@ def pem_body(pem: str) -> list[str]:
 
 
 async def stored_ciphertexts(app: FastAPI) -> list[str]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT secret_ciphertext, derived_secret_ciphertext FROM registry_credential",
             (),
@@ -232,13 +232,13 @@ async def test_the_test_action_never_echoes_what_a_hostile_registry_sends_back(
 ) -> None:
     server: LoopbackServer = await serve(echoing_registry, identity=certificates.server)
     try:
-        async with world.app.state.database.session() as db:
+        async with world.app.state.runtime.database.session() as db:
             await db.execute(
                 "UPDATE registry_credential SET url = ?, ca_bundle = ? WHERE id = ?",
                 (f"{LOOPBACK}:{server.port}", certificates.ca_pem, sets.static),
             )
         probes = RegistryProbeCoordinator(derivers={}, timeouts=FAST)
-        world.app.state.registries.probes = probes
+        world.app.state.runtime.registries.probes = probes
         path = f"/registries/{sets.static}/test"
 
         fragment = await admin_client.post(path, data=registry_form(admin_client), headers=HTMX)
@@ -264,13 +264,13 @@ async def test_no_stored_secret_reaches_a_log_record_at_debug_an_activity_row_or
     await sweep_gets(admin_client, sets)
     await sweep_posts(admin_client, sets)
     await sweep_tests(admin_client, sets)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         events = await read_events(db)
     raw_records = [
         f"{record.getMessage()} {json.dumps(record.__dict__, default=str)}"
         for record in caplog.records
     ]
-    path: Path = world.app.state.settings.db_path
+    path: Path = world.app.state.runtime.settings.db_path
     database_files = [
         candidate.read_bytes().decode("latin-1")
         for candidate in (path, path.with_name(path.name + "-wal"))

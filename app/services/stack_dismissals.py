@@ -18,6 +18,7 @@ from app.services.activity import (
     environment_argument,
 )
 from app.services.authorisation import Authoriser
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.object_inspector import EnvironmentUnavailable, HostClients, ObjectTooLarge
 from app.services.stack_deploy import ChangedSinceReview, StackError, StackRejected
@@ -38,7 +39,7 @@ MAX_DISMISSED_OBJECTS: Final = 500
 class MemberReader(Protocol):
     """Reads what one project or namespace holds on the host now."""
 
-    def __call__(self, environment_id: int, key: str) -> Awaitable[HostMembers]:
+    def __call__(self, environment_id: EnvironmentPass, key: str) -> Awaitable[HostMembers]:
         """Return the members of the stack whose folded name is `key`."""
         ...
 
@@ -128,7 +129,7 @@ class StackDismissalService:
         audit = current_audit()
         with _named_reasons():
             require_administrator(actor)
-            await self._authoriser.require_environment(actor, environment_id)
+            environment_id = await self._authoriser.require_environment(actor, environment_id)
             if DISMISSIBLE_NAME.fullmatch(name) is None:
                 raise StackRejected({"name": "This name cannot be dismissed."}, "invalid")
             key = canonical_stack_key(name)

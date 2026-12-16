@@ -97,8 +97,8 @@ async def plant_control(
     level: AccessLevel = "read",
 ) -> None:
     """Put a control on an object directly, as an administrator's save would leave it."""
-    async with app.state.database.session() as db:
-        await ResourceControlRepository(db, app.state.auth.clock).create(
+    async with app.state.runtime.database.session() as db:
+        await ResourceControlRepository(db, app.state.runtime.auth.clock).create(
             environment_id,
             resource_type,
             resource_id,

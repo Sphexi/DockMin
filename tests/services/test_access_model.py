@@ -19,6 +19,7 @@ from app.services.access import (
 )
 from app.services.authorisation import UnavailableInspector
 from tests.access_support import ENV_A, container_id, service_id, standing
+from tests.environment_passes import passed
 
 CONTROL_ID = 7
 NETWORK_HEX_ID = "b" * 64
@@ -228,7 +229,7 @@ def test_a_decision_made_through_a_stack_names_the_stack() -> None:
 
 async def test_the_placeholder_inspector_fails_the_request_instead_of_reporting_no_labels() -> None:
     with pytest.raises(RuntimeError):
-        await UnavailableInspector().labels_of(ENV_A, "container", container_id(1))
+        await UnavailableInspector().labels_of(passed(ENV_A), "container", container_id(1))
 
 
 @pytest.mark.parametrize(

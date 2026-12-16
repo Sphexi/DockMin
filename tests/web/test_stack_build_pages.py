@@ -40,8 +40,8 @@ def flat(text: str) -> str:
 
 async def seed(app: FastAPI, environment_id: int, files: dict[str, str]) -> int:
     stack_id = await seed_stack(app, environment_id, NAME, BUILD_FILE)
-    async with app.state.database.session() as db:
-        repository = StackRepository(db, app.state.vault, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        repository = StackRepository(db, app.state.runtime.vault, app.state.runtime.auth.clock)
         await store_context(repository, stack_id, CONTEXT, files)
     return stack_id
 
@@ -49,7 +49,7 @@ async def seed(app: FastAPI, environment_id: int, files: dict[str, str]) -> int:
 async def test_the_confirmation_names_the_build_and_the_job_page_shows_it_building(
     admin_client: AsyncClient, world: World, stack_host: ContainerEngine, tmp_path: Path
 ) -> None:
-    sim = install_buildx(world.app.state.engine.compose, stack_host, tmp_path / "buildx")
+    sim = install_buildx(world.app.state.runtime.engine.compose, stack_host, tmp_path / "buildx")
     stack_host.add_image(REFERENCE)
     steps = [
         {"vertexes": [{"digest": STEP, "name": "[1/2] RUN echo built", "started": STARTED}]},
@@ -82,13 +82,15 @@ async def test_the_confirmation_names_the_build_and_the_job_page_shows_it_buildi
 async def test_a_context_changed_after_the_review_is_refused_as_changed_since_review(
     admin_client: AsyncClient, world: World, stack_host: ContainerEngine, tmp_path: Path
 ) -> None:
-    sim = install_buildx(world.app.state.engine.compose, stack_host, tmp_path / "buildx")
+    sim = install_buildx(world.app.state.runtime.engine.compose, stack_host, tmp_path / "buildx")
     stack_host.add_image(REFERENCE)
     stack_id = await seed(world.app, world.remote_id, {"Dockerfile": DOCKERFILE})
     base = f"/environments/{world.remote_id}/stacks"
     review = await admin_client.get(f"{base}/{NAME}/redeploy")
-    async with world.app.state.database.session() as db:
-        repository = StackRepository(db, world.app.state.vault, world.app.state.auth.clock)
+    async with world.app.state.runtime.database.session() as db:
+        repository = StackRepository(
+            db, world.app.state.runtime.vault, world.app.state.runtime.auth.clock
+        )
         await store_context(
             repository, stack_id, CONTEXT, {"Dockerfile": DOCKERFILE, "app.py": "changed"}
         )
@@ -106,7 +108,7 @@ async def test_without_buildx_a_stack_that_builds_is_refused_on_the_confirmation
     admin_client: AsyncClient, world: World, stack_host: ContainerEngine
 ) -> None:
     stack_host.add_image(REFERENCE)
-    world.app.state.engine.compose.buildx.binary = None
+    world.app.state.runtime.engine.compose.buildx.binary = None
     await seed(world.app, world.remote_id, {"Dockerfile": DOCKERFILE})
     base = f"/environments/{world.remote_id}/stacks"
     review = await admin_client.get(f"{base}/{NAME}/redeploy")

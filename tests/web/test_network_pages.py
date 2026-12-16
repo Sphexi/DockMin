@@ -580,7 +580,7 @@ async def test_an_overlay_is_offered_on_a_swarm_manager_to_both_roles(
     world: World,
     container_host: ContainerEngine,
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("UPDATE environment SET type = 'swarm' WHERE id = ?", (world.remote_id,))
 
     admin = await admin_client.get(networks_path(world, "/new?driver=overlay"))

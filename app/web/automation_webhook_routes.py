@@ -15,8 +15,6 @@ from app.db.engine import Session, get_session
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.setting import SettingRepository
 from app.paths import HOOKS_PATH
-from app.scheduler.setup import SchedulerRuntime
-from app.services.assembly import Jobs, build_webhook_service, get_scheduler_runtime
 from app.services.automation_rules import RuleView
 from app.services.notifications import LINK_BASE_URL_KEY
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -30,6 +28,7 @@ from app.services.webhooks import (
 from app.web.flash import Flash
 from app.web.job_routes import html_page, path_identifier
 from app.web.object_pages import Failure, problem_page, redirect, route
+from app.wiring.providers.instance import Jobs, Webhooks
 
 router = APIRouter(prefix="/automation", dependencies=[Depends(require_user)])
 
@@ -117,21 +116,11 @@ class WebhookPages:
 
 
 async def get_webhook_pages(
-    request: Request,
+    service: Webhooks,
     db: Annotated[Session, Depends(get_session)],
     runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    scheduling: Annotated[SchedulerRuntime, Depends(get_scheduler_runtime)],
-    services: Jobs,
 ) -> WebhookPages:
     """Provide the webhook pages bound to this request's session."""
-    service = build_webhook_service(
-        db,
-        runtime,
-        scheduling,
-        limiter=request.app.state.webhook_limiter,
-        tls_enabled=request.app.state.settings.tls_enabled,
-        authorise_write=services.rules.authorise_write,
-    )
     return WebhookPages(service, SettingRepository(db, runtime.clock))
 
 

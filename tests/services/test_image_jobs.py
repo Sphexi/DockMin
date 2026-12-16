@@ -4,8 +4,6 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -20,7 +18,6 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.models import ProgressDetail, PullProgress, PushProgress
 from app.services import activity
 from app.services.activity import AuditState, UserActor, current_audit
-from app.services.assembly import start_pull_job, start_push_job
 from app.services.container_provisioning import ConfigurationRejected
 from app.services.image_bindings import RebindRefused
 from app.services.image_jobs import (
@@ -47,11 +44,9 @@ from app.services.image_views import (
 )
 from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import LockHolder, ObjectBusy
-from app.services.pull_credentials import (
-    CredentialChoiceRequired,
-    CredentialSetMismatch,
-)
+from app.services.pull_credentials import CredentialChoiceRequired, CredentialSetMismatch
 from app.services.registry_resolution import CredentialSetUnavailable
+from app.wiring.images import start_pull_job, start_push_job
 from tests.access_support import ADMIN, ENV_A, MEMBER, STANDARD
 from tests.auth_support import STANDARD_ID, FakeClock
 from tests.docker_engine.container_engine import ENGINE_TEXT
@@ -67,6 +62,7 @@ from tests.image_support import (
     rows_for,
 )
 from tests.registry_support import SECRET
+from tests.runtime_support import partial_runtime
 from tests.services.conftest import ImageRig
 
 LAYER = "a1b2c3d4e5f6"
@@ -482,7 +478,7 @@ async def test_a_pull_job_runs_the_audited_pull_on_a_session_of_its_own_and_bind
     ]
     plan = await image_rig.images.actions.prepare_pull(STANDARD, ENV_A, REFERENCE)
 
-    job_id = start_pull_job(image_rig.app, STANDARD, ENV_A, plan)
+    job_id = start_pull_job(image_rig.app_runtime, STANDARD, ENV_A, plan)
     view = await finish(image_rig, job_id)
 
     [row] = await binding_rows(image_rig.db)
@@ -500,7 +496,7 @@ async def test_a_job_state_holds_no_credential_and_no_engine_text(image_rig: Ima
     image_rig.host.pull_status = 500
     plan = await image_rig.images.actions.prepare_pull(ADMIN, ENV_A, REFERENCE)
 
-    job_id = start_pull_job(image_rig.app, ADMIN, ENV_A, plan)
+    job_id = start_pull_job(image_rig.app_runtime, ADMIN, ENV_A, plan)
     view = await finish(image_rig, job_id)
 
     header = image_rig.host.calls("POST", "/images/create")[0].headers["x-registry-auth"]
@@ -517,7 +513,7 @@ async def test_a_pull_job_for_a_user_whose_grant_was_withdrawn_meanwhile_fails_a
     plan = await image_rig.images.actions.prepare_pull(STANDARD, ENV_A, HUB_REFERENCE)
     await EnvironmentAccessRepository(image_rig.db).remove_user("environment", ENV_A, STANDARD_ID)
 
-    job_id = start_pull_job(image_rig.app, STANDARD, ENV_A, plan)
+    job_id = start_pull_job(image_rig.app_runtime, STANDARD, ENV_A, plan)
     view = await finish(image_rig, job_id)
 
     assert image_rig.host.calls("POST", "/images/create") == []
@@ -529,7 +525,7 @@ async def test_cancelling_a_pull_job_records_an_interrupted_row_and_writes_no_bi
 ) -> None:
     gate = image_rig.host.hold("pull")
     plan = await image_rig.images.actions.prepare_pull(ADMIN, ENV_A, HUB_REFERENCE)
-    job_id = start_pull_job(image_rig.app, ADMIN, ENV_A, plan)
+    job_id = start_pull_job(image_rig.app_runtime, ADMIN, ENV_A, plan)
     await asyncio.wait_for(gate.entered.wait(), timeout=2)
 
     image_rig.engine.image_jobs.cancel(job_id, ADMIN)
@@ -550,7 +546,7 @@ async def test_shutting_down_with_a_pull_running_records_its_interruption_before
 ) -> None:
     gate = image_rig.host.hold("pull")
     plan = await image_rig.images.actions.prepare_pull(ADMIN, ENV_A, HUB_REFERENCE)
-    job_id = start_pull_job(image_rig.app, ADMIN, ENV_A, plan)
+    job_id = start_pull_job(image_rig.app_runtime, ADMIN, ENV_A, plan)
     await asyncio.wait_for(gate.entered.wait(), timeout=2)
 
     await image_rig.engine.image_jobs.aclose()
@@ -566,11 +562,11 @@ async def test_a_third_transfer_for_one_user_is_refused_while_two_run(image_rig:
         await image_rig.images.actions.prepare_pull(STANDARD, ENV_A, f"busybox:{n}")
         for n in (1, 2, 3)
     ]
-    start_pull_job(image_rig.app, STANDARD, ENV_A, plans[0])
-    start_pull_job(image_rig.app, STANDARD, ENV_A, plans[1])
+    start_pull_job(image_rig.app_runtime, STANDARD, ENV_A, plans[0])
+    start_pull_job(image_rig.app_runtime, STANDARD, ENV_A, plans[1])
 
     with pytest.raises(TooManyJobs):
-        start_pull_job(image_rig.app, STANDARD, ENV_A, plans[2])
+        start_pull_job(image_rig.app_runtime, STANDARD, ENV_A, plans[2])
 
 
 async def test_a_push_job_pushes_the_image_and_binds_nothing_without_a_set(
@@ -580,7 +576,7 @@ async def test_a_push_job_pushes_the_image_and_binds_nothing_without_a_set(
     image_rig.host.add_image(target, full_id(PUSHED))
     plan = await image_rig.images.actions.prepare_push(ADMIN, ENV_A, image_id(PUSHED), target, None)
 
-    job_id = start_push_job(image_rig.app, ADMIN, ENV_A, plan)
+    job_id = start_push_job(image_rig.app_runtime, ADMIN, ENV_A, plan)
     view = await finish(image_rig, job_id)
 
     assert view.state == "succeeded"
@@ -592,10 +588,10 @@ async def test_a_push_job_pushes_the_image_and_binds_nothing_without_a_set(
 
 async def test_starting_a_job_without_the_runtimes_is_refused(image_rig: ImageRig) -> None:
     plan = await image_rig.images.actions.prepare_pull(ADMIN, ENV_A, HUB_REFERENCE)
-    app: Any = SimpleNamespace(state=SimpleNamespace())
+    runtime = partial_runtime()
 
     with pytest.raises(RuntimeError, match="not been started"):
-        start_pull_job(app, ADMIN, ENV_A, plan)
+        start_pull_job(runtime, ADMIN, ENV_A, plan)
 
 
 async def test_the_running_count_drops_when_a_job_finishes() -> None:

@@ -216,7 +216,7 @@ async def test_an_exec_session_echoes_resizes_survives_a_burst_and_reports_the_e
     assert len(terminal_daemon.resizes) <= 3
     assert started[0]["detail"]["session"] == ended[0]["detail"]["session"]
     assert ended[0]["detail"]["end_reason"] == "process_exited"
-    assert live.app.state.engine.stream_slots.open_count == 0
+    assert live.app.state.runtime.engine.stream_slots.open_count == 0
     await terminal_daemon.wait_for_no_connections()
 
 
@@ -241,8 +241,8 @@ async def test_leaving_the_page_closes_the_engine_stream_and_leaves_no_task_slot
     assert min(polite, dropped) >= 1
     assert [row["detail"]["end_reason"] for row in ended] == ["client_closed"] * 2
     assert [row["detail"]["process_running"] for row in ended] == [True, True]
-    assert live.app.state.engine.stream_slots.open_count == 0
-    assert len(live.app.state.engine.attach_locks) == 0
+    assert live.app.state.runtime.engine.stream_slots.open_count == 0
+    assert len(live.app.state.runtime.engine.attach_locks) == 0
     await until(lambda: bridge_tasks() == [])
 
 
@@ -338,7 +338,7 @@ async def test_closing_the_environments_connections_ends_an_open_session_as_envi
 
     async with connect(live, ticket.websocket_path) as socket:
         await redeem(socket, ticket)
-        await live.app.state.engine.registry.aclose()
+        await live.app.state.runtime.engine.registry.aclose()
         closed = await drain(socket)
 
     ended = await ended_rows(live.app)
@@ -359,7 +359,7 @@ async def test_the_server_shutting_down_ends_an_open_session_as_environment_clos
 
     ended = await ended_rows(live.app)
     assert ended[0]["detail"]["end_reason"] == "environment_closed"
-    assert live.app.state.engine.stream_slots.open_count == 0
+    assert live.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 DISALLOWED: dict[str, tuple[str | bytes, int]] = {
@@ -427,7 +427,7 @@ async def test_an_attach_session_resizes_the_container_and_a_second_attach_is_to
         ("failure", "attach_busy"),
     ]
     assert ended[0]["detail"]["end_reason"] == "detached"
-    assert len(live.app.state.engine.attach_locks) == 0
+    assert len(live.app.state.runtime.engine.attach_locks) == 0
 
 
 async def test_the_third_terminal_of_a_user_is_refused_with_the_sentence_that_explains_it(

@@ -40,7 +40,7 @@ def identity_of(
 
 def adopt(app: FastAPI, identity: SelfIdentity) -> SelfIdentity:
     """Make the running application hold this identity."""
-    app.state.self_identity = identity
+    app.state.runtime.self_identity = identity
     return identity
 
 
@@ -63,7 +63,7 @@ def instant_dispatch(app: FastAPI) -> tuple[RestartDispatcher, Pauses]:
     """Replace the dispatcher with one that does not wait before it sends."""
     pauses = Pauses()
     dispatcher = RestartDispatcher(sleep=pauses)
-    app.state.restart_dispatcher = dispatcher
+    app.state.runtime.restart_dispatcher = dispatcher
     return dispatcher, pauses
 
 
@@ -77,7 +77,7 @@ async def settle(dispatcher: RestartDispatcher) -> None:
 
 async def events(app: FastAPI, where: str) -> list[dict[str, Any]]:
     """Return action, result and reason of the activity rows matching a condition."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         found = await db.fetch_limited(
             "SELECT action, result, target_id, json_extract(detail, '$.reason') AS reason "
             f"FROM activity_event WHERE {where} ORDER BY id",

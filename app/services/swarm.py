@@ -13,7 +13,6 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
-from app.db.repositories.environment import Environment
 from app.db.repositories.pagination import (
     InvalidCursorError,
     NamedCursorPosition,
@@ -36,6 +35,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.containers import LabelView, parse_engine_time
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_objects import (
     label_views,
@@ -753,7 +753,8 @@ class SwarmQueryService:
         ResourceNotFound unless the environment is a Swarm manager the caller can see;
         SwarmUnavailable and EnvironmentUnavailable when the host cannot be read.
         """
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         services = await swarm_read(client.swarm_services.list(), environment_id, self._poke)
         if not actor.is_administrator:
@@ -815,7 +816,8 @@ class SwarmQueryService:
 
     async def nodes(self, actor: Principal, environment_id: int) -> NodeList:
         """List the nodes; administrators only (PermissionDenied for anyone else)."""
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         require_administrator(actor)
         client = await self._hosts.client(environment_id)
         nodes = await swarm_read(client.swarm_nodes.list(), environment_id, self._poke)
@@ -863,7 +865,8 @@ class SwarmQueryService:
         ResourceNotFound for a malformed or unknown id, whichever role asks, before any
         administrator check would reveal it.
         """
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         self._canonical_node(node_id)
         require_administrator(actor)
         client = await self._hosts.client(environment_id)
@@ -909,7 +912,8 @@ class SwarmQueryService:
         self, actor: Principal, environment_id: int, node_id: str, availability: str
     ) -> AvailabilityImpact:
         """Name the running tasks a change of availability moves; administrators only."""
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         self._canonical_node(node_id)
         require_administrator(actor)
         if availability not in AVAILABILITIES:
@@ -963,7 +967,9 @@ class SwarmQueryService:
         # swarm_nodes imports this module, so its helpers are imported where they are used.
         from app.services.swarm_nodes import ROLES, plan_role, role_lines
 
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+
+        environment = await self._hosts.environment(environment_id)
         self._canonical_node(node_id)
         require_administrator(actor)
         if role not in ROLES:
@@ -1012,7 +1018,9 @@ class SwarmQueryService:
             placement_readers,
         )
 
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+
+        environment = await self._hosts.environment(environment_id)
         self._canonical_node(node_id)
         require_administrator(actor)
         labels = parse_labels(form)
@@ -1060,7 +1068,8 @@ class SwarmQueryService:
         self, actor: Principal, environment_id: int, node_id: str
     ) -> RemoveImpact:
         """Describe removing a node and the precondition it fails, if any; administrators only."""
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         self._canonical_node(node_id)
         require_administrator(actor)
         client = await self._hosts.client(environment_id)
@@ -1098,13 +1107,14 @@ class SwarmQueryService:
 
     async def task(self, actor: Principal, environment_id: int, task_id: str) -> TaskDetail:
         """Return one task; visible exactly when its service is (read access)."""
-        environment = await self._gate(actor, environment_id)
+        environment_id = await self._gate(actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         task = await swarm_read(
             self._inspector.task(environment_id, task_id), environment_id, self._poke
         )
         if not is_canonical_id("service", task.service_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "service", task.service_id), "read"
         )
         service = await swarm_read(
@@ -1130,7 +1140,7 @@ class SwarmQueryService:
             can_view_node=actor.is_administrator,
         )
 
-    async def _gate(self, actor: Principal, environment_id: int) -> Environment:
+    async def _gate(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         return await require_swarm(self._authoriser, self._hosts, actor, environment_id)
 
     async def _visible_count(

@@ -317,7 +317,7 @@ async def test_a_user_and_a_team_are_granted_by_name_withdrawn_and_bad_requests_
     admin_client: AsyncClient, started_app: FastAPI
 ) -> None:
     credential_id = await create_set(admin_client, custom_form(admin_client))
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         team_id = await make_team(db, "platform")
     path = f"/registries/{credential_id}/access"
 
@@ -364,7 +364,7 @@ async def test_the_connection_test_swaps_in_a_staged_report_and_a_browser_gets_t
 
     fragment = await admin_client.post(path, headers=HTMX, data=registry_form(admin_client))
     page = await admin_client.post(path, data=registry_form(admin_client))
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE registry_credential SET secret_ciphertext = 'v1:garbage' WHERE id = ?",
             (credential_id,),
@@ -426,7 +426,7 @@ async def test_the_delete_confirmation_lists_the_bound_images_and_deleting_marks
     admin_client: AsyncClient, started_app: FastAPI, world: World
 ) -> None:
     credential_id = await create_set(admin_client, custom_form(admin_client, "bound"))
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await bind_image(db, credential_id, world.local_id)
     path = f"/registries/{credential_id}/delete"
 
@@ -439,7 +439,7 @@ async def test_the_delete_confirmation_lists_the_bound_images_and_deleting_marks
     )
     result = await land(admin_client, deleted)
 
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         state = await db.fetch_one("SELECT state FROM image_credential_binding")
     assert LOCAL_NAME in confirmation
     assert BOUND_REFERENCE in confirmation

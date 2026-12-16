@@ -52,6 +52,8 @@ from app.services.registry_resolution import CredentialSetUnavailable, RegistryC
 
 logger = get_logger(__name__)
 
+type DigestSource = ManifestClient
+
 MAX_REAP: Final = 200
 MAX_CONFIGURED_INSPECTS: Final = 100
 CONFIGURED_INSPECT_CONCURRENCY: Final = 8
@@ -523,7 +525,7 @@ class ImageBindingService:
         activity: ActivityRecorder,
         clock: Clock,
         resolver: RegistryCredentialResolver | None = None,
-        manifests: ManifestClient | None = None,
+        manifests: DigestSource | None = None,
     ) -> None:
         self._db = db
         self._bindings = bindings
@@ -630,7 +632,7 @@ class ImageBindingService:
 
         Administrators only.
         """
-        await self._authoriser.require_environment(principal, environment_id)
+        environment_id = await self._authoriser.require_environment(principal, environment_id)
         require_administrator(principal)
         client = await self._hosts.client(environment_id)
         images, containers = await read_host_listing(client)
@@ -978,7 +980,7 @@ class ImageBindingService:
         were deleted.
         """
         audit = current_audit()
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         if not expected or len(expected) > MAX_REAP:
             raise ValidationFailed({"bindings": f"Select between 1 and {MAX_REAP} bindings."})
@@ -995,12 +997,8 @@ class ImageBindingService:
         removed = 0
         async with self._db.transaction():
             for binding_id, reference in sorted(listed.items()):
-                stored = await self._bindings.get_by_id(binding_id)
-                if (
-                    stored is None
-                    or stored.environment_id != environment_id
-                    or stored.image_reference != reference
-                ):
+                stored = await self._bindings.get_by_id(environment_id, binding_id)
+                if stored is None or stored.image_reference != reference:
                     continue
                 if not await self._bindings.delete_if_same(
                     binding_id, environment_id=environment_id, image_reference=reference

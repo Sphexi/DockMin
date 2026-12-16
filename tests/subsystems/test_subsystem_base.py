@@ -13,6 +13,7 @@ from app.scheduler.model import RunFailed, RunResult, RunSkipped
 from app.services.activity import UserActor
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.subsystems.base import RuleParameters, RunContext, Subsystem, SubsystemDeps
+from tests.environment_passes import passed
 from tests.scheduler.support import (
     REFRESHER,
     RESTARTER,
@@ -421,7 +422,7 @@ async def test_the_default_target_check_refuses_everything(deps: SubsystemDeps) 
     with pytest.raises(PermissionDenied):
         await Permissive(deps).authorise_target(
             Principal(1, "u", "administrator"),
-            1,
+            passed(1),
             "",
             None,  # type: ignore[arg-type]
         )

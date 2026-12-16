@@ -14,7 +14,6 @@ from app.db.repositories.activity_event import (
     ActivityEventRepository,
     ActivityFilter,
 )
-from app.db.repositories.clocked import Clock
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.user import UserRepository
 from app.docker_engine.models import ContainerSummary, Volume
@@ -28,8 +27,9 @@ from app.services.activity import (
     current_audit,
     environment_argument,
 )
-from app.services.authorisation import Authoriser
+from app.services.authorisation import Authoriser, administrator_pass
 from app.services.containers import display_name, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_objects import read_containers, read_volumes, volume_users
 from app.services.object_inspector import (
@@ -152,6 +152,7 @@ class _Owner:
 
 @dataclass(frozen=True, slots=True)
 class _Preview:
+    environment_id: EnvironmentPass
     plan: BackfillPlan
     created_at: dict[str, str]
 
@@ -276,7 +277,7 @@ class VolumeBackfillService:
         if not actor.is_administrator:
             return False
         try:
-            client = await self._hosts.client(environment_id)
+            client = await self._hosts.client(administrator_pass(actor, environment_id))
             volumes = await read_volumes(client)
         except (EnvironmentUnavailable, ObjectTooLarge):
             return False
@@ -293,7 +294,7 @@ class VolumeBackfillService:
 
     async def _preview(self, actor: Principal, environment_id: int) -> _Preview:
         require_administrator(actor)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         volumes, containers = await asyncio.gather(read_volumes(client), read_containers(client))
@@ -307,7 +308,7 @@ class VolumeBackfillService:
             uncontrolled_total=len(uncontrolled),
             digest=plan_digest(listed),
         )
-        return _Preview(plan, {v.name: v.created_at for v in uncontrolled})
+        return _Preview(environment_id, plan, {v.name: v.created_at for v in uncontrolled})
 
     async def candidates(
         self,
@@ -337,13 +338,17 @@ class VolumeBackfillService:
         if plan.digest != expected_plan:
             raise BackfillChanged()
         items = [
-            await self._apply_one(actor, environment_id, v, preview.created_at[v.name])
+            await self._apply_one(actor, preview.environment_id, v, preview.created_at[v.name])
             for v in plan.of("assign")
         ]
         return BackfillResult(environment_id, plan.environment_name, tuple(items))
 
     async def _apply_one(
-        self, actor: Principal, environment_id: int, reviewed: BackfillVolume, created_at: str
+        self,
+        actor: Principal,
+        environment_id: EnvironmentPass,
+        reviewed: BackfillVolume,
+        created_at: str,
     ) -> BackfillItem:
         owner = reviewed.owner
         if owner is None:
@@ -369,7 +374,11 @@ class VolumeBackfillService:
         return item(status, _MESSAGES[status].format(owner=owner.username))
 
     async def _write_if_unchanged(
-        self, actor: Principal, environment_id: int, reviewed: BackfillVolume, created_at: str
+        self,
+        actor: Principal,
+        environment_id: EnvironmentPass,
+        reviewed: BackfillVolume,
+        created_at: str,
     ) -> ItemStatus:
         name = reviewed.name
         self._inspector.forget_volume(environment_id, name)
@@ -483,27 +492,3 @@ class VolumeBackfillService:
 
 def _position(event: ActivityEvent) -> tuple[str, int]:
     return event.occurred_at, event.id
-
-
-def build_volume_backfill(
-    *,
-    db: Session,
-    clock: Clock,
-    authoriser: Authoriser,
-    inspector: EngineObjectInspector,
-    locks: ObjectLockRegistry,
-    controls: ResourceControlService,
-    activity: ActivityRecorder,
-) -> VolumeBackfillService:
-    """Wire the backfill over one request's session and the services it already holds."""
-    return VolumeBackfillService(
-        db=db,
-        authoriser=authoriser,
-        inspector=inspector,
-        locks=locks,
-        controls=controls,
-        control_rows=ResourceControlRepository(db, clock),
-        events=ActivityEventRepository(db, clock),
-        users=UserRepository(db, clock),
-        activity=activity,
-    )

@@ -31,14 +31,7 @@ from app.db.repositories.stack import StackKind
 from app.db.repositories.user import UserRepository
 from app.docker_engine.models import ContainerSummary
 from app.logging import get_logger
-from app.scheduler.model import (
-    Dispatch,
-    EventPolicy,
-    RunFailed,
-    RunResult,
-    RunSkipped,
-    reason_of,
-)
+from app.scheduler.model import Dispatch, EventPolicy, RunFailed, RunResult, RunSkipped, reason_of
 from app.scheduler.schedules import MIN_RULE_INTERVAL_SECONDS
 from app.scheduler.suppression import SuppressionRegistry
 from app.services.access import RESOURCE_TYPES, ResourceKey, ResourceRef, is_canonical_id
@@ -54,17 +47,14 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.backups import BackupProduction
 from app.services.engine_setup import EngineRuntime
+from app.services.environment_pass import EnvironmentPass, checked_pass
 from app.services.git_sync import GitSlots
-from app.services.object_inspector import (
-    EngineObjectInspector,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-    UnavailableKind,
-)
+from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge, UnavailableKind
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.registry_setup import RegistryRuntime
 from app.subsystems.selectors import SelectorKind
+from app.wiring.access import build_access_services, build_inspector
 
 logger = get_logger(__name__)
 
@@ -296,7 +286,13 @@ class RuleEventRecorder(ActivityRecorder):
 class OwnerGate:
     """A rule owner's authority, usable only to check access to one object."""
 
-    __slots__ = ("__authoriser", "__current", "__may_use_credential", "__principal")
+    __slots__ = (
+        "__authoriser",
+        "__current",
+        "__environment",
+        "__may_use_credential",
+        "__principal",
+    )
 
     def __init__(
         self,
@@ -304,24 +300,37 @@ class OwnerGate:
         authoriser: Authoriser | None,
         current: Callable[[], Awaitable[bool]],
         may_use_credential: Callable[[int], Awaitable[bool]] | None = None,
+        environment: EnvironmentPass | None = None,
     ) -> None:
         self.__principal = principal
         self.__authoriser = authoriser
         self.__current = current
         self.__may_use_credential = may_use_credential
+        self.__environment = environment
 
     @property
     def is_administrator(self) -> bool:
         """Report the owner's role when the run started."""
         return self.__principal.is_administrator
 
-    async def authorise(self, key: ObjectKey) -> None:
-        """Raise unless the owner, as they are now, may write to the object."""
-        await self._require(key, "write")
+    def environment_pass(self, environment_id: int) -> EnvironmentPass:
+        """Return a pass for the environment the owner was checked against when the run started.
 
-    async def authorise_read(self, key: ObjectKey) -> None:
+        An administrator's run gets one for any environment; PermissionDenied otherwise.
+        """
+        if self.__principal.is_administrator:
+            return checked_pass(environment_id)
+        if self.__environment != environment_id:
+            raise PermissionDenied("insufficient access")
+        return self.__environment
+
+    async def authorise(self, key: ObjectKey) -> EnvironmentPass:
+        """Raise unless the owner, as they are now, may write to the object."""
+        return await self._require(key, "write")
+
+    async def authorise_read(self, key: ObjectKey) -> EnvironmentPass:
         """Raise unless the owner, as they are now, may read the object."""
-        await self._require(key, "read")
+        return await self._require(key, "read")
 
     async def authorise_credential_set(self, set_id: int) -> None:
         """Raise unless the owner, as they are now, may pull with the credential set.
@@ -337,17 +346,17 @@ class OwnerGate:
         if may_use is None or not await may_use(set_id):
             raise CredentialSetUnavailable("not_granted_user")
 
-    async def _require(self, key: ObjectKey, level: Literal["read", "write"]) -> None:
+    async def _require(self, key: ObjectKey, level: Literal["read", "write"]) -> EnvironmentPass:
         principal = self.__principal
         authoriser = self.__authoriser
         if not await self.__current():
             raise PermissionDenied("insufficient access")
         if principal.is_administrator and authoriser is None:
-            return
+            return checked_pass(key.environment_id)
         if authoriser is None or key.object_type not in RESOURCE_TYPES:
             raise PermissionDenied("insufficient access")
         authoriser.forget_decisions()
-        await authoriser.require_access(
+        return await authoriser.require_access(
             principal,
             ResourceKey(key.environment_id, key.object_type, key.object_id),
             level,
@@ -472,9 +481,16 @@ class RunContext:
             authorise_read=self.authorise_read_object,
             owner_is_administrator=gate is not None and gate.is_administrator,
             authorise_credential_set=self.authorise_credential_set,
+            environment_pass=self.environment_pass,
         )
 
-    async def authorise_object(self, key: ObjectKey) -> None:
+    def environment_pass(self, environment_id: int) -> EnvironmentPass:
+        """Return a pass from the rule owner's gate, under its rules."""
+        if self.owner_gate is None:
+            raise RuntimeError("this run has no rule owner to authorise against")
+        return self.owner_gate.environment_pass(environment_id)
+
+    async def authorise_object(self, key: ObjectKey) -> EnvironmentPass:
         """Raise PermissionDenied or ResourceNotFound unless the rule's owner may write to it.
 
         Call before acting on each object a selector matched; the check reads the owner's
@@ -482,13 +498,13 @@ class RunContext:
         """
         if self.owner_gate is None:
             raise RuntimeError("this run has no rule owner to authorise against")
-        await self.owner_gate.authorise(key)
+        return await self.owner_gate.authorise(key)
 
-    async def authorise_read_object(self, key: ObjectKey) -> None:
+    async def authorise_read_object(self, key: ObjectKey) -> EnvironmentPass:
         """Raise PermissionDenied or ResourceNotFound unless the rule's owner may read it."""
         if self.owner_gate is None:
             raise RuntimeError("this run has no rule owner to authorise against")
-        await self.owner_gate.authorise_read(key)
+        return await self.owner_gate.authorise_read(key)
 
     async def authorise_credential_set(self, set_id: int) -> None:
         """Raise CredentialSetUnavailable unless the rule's owner may pull with the set."""
@@ -541,12 +557,12 @@ class RunContext:
             )
         return 0
 
-    def rule_scope(self) -> tuple[AutomationRule, int]:
-        """Return the rule and its environment; RunFailed when the rule has none."""
+    def rule_scope(self) -> tuple[AutomationRule, EnvironmentPass]:
+        """Return the rule and a pass for its environment; RunFailed when the rule has none."""
         rule = self.rule
         if rule is None or rule.environment_id is None:
             raise RunFailed(ENVIRONMENT_MISSING, ENVIRONMENT_MISSING_MESSAGE)
-        return rule, rule.environment_id
+        return rule, self.environment_pass(rule.environment_id)
 
     async def suppressed(self, key: ObjectKey) -> datetime | None:
         """Return when a user last acted on the object if that is inside the window, else None.
@@ -624,7 +640,7 @@ class Subsystem(ABC):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:
@@ -746,7 +762,7 @@ class Subsystem(ABC):
             return None
         authoriser = self._authoriser(db, activity)
         try:
-            await authoriser.require_create(principal, rule.environment_id)
+            environment = await authoriser.require_create(principal, rule.environment_id)
         except (NotFound, PermissionDenied):
             return None
         environment_id = rule.environment_id
@@ -758,16 +774,11 @@ class Subsystem(ABC):
                 user.id, environment_id
             ) is not None and await registries.user_may_use(set_id, user.id)
 
-        return OwnerGate(principal, authoriser, current, may_use_credential)
+        return OwnerGate(principal, authoriser, current, may_use_credential, environment)
 
     def _authoriser(self, db: Session, activity: ActivityRecorder) -> Authoriser:
-        # Imported here because the assembly module imports the services that import this one.
-        from app.services.assembly import build_access_services, build_host_clients
-
         engine, auth = self._deps.engine, self._deps.auth
-        inspector = EngineObjectInspector(
-            build_host_clients(db, auth, engine), poke=engine.refresher.poke
-        )
+        inspector = build_inspector(db, auth, engine)
         return build_access_services(db, auth, inspector, activity).authoriser
 
     async def _check_events(

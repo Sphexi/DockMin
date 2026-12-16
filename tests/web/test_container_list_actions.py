@@ -117,7 +117,7 @@ async def test_the_detail_page_action_bar_keeps_the_same_set_with_the_refused_on
 async def test_the_row_of_dockmins_own_container_disables_the_actions_it_refuses(
     admin_client: AsyncClient, world: World, container_host: ContainerEngine
 ) -> None:
-    world.app.state.self_identity = SelfIdentity(
+    world.app.state.runtime.self_identity = SelfIdentity(
         container_id=WEB,
         source="mountinfo",
         verified=(HomeEnvironment(world.remote_id, "tcp_tls", WEB_NAME),),

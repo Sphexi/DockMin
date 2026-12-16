@@ -24,21 +24,10 @@ from app.auth.errors import (
 )
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, Page
+from app.runtime import runtime_of
 from app.self_identity import SelfIdentity, source_of
 from app.services.access import is_canonical_id
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import (
-    Access,
-    ActivityLog,
-    Containers,
-    ContainerServices,
-    Environments,
-    Jobs,
-    JobServices,
-    Networks,
-    NetworkServices,
-    app_container_services,
-)
 from app.services.automation_rules import PanelRules
 from app.services.container_actions import (
     MAX_BATCH,
@@ -120,6 +109,12 @@ from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
 from app.web.templating import is_htmx_request, render_fragment, render_page, render_partial
+from app.wiring.automation import JobServices
+from app.wiring.containers import ContainerServices, app_container_services, open_container_files
+from app.wiring.networks import NetworkServices
+from app.wiring.providers.hosts import Containers, Environments, Networks
+from app.wiring.providers.instance import ActivityLog, Jobs
+from app.wiring.providers.request import Access
 
 TABS_REGION: Final = Region("container-tabs", "outerHTML")
 
@@ -270,7 +265,7 @@ def _blank(value: str | None) -> str | None:
 
 
 def _identity(request: Request) -> SelfIdentity:
-    return source_of(request.app)()
+    return source_of(runtime_of(request))()
 
 
 def _instance_href(request: Request, actor: Principal) -> str | None:
@@ -1263,7 +1258,6 @@ async def container_files(
     path: Annotated[str, Query(max_length=FILES_PATH_MAX)] = "/",
 ) -> Response:
     """List one directory of a container's file system; content is never shown."""
-    from app.web.container_file_routes import open_service
 
     path = path or "/"
     detail_href = _detail_path(request, environment_id, container_id)
@@ -1284,7 +1278,7 @@ async def container_files(
     listing: Listing | None = None
     failure: Failure | None = None
     try:
-        async with open_service(request.app) as service:
+        async with open_container_files(runtime_of(request)) as service:
             listing = await service.list(actor, environment_id, container_id, path)
     except (
         ContainerFileBusy,
@@ -1389,7 +1383,7 @@ async def _open_stream(
     """
     stream: StatsStream | None = None
     try:
-        async with app_container_services(request.app) as services:
+        async with app_container_services(runtime_of(request)) as services:
             stream = await services.stats.open(actor, environment_id, container_id)
     except BaseException:
         if stream is not None:

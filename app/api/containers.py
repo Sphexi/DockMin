@@ -34,7 +34,6 @@ from app.auth.errors import (
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.assembly import Containers
 from app.services.container_actions import (
     ActionOutcome,
     BusyView,
@@ -78,6 +77,7 @@ from app.services.pull_credentials import (
     CredentialSetMismatch,
 )
 from app.services.registry_resolution import CredentialSetUnavailable
+from app.wiring.providers.hosts import Containers
 
 MAX_ID = 2**63 - 1
 MAX_STATE_FILTER = 16

@@ -4,8 +4,8 @@ import pytest
 
 from app.auth.errors import PermissionDenied, UserNotFound
 from app.services.access import SWARM_SERVICE_LABEL, Reason, ResourceKey
-from app.services.assembly import AccessServices
 from app.services.effective_access import AccessExplanation, EffectiveAccess
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

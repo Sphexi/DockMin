@@ -6,15 +6,11 @@ import pytest
 
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.db.engine import Session
-from app.services.assembly import EnvironmentServices
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.auth_support import ADMIN_ID, STANDARD_ID
 from tests.docker_engine.tls_material import valid_material
-from tests.environment_support import (
-    activity_rows,
-    local_spec,
-    remote_spec,
-)
+from tests.environment_support import activity_rows, local_spec, remote_spec
 
 MUTATING_ACTIONS = [
     "environment_group_created",

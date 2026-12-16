@@ -294,7 +294,7 @@ async def test_the_secret_value_is_on_no_page_fragment_row_or_log_after_it_was_c
         bodies.append((await admin_client.get(url)).text)
         bodies.append((await admin_client.get(url, headers=HTMX)).text)
 
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         rows = json.dumps(await rows_of(db), default=str)
     sent = [
         base64.b64decode(b["Data"]) for name, b in swarm_host.create_bodies if name == "secrets"

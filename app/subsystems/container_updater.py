@@ -37,7 +37,6 @@ from app.services.access import (
 )
 from app.services.acting import AutomationAuthority
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_host_clients
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
 from app.services.container_joiners import JoinerFollower
@@ -45,6 +44,7 @@ from app.services.container_provisioning import RecreateFailed, VerifyPolicy
 from app.services.container_recreate import INTERRUPTED_FAILURE, ContainerRecreateService
 from app.services.container_review import RecreateOutcome
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import bare_image_id, parse_pull_reference
 from app.services.image_queries import automation_plan
 from app.services.image_updates import (
@@ -61,9 +61,7 @@ from app.services.object_inspector import (
     unavailable_from,
 )
 from app.services.object_locks import ObjectBusy, ObjectKey
-from app.services.pull_credentials import (
-    CredentialSetMismatch,
-)
+from app.services.pull_credentials import CredentialSetMismatch
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.replaced_images import PruneReport
 from app.services.stack_build_plan import services_with_build
@@ -106,7 +104,6 @@ from app.subsystems.pattern_targets import (
     visible_stack_names,
 )
 from app.subsystems.run_listing import ProjectContainer, RunListing, guarding
-from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     ContainerPatternTarget,
     ContainerTarget,
@@ -140,6 +137,8 @@ from app.subsystems.updater_targets import (
     readable_ids,
     verdict_of,
 )
+from app.wiring.access import build_host_clients
+from app.wiring.runs import RunServices, check_target, run_services
 
 if TYPE_CHECKING:
     from app.subsystems.container_updater_swarm import SwarmPass
@@ -432,7 +431,7 @@ class _Pass:
     recreation: ContainerRecreateService
     params: UpdaterParameters
     selector: Selector
-    environment_id: int
+    environment_id: EnvironmentPass
     rule_id: int
     rotation: int
     cursors: FallbackCursors
@@ -1598,7 +1597,7 @@ class ContainerUpdater(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:
@@ -1630,7 +1629,7 @@ class ContainerUpdater(Subsystem):
         async with deps.database.session() as db:
             authoriser = self._authoriser(db, ActivityRecorder(db, deps.auth.clock))
             try:
-                await authoriser.require_environment(principal, environment_id)
+                environment_id = await authoriser.require_environment(principal, environment_id)
             except (PermissionDenied, ResourceNotFound):
                 return TargetPreview((), 0)
             hosts = build_host_clients(db, deps.auth, deps.engine)

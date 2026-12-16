@@ -13,7 +13,6 @@ from app.db.repositories.image_binding import ImageBindingRepository
 from app.db.repositories.registry_access import RegistryAccessRepository
 from app.registry_client.manifests import ManifestCheckKind, check_message
 from app.registry_client.references import parse_reference
-from app.services.assembly import build_host_clients, build_registry_resolver
 from app.services.binding_candidates import ScanLimits
 from app.services.bulk_binding_plan import BulkBindingReview, SetOption, SetRef
 from app.services.bulk_binding_store import BulkBindingReviewStore
@@ -30,6 +29,8 @@ from app.services.bulk_bindings import (
 from app.services.image_bindings import ImageBindingService
 from app.services.image_updates import ImageUpdateService, UpdateCheckState
 from app.services.object_inspector import EnvironmentUnavailable
+from app.wiring.access import build_host_clients
+from app.wiring.registries import build_registry_resolver
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.image_support import (
     REFERENCE,

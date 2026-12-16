@@ -23,10 +23,10 @@ from app.db.repositories.user import Role, UserRepository
 from app.db.repositories.user_session import UserSessionRepository
 from app.docker_engine.errors import NotFound
 from app.docker_engine.models import ExecInspect
-from app.services.assembly import app_container_services
 from app.services.log_lines import parse_timestamp_ns
 from app.services.object_locks import StreamSlot, StreamSlots
 from app.services.terminals import IssuedTicket, PeerClosed, TerminalBridge, TerminalLimits
+from app.wiring.containers import app_container_services
 from tests.access_support import container_id
 from tests.auth_support import (
     ADMIN_ID,
@@ -352,7 +352,7 @@ class Live:
         return f"http://127.0.0.1:{self.port}"
 
     def cookie(self, token: str = ADMIN_SESSION_TOKEN) -> str:
-        return f"{session_cookie_name(self.app.state.settings)}={token}"
+        return f"{session_cookie_name(self.app.state.runtime.settings)}={token}"
 
     def headers(
         self, token: str | None = ADMIN_SESSION_TOKEN, origin: str | None = None
@@ -417,9 +417,9 @@ class Account:
 
 async def add_account(app: FastAPI, username: str, role: Role = "administrator") -> Account:
     """Insert a user and a session for them, leaving the seeded accounts untouched."""
-    clock = app.state.auth.clock
+    clock = app.state.runtime.auth.clock
     token = secrets.token_urlsafe(32)
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         user = await UserRepository(db, clock).create(username, "unused-hash", role)
         session = await UserSessionRepository(db, clock).create(
             user.id,
@@ -437,13 +437,13 @@ STANDARD_ACCOUNT = Account(STANDARD, STANDARD_SESSION_TOKEN)
 
 async def sql(app: FastAPI, statement: str, *params: Any) -> None:
     """Run one statement against the application's database."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(statement, params)
 
 
 async def rows_of(app: FastAPI, action: str) -> list[dict[str, Any]]:
     """Return the recorded activity rows of one action, oldest first."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         return [row for row in await activity_rows(db) if row["action"] == action]
 
 
@@ -480,7 +480,7 @@ async def issue(
     form: dict[str, str] | None = None,
 ) -> IssuedTicket:
     """Prepare a terminal as the account would from the terminal page, and return the ticket."""
-    async with app_container_services(live.app) as services:
+    async with app_container_services(live.app.state.runtime) as services:
         return await services.terminals.prepare(
             account.principal,
             account.token,

@@ -90,7 +90,7 @@ async def test_the_list_shows_each_reference_with_its_binding_and_pages_through_
     await bind(world, alpha, GHCR_REFERENCE)
     await bind(world, gone, "docker.io/library/nginx:latest")
     await bind(world, alpha, "ghcr.io/o/removed:1")
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, gone)
 
     page = await admin_client.get(images_path(world))
@@ -355,7 +355,7 @@ async def test_the_pull_dialog_offers_the_sets_that_fit_and_asks_again_until_one
     assert open_choice.status_code == BAD_REQUEST and ASK in text_of(open_choice)
     assert (malformed.status_code, nonsense.status_code) == (BAD_REQUEST, BAD_REQUEST)
     assert "Choose one of the listed credential sets." in text_of(nonsense)
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0
     assert daemon.calls("POST") == []
     assert_no_store(empty, named)
 
@@ -372,7 +372,7 @@ async def test_bound_and_credential_missing_references_are_changed_by_administra
     await bind(world, bound, PULL_KEY)
     missing_reference = "registry.example.com/missing:1"
     await bind(world, other, missing_reference)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, other)
     bound_path = f"{pull_path(world)}?reference={PULL_REFERENCE}"
     missing_path = f"{pull_path(world)}?reference={missing_reference}"
@@ -407,7 +407,7 @@ async def test_bound_and_credential_missing_references_are_changed_by_administra
     assert "Only an administrator can change which credential set" in text_of(rebind)
     assert repair.status_code == BAD_REQUEST and ASK in text_of(repair)
     assert (local.status_code, local_post.status_code) == (FORBIDDEN, FORBIDDEN)
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0
     assert daemon.calls("POST") == []
 
 
@@ -419,7 +419,7 @@ async def test_the_list_shows_the_stored_update_status_of_each_reference(
     admin_client: AsyncClient, world: World, daemon: ContainerEngine
 ) -> None:
     unchecked = text_of(await admin_client.get(images_path(world)))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO image_update_status (environment_id, image_reference, state, reason, "
             "remote_digest, checked_at) VALUES (?, 'docker.io/library/nginx:1', "

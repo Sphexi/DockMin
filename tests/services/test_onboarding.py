@@ -19,29 +19,19 @@ from app.registry_client.references import ImageReference
 from app.registry_client.reuse import SetReuse
 from app.self_identity import NOT_CONTAINERISED, SelfIdentity
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients
 from app.services.object_inspector import EngineObjectInspector, EnvironmentUnavailable
 from app.services.onboarding import OnboardingChanged
-from app.services.onboarding_assembly import OnboardingServices, build_onboarding_services
 from app.services.onboarding_ownership import Ownership
-from app.services.onboarding_plan import (
-    ObjectTarget,
-    OnboardingReview,
-    PlannedControl,
-    Selection,
-)
+from app.services.onboarding_plan import ObjectTarget, OnboardingReview, PlannedControl, Selection
 from app.services.pull_credentials import CredentialChoice
 from app.services.stack_host_read import StackHostReader
 from app.web.onboarding_pages import image_rows
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.onboarding import OnboardingServices, build_onboarding_services
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.auth_support import STANDARD_ID, STANDARD_USERNAME
 from tests.docker_engine.container_engine import ContainerEngine
-from tests.host_read_support import (
-    PROJECT,
-    ReaderEngine,
-    add_project_container,
-    compose_labels,
-)
+from tests.host_read_support import PROJECT, ReaderEngine, add_project_container, compose_labels
 from tests.image_support import ScriptedManifests, binding_rows, digest, full_id, register, rows_for
 from tests.registry_support import ADDRESS, make_team
 from tests.stack_files_support import use_files_compose, use_files_compose_for_swarm

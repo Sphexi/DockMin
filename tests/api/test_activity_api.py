@@ -163,7 +163,7 @@ async def statuses(
 
 @pytest.fixture
 async def seeded(started_app: FastAPI) -> FastAPI:
-    connection = started_app.state.database.connect()
+    connection = started_app.state.runtime.database.connect()
     try:
         connection.execute("BEGIN")
         connection.execute(

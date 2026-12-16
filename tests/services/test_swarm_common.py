@@ -11,11 +11,13 @@ from app.docker_engine.errors import EngineError
 from app.docker_engine.models import SwarmTask
 from app.services.acting import AutomationAuthority
 from app.services.activity import SubsystemActor
+from app.services.environment_pass import EnvironmentPass
 from app.services.pull_credentials import PullCredentials
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.swarm_common import pin_image, pinned_text, split_service_image, volume_reach
 from app.services.swarm_service_base import service_status
 from tests.access_support import ADMIN
+from tests.environment_passes import passed
 
 HEX = "a" * 64
 OTHER_HEX = "b" * 64
@@ -122,8 +124,8 @@ class Client:
 
 
 def authority(seen: list[int], *, refuse: bool = False) -> AutomationAuthority:
-    async def allow(*_: Any) -> None:
-        return None
+    async def allow(*_: Any) -> EnvironmentPass:
+        return passed(ENVIRONMENT_ID)
 
     async def check_set(set_id: int) -> None:
         seen.append(set_id)
@@ -138,6 +140,7 @@ def authority(seen: list[int], *, refuse: bool = False) -> AutomationAuthority:
         authorise_read=allow,
         owner_is_administrator=True,
         authorise_credential_set=check_set,
+        environment_pass=passed,
     )
 
 
@@ -318,11 +321,11 @@ async def _reach(
     findings, errors = await volume_reach(
         access,
         inspector,  # type: ignore[arg-type]
-        ENVIRONMENT_ID,
+        passed(ENVIRONMENT_ID),
         None,
         VOLUME_SPEC,
         MANAGER_NODE,
-        node_environment,
+        None if node_environment is None else passed(node_environment),
         {},
     )
     return findings, errors, inspector, checked

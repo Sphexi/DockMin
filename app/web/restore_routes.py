@@ -11,13 +11,13 @@ from pydantic import SecretStr
 from app.auth.dependencies import CurrentAdministrator
 from app.auth.errors import NotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Restores
 from app.services.restore import Manifest, RestoreBusy, RestoreNotFound
 from app.web.flash import Flash
 from app.web.navigation import no_store
 from app.web.object_pages import Failure, problem_page, redirect, route
 from app.web.restore_upload import read_archive_upload
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import Restores
 
 router = APIRouter(prefix="/restore")
 

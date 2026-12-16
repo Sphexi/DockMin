@@ -61,6 +61,7 @@ from app.services.containers import (
     stack_kind,
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.grantees import GranteeDirectory
 from app.services.guards import require_administrator
 from app.services.host_objects import (
@@ -869,7 +870,7 @@ class NetworkQueryService:
         size = check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         networks, containers, services = await asyncio.gather(
@@ -926,14 +927,14 @@ class NetworkQueryService:
 
     async def origin_name(self, actor: Principal, environment_id: int, network_id: str) -> str:
         """Return the name of a network the caller may read; ResourceNotFound otherwise."""
-        return (await self._readable(actor, environment_id, network_id)).name
+        return (await self._readable(actor, environment_id, network_id))[1].name
 
     async def detail(self, actor: Principal, environment_id: int, network_id: str) -> NetworkDetail:
         """Return one network for the detail page; ResourceNotFound unless the caller may see it.
 
         A host whose services cannot be read still shows the network, with `services_known` false.
         """
-        network = await self._readable(actor, environment_id, network_id)
+        environment_id, network = await self._readable(actor, environment_id, network_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         containers, services = await asyncio.gather(
@@ -1016,7 +1017,7 @@ class NetworkQueryService:
         self, actor: Principal, environment_id: int, network_id: str
     ) -> AccessPanel:
         """Return the access tab's content; administrators only."""
-        network = await self._readable(actor, environment_id, network_id)
+        environment_id, network = await self._readable(actor, environment_id, network_id)
         if not actor.is_administrator:
             raise PermissionDenied("administrator role required")
         key = ResourceKey(environment_id, "network", network.id)
@@ -1031,7 +1032,7 @@ class NetworkQueryService:
         """Name what removing the network takes away; write holders only."""
         if not is_canonical_id("network", network_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "network", network_id), "write"
         )
         network = await self._inspector.network(environment_id, network_id)
@@ -1076,7 +1077,7 @@ class NetworkQueryService:
 
     async def prune_plan(self, actor: Principal, environment_id: int) -> NetworkPrunePlan:
         """List the networks a prune would remove, at most 100; administrators only."""
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -1098,7 +1099,7 @@ class NetworkQueryService:
         Case is ignored. One host read; EnvironmentUnavailable and NetworkListTooLarge when the
         host cannot be read.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         wanted = prefix.casefold()
         entries = [
@@ -1116,7 +1117,7 @@ class NetworkQueryService:
         """
         if not actor.is_administrator:
             return PluginDrivers()
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         try:
             client = await self._hosts.client(environment_id)
         except EnvironmentUnavailable:
@@ -1130,7 +1131,7 @@ class NetworkQueryService:
         """Describe what the connect form offers for a container; write holders only."""
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "write"
         )
         container = await self._inspector.inspect(environment_id, container_id)
@@ -1169,13 +1170,15 @@ class NetworkQueryService:
             blocked=blocked,
         )
 
-    async def _readable(self, actor: Principal, environment_id: int, network_id: str) -> Network:
+    async def _readable(
+        self, actor: Principal, environment_id: int, network_id: str
+    ) -> tuple[EnvironmentPass, Network]:
         if not is_canonical_id("network", network_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "network", network_id), "read"
         )
-        return await self._inspector.network(environment_id, network_id)
+        return environment_id, await self._inspector.network(environment_id, network_id)
 
     async def _visible(self, actor: Principal, entries: Sequence[_Entry]) -> list[_Entry]:
         permitted = {
@@ -1300,7 +1303,7 @@ class NetworkService:
         in use; NetworkRefused when Docker rejects it; EnvironmentUnavailable.
         """
         audit = current_audit()
-        await self._authoriser.require_create(actor, environment_id)
+        environment_id = await self._authoriser.require_create(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client: EngineClient | None = None
         plugins: PluginDrivers | None = None
@@ -1381,7 +1384,7 @@ class NetworkService:
             raise ResourceNotFound("not found")
         key = ResourceKey(environment_id, "network", network_id)
         try:
-            await self._authoriser.require_access(actor, key, "write")
+            environment_id = await self._authoriser.require_access(actor, key, "write")
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
@@ -1430,7 +1433,7 @@ class NetworkService:
         rolled back or stopped early. The Engine's own prune endpoint is never called.
         Administrators only, at most 100 networks.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         listed = list({t.network_id: t for t in targets}.values())
         if not listed or len(listed) > MAX_PRUNE:
@@ -1609,7 +1612,9 @@ class NetworkService:
             return False
         return True
 
-    async def _load(self, environment_id: int, network_id: str) -> tuple[Network, EngineClient]:
+    async def _load(
+        self, environment_id: EnvironmentPass, network_id: str
+    ) -> tuple[Network, EngineClient]:
         audit = current_audit()
         try:
             network = await self._inspector.network(environment_id, network_id)

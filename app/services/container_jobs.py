@@ -2,31 +2,60 @@
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Collection, Mapping
-from dataclasses import replace
-from typing import Final
-
-from fastapi import FastAPI
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, replace
+from typing import Final, Protocol
 
 from app.auth.errors import PermissionDenied
 from app.auth.principal import Principal
+from app.db.engine import Session
 from app.db.repositories.user import UserRepository
 from app.docker_engine.models import PullProgress
 from app.logging import request_id_var
-from app.services.assembly import app_container_services
-from app.services.container_joiners import joiner_flags
+from app.services.container_create import ContainerCreateService
+from app.services.container_joiners import ContainerJoinerService, joiner_flags
 from app.services.container_review import created_flags, recreated_flags
-from app.services.engine_setup import EngineRuntime
-from app.services.image_jobs import NO_LONGER_PERMITTED, JobCancelled, JobProgress, JobResult
+from app.services.image_jobs import (
+    NO_LONGER_PERMITTED,
+    ImageJobRegistry,
+    JobCancelled,
+    JobProgress,
+    JobResult,
+)
 from app.services.pull_credentials import CredentialChoice
 
-__all__ = ["start_container_create_job", "start_container_recreate_job"]
+__all__ = [
+    "ContainerJobHost",
+    "ContainerJobServices",
+    "start_container_create_job",
+    "start_container_recreate_job",
+]
 
 REFERENCE_MAX: Final = 256
 CREATE_CANCELLED: Final = "The pull was cancelled. No container was created."
 RECREATE_CANCELLED: Final = "The pull was cancelled. The container was not changed."
 STARTER_RECHECK_SECONDS: Final = 5.0
 PULLED_STAGE: Final = "pulled"
+
+
+class ContainerJobServices(Protocol):
+    """The container services a job acts through."""
+
+    @property
+    def creation(self) -> ContainerCreateService: ...
+
+    @property
+    def joiners(self) -> ContainerJoinerService: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerJobHost:
+    """Where container jobs run; the openers must use the database held when they are called."""
+
+    jobs: ImageJobRegistry
+    session: Callable[[], AbstractAsyncContextManager[Session]]
+    services: Callable[[], AbstractAsyncContextManager[ContainerJobServices]]
 
 
 class _StarterGuard:
@@ -49,9 +78,9 @@ class _StarterGuard:
         self._inner.on_stage(stage)
 
 
-async def _current_principal(app: FastAPI, starter: Principal) -> Principal:
+async def _current_principal(host: ContainerJobHost, starter: Principal) -> Principal:
     """Return the starter as the account stands now; PermissionDenied when it lost the right."""
-    async with app.state.database.session() as db:
+    async with host.session() as db:
         user = await UserRepository(db).get(starter.user_id)
     if (
         user is None
@@ -62,23 +91,23 @@ async def _current_principal(app: FastAPI, starter: Principal) -> Principal:
     return replace(starter, username=user.username, role=user.role)
 
 
-async def _watch_starter(app: FastAPI, starter: Principal, guard: _StarterGuard) -> None:
+async def _watch_starter(host: ContainerJobHost, starter: Principal, guard: _StarterGuard) -> None:
     while not guard.revoked:
         await asyncio.sleep(STARTER_RECHECK_SECONDS)
         try:
-            await _current_principal(app, starter)
+            await _current_principal(host, starter)
         except PermissionDenied:
             guard.revoked = True
 
 
 @contextlib.asynccontextmanager
 async def _guarded(
-    app: FastAPI, starter: Principal, progress: JobProgress
+    host: ContainerJobHost, starter: Principal, progress: JobProgress
 ) -> AsyncIterator[tuple[Principal, _StarterGuard]]:
     """Yield the starter as it stands now and a feed that stops the job if that changes."""
-    principal = await _current_principal(app, starter)
+    principal = await _current_principal(host, starter)
     guard = _StarterGuard(progress)
-    watcher = asyncio.create_task(_watch_starter(app, starter, guard))
+    watcher = asyncio.create_task(_watch_starter(host, starter, guard))
     try:
         yield principal, guard
     finally:
@@ -86,15 +115,8 @@ async def _guarded(
         await asyncio.gather(watcher, return_exceptions=True)
 
 
-def _engine_of(app: FastAPI) -> EngineRuntime:
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    if engine is None:
-        raise RuntimeError("the Engine runtime has not been started")
-    return engine
-
-
 def start_container_create_job(
-    app: FastAPI,
+    host: ContainerJobHost,
     principal: Principal,
     environment_id: int,
     form: Mapping[str, str],
@@ -107,15 +129,14 @@ def start_container_create_job(
 
     The create validates and authorises again on a session of its own.
     """
-    engine = _engine_of(app)
     submitted = dict(form)
     request_id = request_id_var.get()
 
     async def run(progress: JobProgress) -> JobResult:
         request_id_var.set(request_id)
         async with (
-            _guarded(app, principal, progress) as (current, feed),
-            app_container_services(app) as services,
+            _guarded(host, principal, progress) as (current, feed),
+            host.services() as services,
         ):
             try:
                 outcome = await services.creation.create(
@@ -138,11 +159,11 @@ def start_container_create_job(
         )
 
     reference = submitted.get("image", "").strip()[:REFERENCE_MAX]
-    return engine.image_jobs.start("container_create", principal, environment_id, reference, run)
+    return host.jobs.start("container_create", principal, environment_id, reference, run)
 
 
 def start_container_recreate_job(
-    app: FastAPI,
+    host: ContainerJobHost,
     principal: Principal,
     environment_id: int,
     container_id: str,
@@ -156,14 +177,13 @@ def start_container_recreate_job(
     The recreate validates and authorises again on a session of its own, with the name the
     caller confirmed. The containers sharing its network follow it, those `joiners` names.
     """
-    engine = _engine_of(app)
     request_id = request_id_var.get()
 
     async def run(progress: JobProgress) -> JobResult:
         request_id_var.set(request_id)
         async with (
-            _guarded(app, principal, progress) as (current, feed),
-            app_container_services(app) as services,
+            _guarded(host, principal, progress) as (current, feed),
+            host.services() as services,
         ):
             try:
                 outcome, followed = await services.joiners.recreate(
@@ -186,6 +206,6 @@ def start_container_recreate_job(
             flags={**recreated_flags(outcome), **joiner_flags(followed)},
         )
 
-    return engine.image_jobs.start(
+    return host.jobs.start(
         "container_recreate", principal, environment_id, expected_name[:REFERENCE_MAX], run
     )

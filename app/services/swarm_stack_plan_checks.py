@@ -15,6 +15,7 @@ from app.docker_engine.models import (
     ServiceDocument,
 )
 from app.services.acting import Acting, is_administrator
+from app.services.environment_pass import EnvironmentPass
 from app.services.service_restrictions import references
 from app.services.stack_deploy import (
     FindingView,
@@ -71,6 +72,7 @@ _EQUIVALENT_OPTIONS: Final[Mapping[str, str]] = {"volume_driver": "volume_option
 class _Loaded:
     """The inputs of one planning run after the cheap checks, before any Engine read."""
 
+    environment_id: EnvironmentPass
     environment: Environment
     client: EngineClient
     stack: StoredStack | None

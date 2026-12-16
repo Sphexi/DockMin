@@ -15,20 +15,11 @@ from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
 from app.db.repositories.resource_control import canonical_stack_key
 from app.db.repositories.stack import StackKind
+from app.runtime import runtime_of
 from app.scheduler.loop import SchedulerBusy
 from app.scheduler.setup import SchedulerRuntime
 from app.services.access import is_canonical_id
 from app.services.activity import SUBSYSTEMS
-from app.services.assembly import (
-    Environments,
-    EnvironmentServices,
-    Jobs,
-    JobServices,
-    Stacks,
-    StackServices,
-    TargetAdmin,
-    get_scheduler_runtime,
-)
 from app.services.automation_rules import TARGETED_SUBSYSTEMS, RuleView
 from app.services.critical_sections import ShuttingDown
 from app.services.jobs import NOT_AVAILABLE, PAUSE_OPTIONS
@@ -67,6 +58,12 @@ from app.web.object_pages import Failure, problem_page, redirect, route
 from app.web.origins import RequestOrigin
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.templating import is_htmx_request
+from app.wiring.automation import JobServices
+from app.wiring.environments import EnvironmentServices
+from app.wiring.providers.hosts import Environments, Stacks
+from app.wiring.providers.instance import Jobs, TargetAdmin
+from app.wiring.providers.request import get_scheduler_runtime
+from app.wiring.stacks import StackServices
 
 router = APIRouter(prefix="/automation", dependencies=[Depends(require_user)])
 
@@ -1425,7 +1422,7 @@ async def confirm_run(
             "stack_kind": await _stack_kind(stacks, actor, view, info),
             "digest": preview.digest,
             "environment_text": INSTANCE_TARGET if instance_wide else None,
-            "automation_paused": request.app.state.restore_gate.automation_paused,
+            "automation_paused": runtime_of(request).restore_gate.automation_paused,
         },
     )
 

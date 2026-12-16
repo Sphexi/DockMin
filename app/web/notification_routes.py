@@ -12,7 +12,6 @@ from app.auth.dependencies import require_administrator_or_not_found
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.notifications.catalogue import CATALOGUE
-from app.services.assembly import NotificationAdmin
 from app.services.notifications import (
     KINDS,
     SCOPES,
@@ -29,6 +28,7 @@ from app.web.identifiers import PathId
 from app.web.navigation import no_store
 from app.web.object_pages import redirect, route
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import NotificationAdmin
 
 router = APIRouter(
     prefix="/notifications", dependencies=[Depends(require_administrator_or_not_found)]

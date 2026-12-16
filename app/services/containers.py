@@ -45,6 +45,7 @@ from app.services.container_names import display_name as display_name
 from app.services.container_names import parse_engine_time as parse_engine_time
 from app.services.container_names import short_id as short_id
 from app.services.effective_access import EffectiveAccess, EffectiveAccessService
+from app.services.environment_pass import EnvironmentPass
 from app.services.grantees import GranteeDirectory, GranteeNames, HasGrantees, names_for
 from app.services.list_order import ListOrder, Ordering, number_key, rank_key, text_key
 from app.services.network_joiners import (
@@ -419,6 +420,7 @@ class _Entry:
 
 @dataclass(frozen=True, slots=True)
 class _Loaded:
+    environment_id: EnvironmentPass
     entries: list[_Entry]
     health_unavailable: bool
 
@@ -814,7 +816,7 @@ class ContainerService:
         Case is ignored. One host read; EnvironmentUnavailable and ContainerListTooLarge when the
         host cannot be read.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         try:
             summaries = await client.containers.list(all=True)
@@ -869,14 +871,18 @@ class ContainerService:
 
     async def origin_name(self, actor: Principal, environment_id: int, container_id: str) -> str:
         """Return the name of a container the caller may read; ResourceNotFound otherwise."""
-        inspected = await self._inspect_readable(actor, environment_id, container_id)
+        environment_id, inspected = await self._inspect_readable(
+            actor, environment_id, container_id
+        )
         return display_name([inspected.name], inspected.id)
 
     async def detail(
         self, actor: Principal, environment_id: int, container_id: str
     ) -> ContainerDetail:
         """Return one container for the detail page; ResourceNotFound if it is not visible."""
-        inspected = await self._inspect_readable(actor, environment_id, container_id)
+        environment_id, inspected = await self._inspect_readable(
+            actor, environment_id, container_id
+        )
         environment = await self._hosts.environment(environment_id)
         can_write = await self._can_write(actor, environment_id, inspected)
         viewer_is_admin = actor.is_administrator
@@ -963,7 +969,7 @@ class ContainerService:
         )
 
     async def _stale_network(
-        self, actor: Principal, environment_id: int, inspected: ContainerInspect
+        self, actor: Principal, environment_id: EnvironmentPass, inspected: ContainerInspect
     ) -> StaleNetwork | None:
         mode = _text(inspected.host_config, "NetworkMode")
         started = parse_engine_time(inspected.state.started_at)
@@ -984,7 +990,7 @@ class ContainerService:
         return found
 
     async def _attachments(
-        self, environment_id: int, endpoints: Sequence[tuple[str, EndpointSettings]]
+        self, environment_id: EnvironmentPass, endpoints: Sequence[tuple[str, EndpointSettings]]
     ) -> tuple[NetworkAttachment, ...]:
         unresolved = [name for name, e in endpoints if not e.network_id][:MAX_RESOLVED_NETWORKS]
         ids = dict(
@@ -1009,7 +1015,7 @@ class ContainerService:
             for name, endpoint in endpoints
         )
 
-    async def _network_id_named(self, environment_id: int, name: str) -> str:
+    async def _network_id_named(self, environment_id: EnvironmentPass, name: str) -> str:
         try:
             return (await self._inspector.network_named(environment_id, name)).id
         except ProductError:
@@ -1017,7 +1023,9 @@ class ContainerService:
 
     async def row(self, actor: Principal, environment_id: int, container_id: str) -> ContainerRow:
         """Return one container as a list row, for swapping in after an action."""
-        inspected = await self._inspect_readable(actor, environment_id, container_id)
+        environment_id, inspected = await self._inspect_readable(
+            actor, environment_id, container_id
+        )
         can_write = await self._can_write(actor, environment_id, inspected)
         names = [inspected.name]
         state = inspected.state
@@ -1048,7 +1056,9 @@ class ContainerService:
         self, actor: Principal, environment_id: int, container_id: str
     ) -> AccessPanel:
         """Return the access tab's content; administrators only."""
-        inspected = await self._inspect_readable(actor, environment_id, container_id)
+        environment_id, inspected = await self._inspect_readable(
+            actor, environment_id, container_id
+        )
         if not actor.is_administrator:
             raise PermissionDenied("administrator role required")
         key = ResourceKey(environment_id, "container", inspected.id)
@@ -1076,7 +1086,7 @@ class ContainerService:
             raise ValidationFailed({"username": "No account has that username."})
         loaded = await self._load(actor, environment_id, _compile(ContainerFilters()))
         entries = sorted(loaded.entries, key=_order)
-        names = await _service_names(await self._hosts.client(environment_id))
+        names = await _service_names(await self._hosts.client(loaded.environment_id))
         access = await self._effective.explain(
             actor,
             user.id,
@@ -1104,10 +1114,10 @@ class ContainerService:
 
     async def _inspect_readable(
         self, actor: Principal, environment_id: int, container_id: str
-    ) -> ContainerInspect:
+    ) -> tuple[EnvironmentPass, ContainerInspect]:
         key = ResourceKey(environment_id, "container", container_id)
-        await self._authoriser.require_access(actor, key, "read")
-        return await self._inspector.inspect(environment_id, container_id)
+        environment_id = await self._authoriser.require_access(actor, key, "read")
+        return environment_id, await self._inspector.inspect(environment_id, container_id)
 
     async def _can_write(
         self, actor: Principal, environment_id: int, inspected: ContainerInspect
@@ -1123,7 +1133,7 @@ class ContainerService:
         *,
         kinds: tuple[str, ...] = ("unhealthy",),
     ) -> _Loaded:
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         wanted = tuple(dict.fromkeys((*kinds, *([criteria.health] if criteria.health else []))))
         summaries, flagged, health_unavailable = await _read_listing(client, wanted)
@@ -1143,7 +1153,9 @@ class ContainerService:
             ref.resource_id
             for ref in await self._authoriser.filter_visible(actor, [e.ref for e in matched])
         }
-        return _Loaded([e for e in matched if e.summary.id in permitted], health_unavailable)
+        return _Loaded(
+            environment_id, [e for e in matched if e.summary.id in permitted], health_unavailable
+        )
 
     def _row_of(
         self, actor: Principal, environment_id: int, entry: _Entry, can_write: bool

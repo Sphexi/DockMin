@@ -15,7 +15,6 @@ from app.crypto.vault import Vault
 from app.db.engine import Database, Session
 from app.docker_engine.registry import EngineClientRegistry
 from app.services.activity import ActivityRecorder
-from app.services.assembly import AccessServices, build_environment_services
 from app.services.critical_sections import CriticalSections
 from app.services.environments import (
     CHANGED_SINCE_REVIEW,
@@ -31,6 +30,8 @@ from app.services.history_detach import (
     DeletionStopped,
     detached_note,
 )
+from app.wiring.access import AccessServices
+from app.wiring.environments import build_environment_services
 from tests.access_support import ADMIN, ENV_A, ENV_A_NAME, ENV_B, STAMP
 from tests.environment_support import FakeEngineRuntime, RecordingPoker, ScriptedProbes
 

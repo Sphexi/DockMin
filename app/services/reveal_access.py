@@ -1,17 +1,11 @@
 """Opening a session's reveal window after the administrator re-enters their password."""
 
-from typing import Annotated
-
-from fastapi import Depends
-
 from app.auth.current_password import verify_current_password
-from app.auth.dependencies import Services, get_activity, get_runtime
 from app.auth.errors import PermissionDenied, UserNotFound
 from app.auth.passwords import PasswordHasher
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
 from app.auth.throttle import LoginThrottleService
-from app.db.engine import Session, get_session
+from app.db.engine import Session
 from app.db.repositories.clocked import Clock, format_timestamp
 from app.db.repositories.user import UserRepository
 from app.db.repositories.user_session import REVEAL_WINDOW, UserSessionRepository
@@ -72,21 +66,3 @@ class RevealAccess:
             detail = current_audit().detail
             detail["method"] = actor.sign_in_method
             detail["expires_at"] = format_timestamp(expires_at)
-
-
-async def get_reveal_access(
-    services: Services,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> RevealAccess:
-    """Provide the reveal service bound to this request's database session and recorder."""
-    return RevealAccess(
-        db=db,
-        users=services.users,
-        sessions=UserSessionRepository(db, runtime.clock),
-        activity=activity,
-        hasher=runtime.hasher,
-        throttle=services.throttle,
-        clock=runtime.clock,
-    )

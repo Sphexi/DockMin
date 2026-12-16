@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.db.repositories.rekey import RekeyFailure
+from app.runtime import runtime_of
 from app.services.encryption import (
     CONFIRM_FIELD,
     EncryptionConflict,
@@ -56,8 +57,7 @@ LISTING_ROUTES: Final = {
 
 def get_encryption(request: Request) -> EncryptionService:
     """Return the encryption service the application was built with."""
-    service: EncryptionService = request.app.state.encryption
-    return service
+    return runtime_of(request).encryption
 
 
 Encryption = Annotated[EncryptionService, Depends(get_encryption)]

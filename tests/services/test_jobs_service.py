@@ -160,7 +160,7 @@ async def test_running_a_job_now_records_the_request_and_the_manual_run_for_the_
     mark = await last_event_id(started_app)
     async with job_services(started_app) as services:
         run_id = await services.jobs.run_now(ADMIN, job)
-        await started_app.state.scheduler.scheduler.idle()
+        await started_app.state.runtime.scheduler.scheduler.idle()
         shown_view, shown_run = await services.jobs.run(ADMIN, run_id)
         listed = await services.jobs.runs(ADMIN, job, limit=10)
 
@@ -191,7 +191,7 @@ async def test_a_dry_run_is_recorded_as_one_and_reaches_a_subsystem_that_support
     _, job = await a_rule_job(started_app, seeded)
     async with job_services(started_app) as services:
         run_id = await services.jobs.run_now(ADMIN, job, dry_run=True)
-        await started_app.state.scheduler.scheduler.idle()
+        await started_app.state.runtime.scheduler.scheduler.idle()
 
     [run] = await rows(started_app, "SELECT trigger, outcome FROM job_run WHERE id = ?", (run_id,))
     assert run == {"trigger": "dry_run", "outcome": "success"}
@@ -215,7 +215,7 @@ async def test_a_manual_run_and_a_dry_run_are_refused_at_the_subsystem_cap(
 ) -> None:
     _, job = await a_rule_job(started_app, seeded)
     monkeypatch.setattr(
-        started_app.state.scheduler.handlers.get(RESTARTER), "max_concurrent_runs", 0
+        started_app.state.runtime.scheduler.handlers.get(RESTARTER), "max_concurrent_runs", 0
     )
     async with job_services(started_app) as services:
         with pytest.raises(SchedulerBusy, match="subsystem"):
@@ -341,7 +341,7 @@ async def test_no_event_across_the_job_and_rule_services_names_the_scheduler(
     _, job = await a_rule_job(started_app, seeded)
     async with job_services(started_app) as services:
         await services.jobs.run_now(ADMIN, job)
-        await started_app.state.scheduler.scheduler.idle()
+        await started_app.state.runtime.scheduler.scheduler.idle()
         await services.jobs.set_subsystem_enabled(ADMIN, RESTARTER, enabled=False)
 
     assert {e["actor_subsystem"] for e in await events(started_app, since=mark)} == {None}
@@ -448,8 +448,8 @@ async def test_the_pruner_owns_no_job_so_it_is_not_listed_switched_or_counted(
 
 
 async def record_a_failed_run(app: FastAPI, job: int) -> int:
-    async with app.state.database.session() as db:
-        runs = JobRunRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        runs = JobRunRepository(db, app.state.runtime.auth.clock)
         run = await runs.start(job, trigger="manual", scheduled_for=None)
         await runs.finish(run.id, outcome="failure", reason="host_down")
     return run.id

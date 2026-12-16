@@ -15,10 +15,10 @@ from app.db.repositories.pagination import (
     decode_cursor,
     encode_cursor,
 )
-from app.services.assembly import Environments
 from app.web.environment_routes import dashboard_page
 from app.web.pagination import DEFAULT_LIMIT, Column, Direction, PageView
 from app.web.templating import is_htmx_request, render_page, render_partial
+from app.wiring.providers.hosts import Environments
 
 router = APIRouter(dependencies=[Depends(require_user)])
 # Sample-data routes: signed-in users only, mounted only when development checks are on.

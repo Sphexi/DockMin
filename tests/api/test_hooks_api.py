@@ -57,7 +57,7 @@ type Prepare = Callable[[HookFactory, Hook], Awaitable[str | None]]
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def held(module_started_app: FastAPI) -> AsyncIterator[FastAPI]:
     """The module's application with its scheduler suspended, so an armed call never runs."""
-    scheduler = module_started_app.state.scheduler.scheduler
+    scheduler = module_started_app.state.runtime.scheduler.scheduler
     async with scheduler.suspend():
         yield module_started_app
         factory = HookFactory(module_started_app)
@@ -307,7 +307,7 @@ async def test_a_valid_session_cookie_neither_authorises_nor_changes_an_answer_a
     hooks: HookFactory, held: FastAPI, environment_id: int, clients: Clients, by: str
 ) -> None:
     hook = await hooks.hook(environment_id)
-    cookie = {session_cookie_name(held.state.settings): ADMIN_SESSION_TOKEN}
+    cookie = {session_cookie_name(held.state.runtime.settings): ADMIN_SESSION_TOKEN}
     signed_in = clients.open(cookies=cookie)
     anonymous = clients.open()
     unknown = fresh_token()[0]
@@ -349,7 +349,9 @@ async def test_with_tls_enabled_a_call_off_the_tls_listener_is_refused_before_an
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hook = await hooks.hook(environment_id)
-    monkeypatch.setattr(held.state, "settings", held.state.settings.model_copy(update=TLS_FILES))
+    monkeypatch.setattr(
+        held.state.runtime, "settings", held.state.runtime.settings.model_copy(update=TLS_FILES)
+    )
     monkeypatch.setitem(held.dependency_overrides, get_session, lambda: Untouched())
     client = clients.open(base_url=PLAIN_BASE_URL)
 
@@ -380,7 +382,9 @@ async def test_a_call_is_served_where_tls_is_off_or_the_request_arrived_over_tls
     listener_marked: bool,
 ) -> None:
     hook = await hooks.hook(environment_id)
-    monkeypatch.setattr(held.state, "settings", held.state.settings.model_copy(update=tls_files))
+    monkeypatch.setattr(
+        held.state.runtime, "settings", held.state.runtime.settings.model_copy(update=tls_files)
+    )
     application = ListenerMark(held) if listener_marked else held
     async with plain_client(application, base_url=base_url, address=UNSHARED_ADDRESS) as client:
         answer = await call(client, hook.token, by="path")

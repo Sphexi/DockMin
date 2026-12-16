@@ -29,6 +29,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.container_actions import engine_detail
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import (
     audited_client,
     audited_list_read,
@@ -46,7 +47,7 @@ from app.services.object_locks import ObjectBusy, ObjectKey
 from app.services.service_spec import forced, mode_of, replicas_of
 from app.services.stack_deploy import ChangedSinceReview
 from app.services.swarm import SETTLE_SECONDS, engine_failure
-from app.services.swarm_gate import require_swarm
+from app.services.swarm_gate import require_swarm_type
 from app.services.swarm_service_base import migrate_legacy_networks
 from app.services.swarm_service_views import ServiceGone, ServiceRefused
 from app.services.swarm_stack_files import stack_key, target_name
@@ -146,7 +147,7 @@ class SwarmStackRestart:
             audit.refuse()
             raise ValueError("a restart names at least one service")
         audit.detail.update(note)
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        await require_swarm_type(self._hosts, environment_id)
         row = await self._stacks.get_folded(environment_id, name)
         if row is None or row.kind != "swarm":
             raise ResourceNotFound("not found")
@@ -157,7 +158,7 @@ class SwarmStackRestart:
         key = stack_key(environment_id, row.name)
         ordered = sorted(members, key=lambda member: member.name)
         member_keys = [ObjectKey(environment_id, "service", m.service_id) for m in ordered]
-        await self._authorise(actor, key, *member_keys)
+        environment_id = await self._authorise(actor, key, *member_keys)
         client = await audited_client(self._hosts, environment_id)
         async with AsyncExitStack() as held:
             try:
@@ -175,13 +176,17 @@ class SwarmStackRestart:
                 await self._send(actor, client, environment_id, row.name, member, sent)
         return StackRestartOutcome(tuple(sent))
 
-    async def _authorise(self, actor: AutomationAuthority, *keys: ObjectKey) -> None:
+    async def _authorise(
+        self, actor: AutomationAuthority, stack: ObjectKey, *members: ObjectKey
+    ) -> EnvironmentPass:
         try:
-            for key in keys:
-                await actor.authorise(key)
+            checked = await actor.authorise(stack)
+            for member in members:
+                await actor.authorise(member)
         except (EnvironmentUnavailable, ObjectTooLarge):
             current_audit().refuse()
             raise
+        return checked
 
     async def _check_plan(
         self,
@@ -213,7 +218,7 @@ class SwarmStackRestart:
         self,
         actor: AutomationAuthority,
         client: EngineClient,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         stack_name: str,
         member: PlannedMember,
         sent: list[str],

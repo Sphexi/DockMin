@@ -30,6 +30,7 @@ from app.scheduler.model import RunFailed, RunResult
 from app.services.activity_csv import ExportFormat, ExportRow, export_rows
 from app.services.activity_ndjson import ExportEncoding, export_encoding
 from app.services.authorisation import Authoriser
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_storage import ObjectStorageClient, ObjectStorageTargets, activity_log_key
 from app.subsystems.base import RuleParameters, RunContext, Subsystem, SubsystemDeps
 from app.subsystems.object_export import (
@@ -121,7 +122,7 @@ class ActivityLogExporter(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:

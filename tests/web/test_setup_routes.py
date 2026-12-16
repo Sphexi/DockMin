@@ -61,7 +61,7 @@ async def _submit_setup(client: AsyncClient, token: str, **overrides: str) -> Re
 
 
 def _token(app: FastAPI) -> str:
-    token = app.state.auth.setup.token
+    token = app.state.runtime.auth.setup.token
     assert token is not None
     return str(token)
 
@@ -128,7 +128,7 @@ async def test_after_a_restart_the_setup_route_is_still_404_and_no_token_exists(
 
     assert paths == {("GET", SETUP): (NOT_FOUND, None)}
     assert submission.status_code == NOT_FOUND
-    assert started_app.state.auth.setup.token is None
+    assert started_app.state.runtime.auth.setup.token is None
 
 
 async def test_the_setup_token_appears_in_no_response_body_or_header(

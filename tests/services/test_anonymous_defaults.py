@@ -6,9 +6,9 @@ from pydantic import SecretStr
 
 from app.db.engine import Session
 from app.db.repositories.registry_access import RegistryAccessRepository
-from app.services.assembly import EnvironmentServices
 from app.services.environments import ConnectionInput
 from app.services.registry_input import RegistrySpec
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN, ENV_A
 from tests.environment_support import activity_rows, local_spec
 from tests.registry_support import RegistryRig, raw_row, seed_default_entries

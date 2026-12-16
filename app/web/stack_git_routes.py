@@ -9,19 +9,12 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, StackServices
 from app.services.git_source import GitSourceForm
 from app.services.stack_git import StackGitService
 from app.services.stack_views import GitSourceView, StackDetail, checked_name
 from app.web.flash import Flash
 from app.web.identifiers import PathId
-from app.web.object_pages import (
-    page_response,
-    problem_page,
-    redirect,
-    route,
-    unavailable_page,
-)
+from app.web.object_pages import page_response, problem_page, redirect, route, unavailable_page
 from app.web.stack_git_pages import (
     NOT_GIT_BACKED,
     UNAVAILABLE_FAILURE,
@@ -47,6 +40,8 @@ from app.web.stack_routes import (
     refusal_failure,
     stack_route,
 )
+from app.wiring.providers.hosts import Environments, Stacks
+from app.wiring.stacks import StackServices
 
 router = APIRouter(
     prefix="/environments/{environment_id}/stacks",

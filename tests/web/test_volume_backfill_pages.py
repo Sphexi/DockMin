@@ -21,15 +21,15 @@ def backfill_path(world: World) -> str:
 
 
 async def control_over(app: FastAPI, environment_id: int, name: str) -> ResourceControl | None:
-    async with app.state.database.session() as db:
-        return await ResourceControlRepository(db, app.state.auth.clock).get_for(
+    async with app.state.runtime.database.session() as db:
+        return await ResourceControlRepository(db, app.state.runtime.auth.clock).get_for(
             environment_id, "volume", name
         )
 
 
 async def own_container(app: FastAPI, environment_id: int, container: str, owner: int) -> None:
-    async with app.state.database.session() as db:
-        await ResourceControlRepository(db, app.state.auth.clock).create(
+    async with app.state.runtime.database.session() as db:
+        await ResourceControlRepository(db, app.state.runtime.auth.clock).create(
             environment_id,
             "container",
             container,

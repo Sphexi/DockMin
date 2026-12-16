@@ -101,7 +101,7 @@ def container_ids(detail: dict[str, Any]) -> list[str]:
 @pytest.fixture
 async def stack_host(world: World, container_host: ContainerEngine) -> ContainerEngine:
     container_host.add_image(IMAGE)
-    await install_scripted_compose(world.app.state.engine.compose, container_host)
+    await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
     return container_host
 
 
@@ -316,7 +316,7 @@ async def test_a_failing_deployment_leaves_an_error_stack_and_surfaces_only_scru
     admin_api: AsyncClient, world: World, stack_host: ContainerEngine
 ) -> None:
     url = base(world)
-    data_dir = str(world.app.state.settings.data_dir)
+    data_dir = str(world.app.state.runtime.settings.data_dir)
     unset_variable = f"services:\n  w:\n    image: {IMAGE}\n    command: ${{REQUIRED?needed}}\n"
 
     invalid = await admin_api.post(url, json=stack("alpha", unset_variable))
@@ -486,7 +486,7 @@ async def test_the_json_routes_list_and_return_compose_stacks_only_and_a_swarm_n
 ) -> None:
     url = base(world)
     await admin_api.post(url, json=stack("alpha"))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO stack (environment_id, name, kind, origin, project_directory, "
             "compose_file, compose_file_digest, created_at, updated_at) "
@@ -508,13 +508,13 @@ async def test_the_detail_carries_a_git_source_without_credentials_and_edits_are
     url = base(world)
     await admin_api.post(url, json=stack("plain"))
     await admin_api.post(url, json=stack("sourced"))
-    async with world.app.state.database.session() as db:
-        clock = world.app.state.auth.clock
-        row = await StackRepository(db, world.app.state.vault, clock).get(
+    async with world.app.state.runtime.database.session() as db:
+        clock = world.app.state.runtime.auth.clock
+        row = await StackRepository(db, world.app.state.runtime.vault, clock).get(
             world.remote_id, "sourced"
         )
         assert row is not None
-        await StackGitSourceRepository(db, world.app.state.vault, clock).insert(
+        await StackGitSourceRepository(db, world.app.state.runtime.vault, clock).insert(
             row.id,
             GitSourceFields(
                 repository_url=REPOSITORY,

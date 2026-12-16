@@ -58,15 +58,15 @@ def edit_to(rule: AutomationRule, **changes: Any) -> dict[str, Any]:
 
 
 async def record_waiting_image(app: FastAPI, world: World, rule: AutomationRule) -> None:
-    async with app.state.database.session() as db:
-        await ReplacedImageRepository(db, app.state.auth.clock).add_replaced(
+    async with app.state.runtime.database.session() as db:
+        await ReplacedImageRepository(db, app.state.runtime.auth.clock).add_replaced(
             rule, world.remote_id, IMAGE, "stack", STACK_NAME
         )
 
 
 async def waiting_count(app: FastAPI, rule: AutomationRule) -> int:
-    async with app.state.database.session() as db:
-        found = await ReplacedImageRepository(db, app.state.auth.clock).waiting(rule)
+    async with app.state.runtime.database.session() as db:
+        found = await ReplacedImageRepository(db, app.state.runtime.auth.clock).waiting(rule)
     return found.count
 
 
@@ -149,6 +149,6 @@ async def test_deleting_the_rule_removes_its_waiting_images(
 
         await services.rules.delete(ADMIN, rule.id, expected_name=rule.name)
 
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         row = await db.fetch_one("SELECT COUNT(*) AS found FROM replaced_image")
     assert row is not None and row["found"] == 0

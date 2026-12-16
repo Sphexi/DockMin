@@ -15,6 +15,7 @@ from app.auth.dependencies import require_administrator_or_not_found, require_us
 from app.auth.errors import SelfProtected, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind
+from app.runtime import runtime_of
 from app.services.export_manifest import MAX_VOLUMES
 from app.services.export_sealing import PASSPHRASE_MAX_CHARS, check_passphrase
 from app.services.host_objects import busy_view
@@ -26,12 +27,13 @@ from app.services.stack_export import (
     StackExportRefused,
     StackExportStream,
 )
-from app.services.stack_export_assembly import StackExports, open_stack_export_service
 from app.web.identifiers import PathId
 from app.web.object_pages import Failure, Field, busy_message, page_response, problem_page, route
 from app.web.problems import unreachable_copy
 from app.web.stack_routes import StackName
 from app.web.swarm_routes import Namespace, swarm_path, swarm_router
+from app.wiring.providers.hosts import StackExports
+from app.wiring.stack_records import open_stack_export_service
 
 __all__ = ["router", "swarm"]
 
@@ -92,7 +94,7 @@ def _export_href(
 
 def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
     if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, request.app.state.auth.clock())
+        busy = busy_view(error, actor, runtime_of(request).auth.clock())
         return Failure(409, "This stack is busy", busy_message(busy, "it"))
     if isinstance(error, SelfProtected):
         return Failure(409, "Protected", str(error))
@@ -205,7 +207,7 @@ async def _run(
     stack = AsyncExitStack()
     try:
         sealed_under = _passphrase(choice, passphrase, confirmation)
-        service = await stack.enter_async_context(open_stack_export_service(request.app))
+        service = await stack.enter_async_context(open_stack_export_service(runtime_of(request)))
         stream = await service.export(
             actor, environment_id, kind, name, expected_digest, sealed_under, volumes
         )
@@ -235,7 +237,7 @@ async def _run(
     except BaseException:
         await stack.aclose()
         raise
-    stamp = request.app.state.auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = runtime_of(request).auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     return _ExportResponse(stream, stack, f"stack-{name}-{stamp}{stream.suffix}")
 
 

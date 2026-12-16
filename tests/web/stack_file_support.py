@@ -49,14 +49,14 @@ async def seed_stack(
     files: Sequence[SeededFile] = (),
 ) -> int:
     """Insert a stack row with files, as a finished create would leave it, and return its id."""
-    async with app.state.database.session() as db:
-        repository = StackRepository(db, app.state.vault, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        repository = StackRepository(db, app.state.runtime.vault, app.state.runtime.auth.clock)
         stack_id = await repository.insert(
             environment_id=environment_id,
             name=name,
             kind=kind,
             origin="created",
-            project_directory=app.state.engine.compose.files.new_token(),
+            project_directory=app.state.runtime.engine.compose.files.new_token(),
             compose_file=text,
             compose_file_digest=file_digest(text),
             created_by_user_id=None,
@@ -68,7 +68,7 @@ async def seed_stack(
 
 async def stack_rows(world: World, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     """Return the rows a query reads from the application's database."""
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         found = await db.fetch_limited(sql, params, limit=1000)
     return [dict(row) for row in found]
 

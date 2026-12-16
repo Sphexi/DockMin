@@ -24,7 +24,7 @@ from tests.web.image_support import stock_images
 def flash_clock(started_app: FastAPI) -> Ticker:
     """A clock the notice cookie is stamped and checked against."""
     ticker = Ticker()
-    started_app.state.flash_clock = ticker
+    started_app.state.runtime.flash_clock = ticker
     return ticker
 
 
@@ -32,7 +32,7 @@ def flash_clock(started_app: FastAPI) -> Ticker:
 def result_clock(started_app: FastAPI) -> Ticker:
     """A clock the stored results expire against; the store starts empty."""
     ticker = Ticker(start=0.0)
-    started_app.state.results = ResultStore(clock=ticker)
+    started_app.state.runtime.results = ResultStore(clock=ticker)
     return ticker
 
 
@@ -46,7 +46,7 @@ def daemon(container_host: ContainerEngine) -> ContainerEngine:
 async def stack_host(world: World, container_host: ContainerEngine) -> ContainerEngine:
     """The seeded daemon holding `nginx:1`; scripted Compose runs change it."""
     container_host.add_image("nginx:1")
-    await install_scripted_compose(world.app.state.engine.compose, container_host)
+    await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
     return container_host
 
 
@@ -58,10 +58,10 @@ async def swarm_host(world: World) -> AsyncIterator[SwarmEngine]:
     is a worker and the unreachable one has never been contacted.
     """
     fake = SwarmEngine()
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
         await db.execute(
             "UPDATE environment SET type = 'swarm', swarm_state = 'active', "
@@ -84,13 +84,13 @@ async def swarm_stacks_world(
     world: World, swarm_host: SwarmEngine, tmp_path: Path
 ) -> AsyncIterator[World]:
     """The seeded world with a Swarm manager, and a Compose that only resolves files."""
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     directory = tmp_path / "swarm-compose"
     directory.mkdir()
     compose.use_binary(install_swarm_compose(directory))
     await compose.detect()
     yield world
-    jobs = world.app.state.engine.stack_jobs
+    jobs = world.app.state.runtime.engine.stack_jobs
     for job in list(jobs._jobs.values()):
         if job.task is not None and not job.task.done():
             job.task.cancel()

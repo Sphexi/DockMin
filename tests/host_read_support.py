@@ -7,14 +7,10 @@ from urllib.parse import parse_qs
 from app.auth.principal import Principal
 from app.self_identity import SelfIdentity
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.host_files import HELPER_ROLE, HELPER_ROLE_LABEL, MOUNT_POINT
 from app.services.object_inspector import EngineObjectInspector
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
 from tests.archive_support import single_file_tar, stat_header
 from tests.docker_engine.container_engine import IMAGE_ID, ContainerEngine
 from tests.docker_engine.fake_engine import Reply, Scope, error_reply, split_version

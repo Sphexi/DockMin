@@ -16,11 +16,13 @@ from app.scheduler.model import Dispatch, RunResult
 from app.scheduler.suppression import SuppressionRegistry
 from app.services.access import ResourceKey
 from app.services.activity import ActivityRecorder, SubsystemActor
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_locks import ObjectKey, ObjectLockRegistry
 from app.services.resource_controls import ControlSpec
 from app.subsystems.base import OwnerGate, RunContext, Subsystem, SubsystemDeps
 from tests.access_support import ADMIN, ENV_A, container_id, digest_of
 from tests.auth_support import ADMIN_ID
+from tests.environment_passes import passed
 from tests.scheduler.support import RESTARTER, Rig, dispatch_of
 
 HEALTH = "container-health-checker"
@@ -42,10 +44,11 @@ class Gate(OwnerGate):
         self.checked: list[ObjectKey] = []
         self._allow = allow
 
-    async def authorise(self, key: ObjectKey) -> None:
+    async def authorise(self, key: ObjectKey) -> EnvironmentPass:
         self.checked.append(key)
         if self._allow is not None and not self._allow(key):
             raise PermissionDenied("insufficient access")
+        return passed(key.environment_id)
 
 
 async def run_context(

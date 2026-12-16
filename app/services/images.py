@@ -60,6 +60,7 @@ from app.services.container_actions import (
 from app.services.containers import (
     short_id,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.image_bindings import (
     BindingPullCredentials,
@@ -165,7 +166,7 @@ class _Removal:
 class _Operation:
     actor: Acting
     action: str
-    environment_id: int
+    environment_id: EnvironmentPass
     target_id: str | None
     removal: _Removal | None = None
     removing: bool = False
@@ -228,7 +229,7 @@ class ImageActionService:
     ) -> PushPlan:
         """Validate a push of one tag of an image and decide its credentials; records nothing."""
         require_id(image_id)
-        await self._authoriser.require_create(actor, environment_id)
+        environment_id = await self._authoriser.require_create(actor, environment_id)
         await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         inspected = await inspect_image(client, image_id)
@@ -274,7 +275,7 @@ class ImageActionService:
             raise ValueError("an automated pull names the object it is for")
         if not automated and on_behalf_of is not None:
             raise ValueError("only an automated pull is made on behalf of an object")
-        await self._authorise_pull(actor, environment_id, on_behalf_of)
+        environment_id = await self._authorise_pull(actor, environment_id, on_behalf_of)
         reference = plan.reference
         audit.detail["reference"] = reference.key
         audit.detail.update(note or {})
@@ -326,7 +327,7 @@ class ImageActionService:
         audit = current_audit()
         if plan.environment_id != environment_id:
             raise ValueError("the plan is for another environment")
-        await self._authorise(actor, environment_id, "create")
+        environment_id = await self._authorise(actor, environment_id, "create")
         reference = plan.reference
         audit.detail["reference"] = reference.key
         client = await self._client(environment_id)
@@ -383,7 +384,7 @@ class ImageActionService:
         """
         audit = current_audit()
         require_id(image_id)
-        await self._authorise(actor, environment_id, "administrator")
+        environment_id = await self._authorise(actor, environment_id, "administrator")
         expected = _expected_replaced(expected_replaced_id)
         reference = parse_tag_target(target_text)
         audit.detail["reference"] = reference.key
@@ -441,7 +442,7 @@ class ImageActionService:
         """
         audit = current_audit()
         require_id(image_id)
-        await self._authorise(actor, environment_id, "administrator")
+        environment_id = await self._authorise(actor, environment_id, "administrator")
         reference = parse_pull_reference(reference_text)
         audit.detail["reference"] = reference.key
         client = await self._client(environment_id)
@@ -522,7 +523,7 @@ class ImageActionService:
         """
         audit = current_audit()
         require_id(image_id)
-        await self._authorise_removal(actor, environment_id, image_id, force)
+        environment_id = await self._authorise_removal(actor, environment_id, image_id, force)
         audit.detail.update(note or {})
         client = await self._client(environment_id)
         inspected = await self._require_image(client, image_id)
@@ -589,7 +590,7 @@ class ImageActionService:
         """
         if mode not in PRUNE_MODES:
             raise ValidationFailed({"mode": "Choose dangling or unused."})
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         listed = list({t.image_id: t for t in targets}.values())
         if not listed or len(listed) > MAX_PRUNE:
@@ -721,20 +722,20 @@ class ImageActionService:
 
     async def _authorise_removal(
         self, actor: Acting, environment_id: int, image_id: str, force: bool
-    ) -> None:
+    ) -> EnvironmentPass:
         if not isinstance(actor, AutomationAuthority):
-            await self._authorise(actor, environment_id, "administrator")
-            return
+            return await self._authorise(actor, environment_id, "administrator")
         if force:
             raise ValueError("an automated removal never forces")
         try:
-            await actor.authorise(ObjectKey(environment_id, "image", image_id))
+            checked = await actor.authorise(ObjectKey(environment_id, "image", image_id))
         except (EnvironmentUnavailable, ObjectTooLarge):
             current_audit().refuse()
             raise
         if not actor.owner_is_administrator:
             raise PermissionDenied("administrator role required")
         await self._hosts.environment(environment_id)
+        return checked
 
     @asynccontextmanager
     async def _hold_for_removal(
@@ -756,18 +757,20 @@ class ImageActionService:
 
     async def _authorise_pull(
         self, actor: Acting, environment_id: int, on_behalf_of: ObjectKey | None
-    ) -> None:
+    ) -> EnvironmentPass:
         if not isinstance(actor, AutomationAuthority):
-            await self._authorise(actor, environment_id, "create")
-            return
+            return await self._authorise(actor, environment_id, "create")
         if on_behalf_of is None:
             raise ValueError("an automated pull names the object it is for")
+        if on_behalf_of.environment_id != environment_id:
+            raise ValueError("an automated pull runs on the environment of the object it is for")
         try:
-            await actor.authorise(on_behalf_of)
+            checked = await actor.authorise(on_behalf_of)
         except (EnvironmentUnavailable, ObjectTooLarge):
             current_audit().refuse()
             raise
         await self._hosts.environment(environment_id)
+        return checked
 
     @asynccontextmanager
     async def _hold_for_pull(self, actor: Acting, key: ObjectKey) -> AsyncIterator[None]:
@@ -789,15 +792,16 @@ class ImageActionService:
         actor: Principal,
         environment_id: int,
         level: Literal["create", "administrator"],
-    ) -> None:
+    ) -> EnvironmentPass:
         if level == "create":
-            await self._authoriser.require_create(actor, environment_id)
+            checked = await self._authoriser.require_create(actor, environment_id)
         else:
-            await self._authoriser.require_environment(actor, environment_id)
+            checked = await self._authoriser.require_environment(actor, environment_id)
             require_administrator(actor)
         await self._hosts.environment(environment_id)
+        return checked
 
-    async def _client(self, environment_id: int) -> EngineClient:
+    async def _client(self, environment_id: EnvironmentPass) -> EngineClient:
         try:
             return await self._hosts.client(environment_id)
         except EnvironmentUnavailable as error:

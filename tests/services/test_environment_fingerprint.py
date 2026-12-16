@@ -11,12 +11,12 @@ from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import Environment, EnvironmentRepository
 from app.db.repositories.environment_tls import EnvironmentTlsRepository, StoredTls
 from app.docker_engine.registry import EngineClientRegistry
-from app.services.assembly import EnvironmentServices
 from app.services.environment_connector import (
     EnvironmentConnector,
     connection_fingerprint,
     digest_of,
 )
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN
 from tests.docker_engine.tls_material import valid_material
 from tests.environment_support import (

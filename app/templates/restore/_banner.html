@@ -2,7 +2,7 @@
 {% from "partials/restore_banner.html" import restore_banner %}
 
 {% macro gate_banner(live=false) %}
-{% set gate = request.app.state.restore_gate if request.app.state.restore_gate is defined else none %}
+{% set gate = request.app.state.runtime.restore_gate if request.app.state.runtime is defined else none %}
 {% set is_admin = principal is not none and principal.is_administrator %}
 {% if gate is not none and gate.banner_message %}
 {% if gate.phase == "engaged" and gate.purpose == "rekey" %}

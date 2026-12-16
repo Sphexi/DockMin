@@ -12,9 +12,9 @@ from httpx import AsyncClient, Response
 from app.auth.dependencies import get_activity, get_runtime
 from app.auth.services import AuthRuntime
 from app.db.engine import Session, get_session
-from app.services import assembly
 from app.services.activity import ActivityRecorder
 from app.services.object_storage_admin import ObjectStorageTargetService
+from app.wiring.providers.instance import get_object_storage_service
 from tests.auth_support import csrf_form
 from tests.job_support import execute, rows
 from tests.object_storage.support import ACCESS, BUCKET, ENDPOINT, SECRET
@@ -112,13 +112,13 @@ def bucket(started_app: FastAPI) -> Bucket:
     ) -> ObjectStorageTargetService:
         return ObjectStorageTargetService(
             db,
-            request.app.state.vault,
+            request.app.state.runtime.vault,
             runtime.clock,
             activity,
             transport=httpx.MockTransport(fake.handler),
         )
 
-    started_app.dependency_overrides[assembly.get_object_storage_service] = provide
+    started_app.dependency_overrides[get_object_storage_service] = provide
     return fake
 
 

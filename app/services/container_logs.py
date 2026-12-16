@@ -984,7 +984,7 @@ class ContainerLogService:
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
         key = ResourceKey(environment_id, "container", container_id)
-        await self._authoriser.require_access(actor, key, "read")
+        environment_id = await self._authoriser.require_access(actor, key, "read")
         inspected = await self._inspector.inspect(environment_id, container_id)
         client = await self._hosts.client(environment_id)
         return _Source(

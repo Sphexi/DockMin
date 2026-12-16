@@ -40,9 +40,10 @@ from app.services.activity import (
     current_audit,
     environment_argument,
 )
-from app.services.authorisation import Authoriser
+from app.services.authorisation import Authoriser, administrator_pass
 from app.services.build_context_archive import run_limited
 from app.services.container_actions import ANONYMOUS_VOLUME_LABEL
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_files import (
     HELPER_NAME_PREFIX,
@@ -426,7 +427,7 @@ class VolumeImportService:
 
         ImportUploadGone when the upload is not held for this session.
         """
-        await self._require_environment(actor, environment_id)
+        environment_id = await self._require_environment(actor, environment_id)
         held = await self._held(actor, session_id, environment_id, upload_id)
         manifest = held.summary.manifest
         environment = await self._hosts.environment(environment_id)
@@ -511,7 +512,7 @@ class VolumeImportService:
         VolumeImportFailed, VolumeRefused, EnvironmentUnavailable, ObjectBusy.
         """
         audit = current_audit()
-        require_administrator(actor)
+        environment_id = administrator_pass(actor, environment_id)
         await self._hosts.environment(environment_id)
         held = await self._held_for(actor, environment_id, upload_id)
         manifest = held.summary.manifest
@@ -575,10 +576,11 @@ class VolumeImportService:
             claimed,
         )
 
-    async def _require_environment(self, actor: Principal, environment_id: int) -> None:
+    async def _require_environment(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         require_administrator(actor)
-        await self._authoriser.require_environment(actor, environment_id)
+        checked = await self._authoriser.require_environment(actor, environment_id)
         await self._hosts.environment(environment_id)
+        return checked
 
     async def _held(
         self, actor: Principal, session_id: int, environment_id: int, upload_id: str

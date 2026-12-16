@@ -5,15 +5,9 @@ import pytest
 from app.auth.principal import Principal
 from app.db.repositories.pagination import decode_cursor
 from app.services.access import ResourceKey
-from app.services.assembly import NetworkServices, VolumeServices
-from tests.access_support import (
-    ADMIN,
-    ENV_A,
-    STANDARD,
-    control,
-    stack_key,
-    volume_key,
-)
+from app.wiring.networks import NetworkServices
+from app.wiring.volumes import VolumeServices
+from tests.access_support import ADMIN, ENV_A, STANDARD, control, stack_key, volume_key
 from tests.docker_engine.container_engine import ContainerEngine
 from tests.docker_engine.swarm_engine import plain_spec
 from tests.image_support import full_id, image_id

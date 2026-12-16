@@ -29,6 +29,7 @@ from tests.auth_support import ADMIN_ID, ADMIN_USERNAME, STANDARD_ID, STANDARD_U
 from tests.container_support import ABSENT, CACHE, JOB, STACK, STACK_LABEL, WARM, WEB, stock
 from tests.docker_engine.container_engine import ENGINE_TEXT, ContainerEngine
 from tests.docker_engine.fake_engine import Refuse, Reply, Stall
+from tests.environment_passes import passed
 from tests.environment_support import activity_rows
 from tests.services.conftest import ContainerRig
 
@@ -564,6 +565,16 @@ async def test_a_standard_users_batch_reports_forbidden_and_not_found_and_audits
     assert [r["target_id"] for r in await container_rows(shared)] == [WEB]
 
 
+@pytest.mark.usefixtures("no_grants")
+async def test_a_batch_restart_in_an_unseen_environment_never_contacts_the_host(
+    rig: ContainerRig, host: ContainerEngine
+) -> None:
+    result = await rig.services.actions.run_batch(STANDARD, ENV_A, "restart", [WEB])
+
+    assert [item.status for item in result.items] == ["not_found"]
+    assert host.requests == []
+
+
 @pytest.mark.parametrize("count", [0, MAX_BATCH + 1])
 async def test_a_selection_that_is_empty_or_over_the_cap_is_refused_before_anything_runs(
     stocked: ContainerRig, host: ContainerEngine, count: int
@@ -980,7 +991,7 @@ async def test_a_batch_shares_one_wait_across_its_owners(
 
 
 async def client_of(rig: ContainerRig) -> Any:
-    return await rig.services.actions._hosts.client(ENV_A)
+    return await rig.services.actions._hosts.client(passed(ENV_A))
 
 
 @pytest.mark.parametrize("state", ["exited", "dead", "created", "restarting"])

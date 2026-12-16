@@ -17,6 +17,7 @@ from fastapi import Request
 
 from app.config import Settings
 from app.logging import get_logger
+from app.runtime import runtime_of
 
 logger = get_logger(__name__)
 
@@ -565,6 +566,5 @@ class Database:
 
 async def get_session(request: Request) -> AsyncIterator[Session]:
     """Provide one session per request."""
-    database: Database = request.app.state.database
-    async with database.session() as session:
+    async with runtime_of(request).require_database().session() as session:
         yield session

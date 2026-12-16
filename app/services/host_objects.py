@@ -36,6 +36,7 @@ from app.services.activity import ActivityRecorder, SubsystemActor, UserActor, c
 from app.services.authorisation import Authoriser
 from app.services.container_actions import BusyView, engine_detail, retrieve_exception
 from app.services.containers import LabelView, display_name, redact_label, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_listing import read_containers
 from app.services.object_inspector import (
     NETWORK_ID,
@@ -488,7 +489,7 @@ async def run_shielded[T](
         raise
 
 
-async def audited_client(hosts: HostClients, environment_id: int) -> EngineClient:
+async def audited_client(hosts: HostClients, environment_id: EnvironmentPass) -> EngineClient:
     """Return the host's client; inside an audit scope an unavailable host names its reason."""
     try:
         return await hosts.client(environment_id)

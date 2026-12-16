@@ -41,6 +41,7 @@ from app.services.container_logs import (
     render_notice,
     resume_point,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.log_lines import LogLine, LogLineSplitter
 from app.services.log_ndjson import service_image, service_source
 from app.services.object_inspector import EngineObjectInspector
@@ -432,7 +433,9 @@ class ServiceLogService:
         lines = [_labelled(item, prepared.labels) for item in merger.result()]
         return lines, merger.cut or timed_out, timed_out
 
-    async def authorise(self, actor: Principal, environment_id: int, service_id: str) -> None:
+    async def authorise(
+        self, actor: Principal, environment_id: int, service_id: str
+    ) -> EnvironmentPass:
         """Check the Swarm gate and read access to the service, with no log request made.
 
         ResourceNotFound unless the environment is a Swarm manager the caller can see and the
@@ -442,12 +445,12 @@ class ServiceLogService:
         if not is_canonical_id("service", service_id):
             raise ResourceNotFound("not found")
         await require_swarm(self._authoriser, self._hosts, actor, environment_id)
-        await self._authoriser.require_access(
+        return await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "service", service_id), "read"
         )
 
     async def _prepare(self, actor: Principal, environment_id: int, service_id: str) -> _Prepared:
-        await self.authorise(actor, environment_id, service_id)
+        environment_id = await self.authorise(actor, environment_id, service_id)
         service = await self._inspector.service(environment_id, service_id)
         client = await self._hosts.client(environment_id)
         tasks = await swarm_read(

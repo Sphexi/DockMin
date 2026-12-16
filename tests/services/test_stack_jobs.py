@@ -9,7 +9,6 @@ import pytest
 from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected
 from app.auth.principal import Principal
 from app.compose_cli.parsers import ProgressEvent
-from app.services.assembly import start_stack_job
 from app.services.stack_deploy import (
     CONFIG_SLOT_WAIT_SECONDS,
     StackBusy,
@@ -24,6 +23,7 @@ from app.services.stack_jobs import (
     TooManyStackJobs,
 )
 from app.services.stack_views import StackOutcome
+from app.wiring.stacks import start_stack_job
 from tests.access_support import ADMIN, ENV_A, ENV_B, MEMBER, PEER, STANDARD
 from tests.auth_support import FakeClock
 from tests.image_support import REFERENCE
@@ -372,7 +372,7 @@ async def test_a_create_job_reports_pulls_and_resources_and_ends_with_the_outcom
     rig.host.pull_lines = [{"status": "Pull complete", "id": LAYER}]
 
     job_id = start_stack_job(
-        rig.app,
+        rig.app_runtime,
         ADMIN,
         ENV_B,
         "create",
@@ -408,7 +408,7 @@ async def test_a_job_authorises_again_and_the_stack_lock_decides_between_concurr
 
     def redeploy(principal: Principal) -> str:
         return start_stack_job(
-            rig.app,
+            rig.app_runtime,
             principal,
             ENV_B,
             "redeploy",

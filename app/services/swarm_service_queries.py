@@ -11,7 +11,7 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
-from app.db.repositories.environment import Environment, EnvironmentRepository
+from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.pagination import Page
 from app.docker_engine.client import EngineClient
 from app.docker_engine.models import ServiceStatus, SwarmService, SwarmTask
@@ -23,6 +23,7 @@ from app.services.containers import (
     parse_engine_time,
     stack_name,
 )
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import (
     DEFAULT_PAGE_SIZE,
     check_limit,
@@ -217,7 +218,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         size = check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         services = await swarm_read(client.swarm_services.list(), environment_id, self._poke)
         entries = [
@@ -258,7 +260,7 @@ class SwarmServiceQueries(SwarmServiceBase):
         Case is ignored. ResourceNotFound unless the environment is a Swarm manager the caller
         may see; one manager read, EnvironmentUnavailable when it cannot be read.
         """
-        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         client = await self._hosts.client(environment_id)
         services = await swarm_read(client.swarm_services.list(), environment_id, self._poke)
         wanted = prefix.casefold()
@@ -276,12 +278,13 @@ class SwarmServiceQueries(SwarmServiceBase):
 
     async def origin_name(self, actor: Principal, environment_id: int, service_id: str) -> str:
         """Return the name of a service the caller may read; ResourceNotFound otherwise."""
-        _, service = await self._load(actor, environment_id, service_id, "read")
+        environment_id, service = await self._load(actor, environment_id, service_id, "read")
         return service.spec.name[:MAX_NAME]
 
     async def detail(self, actor: Principal, environment_id: int, service_id: str) -> ServiceDetail:
         """Return one service for the detail page; ResourceNotFound unless it may be read."""
-        environment, service = await self._load(actor, environment_id, service_id, "read")
+        environment_id, service = await self._load(actor, environment_id, service_id, "read")
+        environment = await self._hosts.environment(environment_id)
         administrator = actor.is_administrator
         spec = service.spec
         task = spec.task_template
@@ -390,7 +393,7 @@ class SwarmServiceQueries(SwarmServiceBase):
         poll does not read the service detail. Container links are offered only for tasks that
         ran on the connected manager.
         """
-        _, service = await self._load(actor, environment_id, service_id, "read")
+        environment_id, service = await self._load(actor, environment_id, service_id, "read")
         client = await self._hosts.client(environment_id)
         tasks = await swarm_read(
             client.swarm_tasks.list(filters={"service": [service_id]}),
@@ -415,29 +418,30 @@ class SwarmServiceQueries(SwarmServiceBase):
         self, actor: Principal, environment_id: int, service_id: str
     ) -> AccessPanel:
         """Return the access tab's content; administrators only."""
-        _, service = await self._load(actor, environment_id, service_id, "read")
+        environment_id, service = await self._load(actor, environment_id, service_id, "read")
         if not actor.is_administrator:
             raise PermissionDenied("administrator role required")
         key = ResourceKey(environment_id, "service", service.id)
         return await self._panels.panel(actor, key, service.spec.name[:MAX_NAME], service.id[:12])
 
-    async def require_creator(self, actor: Principal, environment_id: int) -> None:
+    async def require_creator(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         """Raise ResourceNotFound or PermissionDenied unless the caller may create services."""
         await require_swarm(self._authoriser, self._hosts, actor, environment_id)
-        await self._authoriser.require_create(actor, environment_id)
+        return await self._authoriser.require_create(actor, environment_id)
 
-    async def create_offer(self, actor: Principal, environment_id: int) -> None:
+    async def create_offer(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         """Refuse unless the caller may create and the manager answers.
 
         ResourceNotFound or PermissionDenied from the gate; EnvironmentUnavailable when the
         manager cannot be read.
         """
-        await self.require_creator(actor, environment_id)
+        environment_id = await self.require_creator(actor, environment_id)
         client = await self._hosts.client(environment_id)
         await self._manager_node_id(client, environment_id)
+        return environment_id
 
     async def node_choices(
-        self, actor: Principal, environment_id: int
+        self, actor: Principal, environment_id: EnvironmentPass
     ) -> tuple[NodeEnvironmentChoice, ...]:
         """Return the cluster nodes registered as environments the caller can reach."""
         environments = self._environments
@@ -455,7 +459,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         `version` is the version the form is built from. The form posts it back as
         `form_version`, and `review` refuses a form built from an older one.
         """
-        environment, _ = await self._load(actor, environment_id, service_id, "write")
+        environment_id, _ = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         self._inspector.forget_service(environment_id, service_id)
         document = await self._document(environment_id, service_id)
         current = migrate_legacy_networks(document.spec)
@@ -487,7 +492,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         keyed by form field name, CredentialChoiceRequired when several credential sets fit a
         changed image.
         """
-        environment, _ = await self._load(actor, environment_id, service_id, "write")
+        environment_id, _ = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         self._inspector.forget_service(environment_id, service_id)
         document = await self._document(environment_id, service_id)
@@ -537,7 +543,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         self, actor: Principal, environment_id: int, service_id: str, replicas: int
     ) -> ScaleImpact:
         """Describe a change of replica count; NotReplicated unless the service is replicated."""
-        environment, service = await self._load(actor, environment_id, service_id, "write")
+        environment_id, service = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         current = replicas_of(spec_view_model(service))
         if current is None:
             raise NotReplicated()
@@ -558,7 +565,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         self, actor: Principal, environment_id: int, service_id: str
     ) -> ForceImpact:
         """Name the running tasks a forced update replaces, by node."""
-        environment, service = await self._load(actor, environment_id, service_id, "write")
+        environment_id, service = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         tasks, hostnames = await self._running_tasks(client, environment_id, service_id)
         nodes, more = _by_node(tasks, hostnames)
@@ -582,7 +590,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         A standard user is refused here, with the fields that would be refused, exactly as the
         rollback would.
         """
-        environment, _ = await self._load(actor, environment_id, service_id, "write")
+        environment_id, _ = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         self._inspector.forget_service(environment_id, service_id)
         document = await self._document(environment_id, service_id)
         if document.previous_spec is None:
@@ -608,7 +617,8 @@ class SwarmServiceQueries(SwarmServiceBase):
         self, actor: Principal, environment_id: int, service_id: str
     ) -> RemoveImpact:
         """Name what removing the service takes away: its tasks by state and node, and its ports."""
-        environment, service = await self._load(actor, environment_id, service_id, "write")
+        environment_id, service = await self._load(actor, environment_id, service_id, "write")
+        environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         tasks = await swarm_read(
             client.swarm_tasks.list(filters={"service": [service_id]}),
@@ -643,16 +653,16 @@ class SwarmServiceQueries(SwarmServiceBase):
         environment_id: int,
         service_id: str,
         level: Literal["read", "write"],
-    ) -> tuple[Environment, SwarmService]:
+    ) -> tuple[EnvironmentPass, SwarmService]:
         if not is_canonical_id("service", service_id):
             raise ResourceNotFound("not found")
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
-        await self._authoriser.require_access(
+        await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "service", service_id), level
         )
-        return environment, await self._inspector.service(environment_id, service_id)
+        return environment_id, await self._inspector.service(environment_id, service_id)
 
-    async def _document(self, environment_id: int, service_id: str) -> Any:
+    async def _document(self, environment_id: EnvironmentPass, service_id: str) -> Any:
         return await self._inspector.service_document(environment_id, service_id)
 
     async def _status_of(

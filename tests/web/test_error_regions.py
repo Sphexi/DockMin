@@ -217,7 +217,7 @@ async def test_each_standalone_list_logs_tab_and_overview_retries_only_its_own_e
     container_host: ContainerEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, (STACK, "compose"))
     take_down(container_host)
     monkeypatch.setattr(StackQueryService, "page", host_gone)

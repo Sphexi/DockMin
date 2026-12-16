@@ -9,14 +9,15 @@ from fastapi.responses import Response, StreamingResponse
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import app_stack_services
-from app.services.object_locks import StreamSlot, StreamSlots, TooManyStreams
+from app.runtime import runtime_of
+from app.services.object_locks import StreamSlot, TooManyStreams
 from app.services.stack_jobs import StackJobRegistry
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
 from app.web.stack_pages import RETRY_MILLISECONDS, JobResponse, job_frames
 from app.web.stack_routes import JobId
 from app.web.templating import render_partial
+from app.wiring.stacks import app_stack_services
 
 router = APIRouter(
     prefix="/environments/{environment_id}/stacks",
@@ -67,9 +68,9 @@ async def job_stream(
     request: Request, actor: CurrentUser, environment_id: PathId, job_id: JobId
 ) -> Response:
     """Stream a stack operation as server-sent events; only its starter or an administrator."""
-    jobs: StackJobRegistry = request.app.state.engine.stack_jobs
-    slots: StreamSlots = request.app.state.engine.stream_slots
-    async with app_stack_services(request.app) as stacks:
+    jobs = runtime_of(request).require_engine().stack_jobs
+    slots = runtime_of(request).require_engine().stream_slots
+    async with app_stack_services(runtime_of(request)) as stacks:
         await stacks.queries.require_environment(actor, environment_id)
     first = jobs.view(job_id, actor)
     if first.environment_id != environment_id or first.stack_kind != "compose":

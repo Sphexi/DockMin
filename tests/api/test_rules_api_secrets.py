@@ -67,7 +67,7 @@ async def test_no_rule_response_nor_parameters_model_carries_a_secret_field(
     started_app: FastAPI, browsers: Browsers, world: World
 ) -> None:
     handlers = [
-        started_app.state.scheduler.handlers.get(name)
+        started_app.state.runtime.scheduler.handlers.get(name)
         for name, ruled in SUBSYSTEMS.items()
         if ruled
     ]
@@ -76,8 +76,8 @@ async def test_no_rule_response_nor_parameters_model_carries_a_secret_field(
         for h in handlers
         if isinstance(h, Subsystem) and h.parameters_model
     }
-    clock = started_app.state.auth.clock
-    async with started_app.state.database.session() as db:
+    clock = started_app.state.runtime.auth.clock
+    async with started_app.state.runtime.database.session() as db:
         for name, model in models.items():
             rule = await AutomationRuleRepository(db, clock).insert(
                 name=f"Example {name}",

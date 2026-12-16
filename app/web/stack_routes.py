@@ -14,19 +14,9 @@ from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
+from app.runtime import runtime_of
 from app.self_identity import source_of
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import (
-    Access,
-    ActivityLog,
-    Environments,
-    Jobs,
-    JobServices,
-    Stacks,
-    StackServices,
-    StackWork,
-    start_stack_job,
-)
 from app.services.compose_setup import ComposeStatus
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
@@ -124,6 +114,11 @@ from app.web.stack_read_pages import TOKEN, HostReads, prefilled_state
 from app.web.stack_template_forms import custom_panel, custom_state, usable_ref
 from app.web.template_forms import RequestTemplate, bound_entry, bound_ref, stack_panel
 from app.web.templating import is_htmx_request
+from app.wiring.automation import JobServices
+from app.wiring.providers.hosts import Environments, Stacks
+from app.wiring.providers.instance import ActivityLog, Jobs
+from app.wiring.providers.request import Access
+from app.wiring.stacks import StackServices, StackWork, start_stack_job
 
 TABS_REGION: Final = Region("stack-tabs", "outerHTML")
 
@@ -705,7 +700,7 @@ def deploy_job(
 ) -> Response:
     """Start the deployment of a stack that now exists, and send the caller to its job page."""
     try:
-        job_id = start_stack_job(request.app, actor, environment_id, kind, stack_name, work)
+        job_id = start_stack_job(runtime_of(request), actor, environment_id, kind, stack_name, work)
     except TooManyStackJobs as busy:
         return problem_page(
             request,
@@ -888,7 +883,9 @@ async def _detail_response(
             "list_href": list_path(request, environment_id),
             "busy_text": busy_message(detail.busy, "this stack") if detail.busy else None,
             "compose": compose_notice(detail.compose),
-            "own_stack": source_of(request.app)().protects_stack(environment_id, detail.row.name),
+            "own_stack": source_of(runtime_of(request))().protects_stack(
+                environment_id, detail.row.name
+            ),
         },
         status_code,
     )
@@ -1292,7 +1289,7 @@ async def redeploy_run(
         else:
             try:
                 job_id = start_stack_job(
-                    request.app,
+                    runtime_of(request),
                     actor,
                     environment_id,
                     "redeploy",
@@ -1362,7 +1359,7 @@ async def _start_lifecycle(
     try:
         if kind == "start":
             job_id = start_stack_job(
-                request.app,
+                runtime_of(request),
                 actor,
                 environment_id,
                 kind,
@@ -1373,7 +1370,7 @@ async def _start_lifecycle(
             )
         else:
             job_id = start_stack_job(
-                request.app,
+                runtime_of(request),
                 actor,
                 environment_id,
                 kind,
@@ -1541,7 +1538,7 @@ async def remove_run(
     expected = form.get("expected_volumes") if with_volumes else None
     try:
         job_id = start_stack_job(
-            request.app,
+            runtime_of(request),
             actor,
             environment_id,
             "remove",

@@ -6,17 +6,15 @@ import pytest
 
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.image_binding import ImageBindingRepository
-from app.db.repositories.image_update_status import (
-    ImageUpdateStatusRepository,
-    StoredUpdateStatus,
-)
+from app.db.repositories.image_update_status import ImageUpdateStatusRepository, StoredUpdateStatus
 from app.db.repositories.registry_access import RegistryAccessRepository
 from app.services.acting import AutomationAuthority
-from app.services.assembly import build_registry_resolver
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import BindingPullCredentials, SetCandidates
 from app.services.image_queries import automation_plan
 from app.services.images import ImageActionService
 from app.services.object_locks import ObjectKey
+from app.wiring.registries import build_registry_resolver
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import authority_context, event_rows
 from tests.image_support import (
@@ -136,9 +134,9 @@ async def test_a_pull_for_a_rule_uses_only_the_bound_set_with_no_user_and_no_cho
     asked: list[ObjectKey] = []
     inner = acting.authorise
 
-    async def spy(key: ObjectKey) -> None:
+    async def spy(key: ObjectKey) -> EnvironmentPass:
         asked.append(key)
-        await inner(key)
+        return await inner(key)
 
     watched = AutomationAuthority(
         actor=acting.actor,
@@ -148,6 +146,7 @@ async def test_a_pull_for_a_rule_uses_only_the_bound_set_with_no_user_and_no_cho
         authorise_read=acting.authorise_read,
         owner_is_administrator=acting.owner_is_administrator,
         authorise_credential_set=acting.authorise_credential_set,
+        environment_pass=acting.environment_pass,
     )
 
     outcome = await service.pull(

@@ -14,6 +14,7 @@ from app.registry_client.references import ImageReference, ReferenceInvalid, spl
 from app.services.access import ResourceKey, is_canonical_id
 from app.services.acting import Acting, AutomationAuthority
 from app.services.container_restrictions import Finding, reach_finding
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import parse_pull_reference
 from app.services.object_inspector import NETWORK_ID, EngineObjectInspector
 from app.services.pull_credentials import (
@@ -136,7 +137,7 @@ async def manager_node_id(
 
 
 async def resolve_network(
-    inspector: EngineObjectInspector, environment_id: int, key: str
+    inspector: EngineObjectInspector, environment_id: EnvironmentPass, key: str
 ) -> Network:
     """Resolve a network by id or exact name; ResourceNotFound when none has that id or name."""
     if NETWORK_ID.fullmatch(key):
@@ -149,7 +150,7 @@ async def resolve_network(
 
 async def resolve_file(
     inspector: EngineObjectInspector,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     kind: Literal["config", "secret"],
     key: str,
 ) -> tuple[str, str]:
@@ -177,11 +178,11 @@ async def resolve_file(
 async def volume_reach(
     access: VolumeAccess,
     inspector: EngineObjectInspector,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     before: Mapping[str, Any] | None,
     spec: Mapping[str, Any],
     manager_node_id: str | None,
-    node_environment: int | None,
+    node_environment: EnvironmentPass | None,
     slots: Mapping[str, Sequence[int]],
 ) -> tuple[list[Finding], dict[str, str]]:
     """Apply the named-volume rule: the node pin, then the container reach rule.

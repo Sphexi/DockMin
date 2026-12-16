@@ -8,7 +8,7 @@ from app.db.repositories.resource_control import _SCAN_PAGE as SCAN_PAGE
 from app.db.repositories.resource_control import AccessLevel, ResourceControlRepository
 from app.db.repositories.visibility_filter import SqlFragment
 from app.services.access import ResourceKey, ResourceType
-from app.services.assembly import AccessServices
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

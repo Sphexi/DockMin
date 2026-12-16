@@ -11,7 +11,6 @@ from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError
 from app.docker_engine.models import ContainerSummary
 from app.services.access import ResourceKey
-from app.services.assembly import build_host_clients
 from app.services.authorisation import Authoriser
 from app.services.containers import display_name
 from app.services.host_objects import read_services
@@ -36,6 +35,7 @@ from app.subsystems.selectors import (
     term_text,
 )
 from app.subsystems.updater_targets import may_read, readable_ids
+from app.wiring.access import build_host_clients
 
 MAX_PREVIEW_NAMES = 20
 
@@ -57,7 +57,7 @@ async def preview_matches(
     `running_only`, only running containers are listed.
     """
     try:
-        await authoriser.require_environment(principal, environment_id)
+        environment_id = await authoriser.require_environment(principal, environment_id)
     except (PermissionDenied, ResourceNotFound):
         return TargetPreview((), 0)
     hosts = build_host_clients(db, deps.auth, deps.engine)

@@ -148,7 +148,7 @@ async def stop_after_first_start(settings: Settings, template: Path) -> datetime
     first = create_app(settings)
     async with serving_app(first, settings, template):
         pass
-    missed = first.state.auth.clock() + TEN_MINUTES_AGO
+    missed = first.state.runtime.auth.clock() + TEN_MINUTES_AGO
     connection = connect(settings.db_path)
     try:
         connection.execute("DELETE FROM job_run")
@@ -180,7 +180,7 @@ async def test_a_restart_after_downtime_catches_up_with_exactly_one_refresh(
     configure_logging(settings.log_level, stream=log_stream)
 
     async with second.router.lifespan_context(second):
-        await second.state.scheduler.scheduler.idle()
+        await second.state.runtime.scheduler.scheduler.idle()
         runs = await rows(second, "SELECT trigger, scheduled_for, outcome FROM job_run ORDER BY id")
 
     assert runs == [
@@ -198,7 +198,7 @@ async def test_a_changed_interval_setting_rewrites_the_job_at_the_next_start(
     configure_logging(settings.log_level, stream=log_stream)
 
     async with second.router.lifespan_context(second):
-        await second.state.scheduler.scheduler.idle()
+        await second.state.runtime.scheduler.scheduler.idle()
         [job] = await rows(second, "SELECT * FROM scheduled_job WHERE subsystem = ?", (REFRESHER,))
 
     assert job["schedule_expression"] == str(CHANGED_INTERVAL)
@@ -216,7 +216,7 @@ async def test_a_poke_still_refreshes_one_environment_through_the_service(
 
     monkeypatch.setattr(EnvironmentSnapshotService, "refresh_one", record)
 
-    started_app.state.engine.refresher.poke(7)
+    started_app.state.runtime.engine.refresher.poke(7)
     await called.wait()
 
     assert refreshed == [7]

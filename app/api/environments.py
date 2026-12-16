@@ -21,12 +21,8 @@ from app.auth.dependencies import require_token_user
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import Environments
-from app.services.environments import (
-    DEFAULT_PAGE_SIZE,
-    DashboardFilters,
-    EnvironmentSummary,
-)
+from app.services.environments import DEFAULT_PAGE_SIZE, DashboardFilters, EnvironmentSummary
+from app.wiring.providers.hosts import Environments
 
 router = ApiRouter(prefix="/api/v1/environments", tags=["environments"])
 

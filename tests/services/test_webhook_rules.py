@@ -79,7 +79,7 @@ async def test_the_token_is_returned_once_and_stored_only_as_a_hash(
     [job] = await rows(
         started_app, "SELECT * FROM scheduled_job WHERE rule_id = ?", (created.rule.id,)
     )
-    connection = started_app.state.database.connect()
+    connection = started_app.state.runtime.database.connect()
     try:
         dump = "\n".join(connection.iterdump())
     finally:
@@ -109,7 +109,7 @@ def stack_selector(*names: str) -> str:
 
 
 async def seed_stack(app: FastAPI, world: World, name: str, kind: str) -> int:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         result = await db.execute(
             "INSERT INTO stack (environment_id, name, kind, origin, project_directory, "
             "compose_file, compose_file_digest, created_at, updated_at) "
@@ -123,7 +123,7 @@ async def test_a_sync_webhook_saves_for_a_stack_named_ahead_and_for_a_pinned_sta
     started_app: FastAPI, world: World, shared_host: ContainerEngine
 ) -> None:
     stack_id = await seed_stack(started_app, world, PINNED_STACK, "compose")
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute(
             "INSERT INTO stack_git_source (stack_id, repository_url, ref_kind, ref_name, "
             "compose_path, secret_kind, created_at, updated_at) "

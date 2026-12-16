@@ -14,6 +14,7 @@ from starlette.responses import Response
 
 from app.auth.dependencies import CurrentUser
 from app.auth.errors import NotFound, PermissionDenied
+from app.runtime import runtime_of
 from app.web.navigation import no_store, redirect
 from app.web.templating import render_page
 
@@ -77,7 +78,7 @@ class ResultStore:
 
 def forget_results(request: Request, user_id: int) -> None:
     """Drop the stored results of a user whose sign-in, password or role just changed."""
-    store: ResultStore = request.app.state.results
+    store = runtime_of(request).results
     store.forget_user(user_id)
 
 
@@ -89,7 +90,7 @@ def show_result(request: Request, template: str, context: Mapping[str, Any]) -> 
     principal = getattr(request.state, "principal", None)
     if principal is None:
         raise PermissionDenied
-    store: ResultStore = request.app.state.results
+    store = runtime_of(request).results
     token = store.put(principal.user_id, template, context)
     return no_store(redirect(request, result_path(request, token)))
 
@@ -102,7 +103,7 @@ def result_path(request: Request, token: str) -> str:
 @router.get("/results/{token}", response_class=HTMLResponse, name="action_result")
 async def action_result(request: Request, actor: CurrentUser, token: str) -> Response:
     """Show a stored outcome; repeating the request shows it again and acts on nothing."""
-    store: ResultStore = request.app.state.results
+    store = runtime_of(request).results
     stored = store.get(actor.user_id, token) if _TOKEN.fullmatch(token) else None
     if stored is None:
         raise NotFound

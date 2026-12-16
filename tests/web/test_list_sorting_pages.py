@@ -192,7 +192,7 @@ async def test_the_image_total_fragment_makes_no_engine_call_for_an_environment_
     daemon: ContainerEngine,
 ) -> None:
     daemon.route("GET", DF, json_reply({"LayersSize": LAYERS_SIZE}))
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).remove_user(
             "environment", world.remote_id, STANDARD_ID
         )

@@ -8,12 +8,6 @@ import pytest
 
 from app.auth.errors import ResourceNotFound, SelfProtected
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import ChangedSinceReview
 from app.services.stack_queries import (
@@ -21,6 +15,8 @@ from app.services.stack_queries import (
     VOLUME_REASON_IN_USE,
     VOLUME_REASON_SELF,
 )
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.auth_support import STANDARD_ID
 from tests.self_support import Held, home_identity, self_protected_rows

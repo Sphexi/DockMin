@@ -36,12 +36,12 @@ from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
 from app.scheduler.loop import SchedulerBusy
-from app.services.assembly import Jobs
 from app.services.automation_rules import RuleView, rule_digest
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.jobs import JobNotRunnable
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.web.identifiers import MAX_ID, PathId, QueryId
+from app.wiring.providers.instance import Jobs
 
 router = ApiRouter(prefix="/api/v1/rules", tags=["rules"])
 

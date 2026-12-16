@@ -13,12 +13,12 @@ from app.config import Settings
 from app.logging import configure_logging
 from app.main import create_app
 from app.scheduler.model import RunResult
-from app.services import assembly
 from app.services.activity import ActivityRecorder
-from app.services.assembly import JobServices, build_host_clients
 from app.services.authorisation import UnavailableInspector
 from app.services.object_inspector import EngineObjectInspector
 from app.subsystems.base import RuleParameters, RunContext, Subsystem, SubsystemFactory
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.automation import JobServices, build_job_services
 from tests.web.environment_support import World, seed_world
 
 ADMIN = Principal(user_id=1, username="admin-user", role="administrator")
@@ -103,32 +103,43 @@ def build_job_app(settings: Settings, log_stream: io.StringIO) -> FastAPI:
 
 def withhold_handler(app: FastAPI, name: str) -> None:
     """Remove a subsystem's handler, as a build without that subsystem would lack it."""
-    handlers = app.state.scheduler.handlers
+    handlers = app.state.runtime.scheduler.handlers
     del handlers._handlers[name]
 
 
 @asynccontextmanager
 async def job_services(app: FastAPI) -> AsyncIterator[JobServices]:
     """Open the rule and job services on one session, as a request would."""
-    runtime = app.state.auth
-    async with app.state.database.session() as db:
+    runtime = app.state.runtime.auth
+    async with app.state.runtime.database.session() as db:
         activity = ActivityRecorder(db, runtime.clock)
-        access = assembly.build_access_services(db, runtime, UnavailableInspector(), activity)
-        yield assembly.build_job_services(
-            db, runtime, access, app.state.scheduler, activity, engine=app.state.engine
+        access = build_access_services(db, runtime, UnavailableInspector(), activity)
+        yield build_job_services(
+            db,
+            runtime,
+            access,
+            app.state.runtime.scheduler,
+            activity,
+            engine=app.state.runtime.engine,
         )
 
 
 @asynccontextmanager
 async def job_services_on_hosts(app: FastAPI) -> AsyncIterator[JobServices]:
     """Open the rule and job services as a request would, with objects read from the hosts."""
-    runtime = app.state.auth
-    async with app.state.database.session() as db:
+    runtime = app.state.runtime.auth
+    async with app.state.runtime.database.session() as db:
         activity = ActivityRecorder(db, runtime.clock)
-        inspector = EngineObjectInspector(build_host_clients(db, runtime, app.state.engine))
-        access = assembly.build_access_services(db, runtime, inspector, activity)
-        yield assembly.build_job_services(
-            db, runtime, access, app.state.scheduler, activity, inspector, app.state.engine
+        inspector = EngineObjectInspector(build_host_clients(db, runtime, app.state.runtime.engine))
+        access = build_access_services(db, runtime, inspector, activity)
+        yield build_job_services(
+            db,
+            runtime,
+            access,
+            app.state.runtime.scheduler,
+            activity,
+            inspector,
+            app.state.runtime.engine,
         )
 
 
@@ -139,7 +150,7 @@ async def seed_settled_world(app: FastAPI) -> World:
     Settling it here keeps that event out of the events a test goes on to count.
     """
     world = await seed_world(app)
-    refresher = app.state.engine.refresher
+    refresher = app.state.runtime.engine.refresher
     environment_ids = (world.local_id, world.remote_id, world.down_id)
     for environment_id in environment_ids:
         refresher.poke(environment_id)
@@ -149,7 +160,7 @@ async def seed_settled_world(app: FastAPI) -> World:
 
 
 async def rows(app: FastAPI, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         found = await db.fetch_limited(sql, params, limit=1000)
     return [dict(row) for row in found]
 
@@ -168,7 +179,7 @@ async def last_event_id(app: FastAPI) -> int:
 
 
 async def execute(app: FastAPI, sql: str, params: tuple[Any, ...] = ()) -> None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(sql, params)
 
 

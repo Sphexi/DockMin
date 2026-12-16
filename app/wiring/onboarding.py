@@ -3,32 +3,17 @@
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
-
-from app.auth.dependencies import get_activity, get_runtime
 from app.auth.principal import Principal
 from app.auth.services import AuthRuntime
-from app.db.engine import Database, Session, get_session
+from app.db.engine import Database, Session
 from app.db.repositories.image_binding import ImageBindingRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.db.repositories.team import TeamRepository
 from app.db.repositories.user import UserRepository
+from app.runtime import AppRuntime
 from app.self_identity import SelfIdentitySource, source_of
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    AccessServices,
-    build_access_services,
-    build_host_clients,
-    build_image_services,
-    build_stack_services,
-    get_access_services,
-    get_engine_runtime,
-    get_object_inspector,
-    get_registry_runtime,
-)
-from app.services.authorisation import ObjectInspector
 from app.services.engine_setup import EngineRuntime
 from app.services.grantees import GranteeDirectory
 from app.services.image_jobs import ImageJobRegistry, JobProgress, JobResult
@@ -37,8 +22,11 @@ from app.services.onboarding import OnboardingService
 from app.services.onboarding_objects import UncontrolledObjectScanner
 from app.services.onboarding_store import OnboardingReviewStore
 from app.services.registry_setup import RegistryRuntime
-from app.services.swarm_assembly import build_swarm_services
-from app.services.volume_backfill import build_volume_backfill
+from app.wiring.access import AccessServices, open_session_services
+from app.wiring.images import build_image_services
+from app.wiring.stacks import build_stack_services
+from app.wiring.swarm import build_swarm_services
+from app.wiring.volumes import build_volume_backfill
 
 REVIEW_JOB_LABEL = "Adopt everything on this host"
 
@@ -122,70 +110,42 @@ async def open_onboarding_services(
     self_identity: SelfIdentitySource,
 ) -> AsyncIterator[OnboardingServices]:
     """Open the onboarding services on a database session of their own, closed with the block."""
-    async with database.session() as db:
-        activity = ActivityRecorder(db, runtime.clock)
-        inspector = EngineObjectInspector(
-            build_host_clients(db, runtime, engine), poke=engine.refresher.poke
-        )
-        access = build_access_services(db, runtime, inspector, activity)
+    async with open_session_services(database, runtime, engine) as own:
         yield build_onboarding_services(
-            db, database, runtime, engine, registries, access, inspector, activity, self_identity
+            own.db,
+            database,
+            runtime,
+            engine,
+            registries,
+            own.access,
+            own.inspector,
+            own.activity,
+            self_identity,
         )
 
 
-async def get_onboarding_services(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    registries: Annotated[RegistryRuntime, Depends(get_registry_runtime)],
-    access: Annotated[AccessServices, Depends(get_access_services)],
-    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> OnboardingServices:
-    """Provide the onboarding services bound to this request's session and inspector."""
-    if not isinstance(inspector, EngineObjectInspector):
-        raise RuntimeError("the Engine runtime has not been started")
-    database: Database = request.app.state.database
-    return build_onboarding_services(
-        db,
-        database,
-        runtime,
+def app_onboarding_services(state: AppRuntime) -> AbstractAsyncContextManager[OnboardingServices]:
+    """Open the onboarding services on a fresh session of the running application's database."""
+    engine, registries = state.require_engine(), state.require_registries()
+    return open_onboarding_services(
+        state.require_database(),
+        state.auth,
         engine,
         registries,
-        access,
-        inspector,
-        activity,
-        source_of(request.app),
+        source_of(state),
     )
 
 
-Onboarding = Annotated[OnboardingServices, Depends(get_onboarding_services)]
-
-
-def app_onboarding_services(app: FastAPI) -> AbstractAsyncContextManager[OnboardingServices]:
-    """Open the onboarding services on a fresh session of the running application's database."""
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    registries: RegistryRuntime | None = getattr(app.state, "registries", None)
-    if engine is None or registries is None:
-        raise RuntimeError("the Engine and registry runtimes have not been started")
-    return open_onboarding_services(
-        app.state.database, app.state.auth, engine, registries, source_of(app)
-    )
-
-
-def start_onboarding_review(app: FastAPI, principal: Principal, environment_id: int) -> str:
+def start_onboarding_review(state: AppRuntime, principal: Principal, environment_id: int) -> str:
     """Start the review in the background and return the job id; TooManyJobs at the limits.
 
     The job authorises again on a session of its own, and keeps its finished review in the
     engine's store under a token it reports in the job's result.
     """
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
-    if engine is None:
-        raise RuntimeError("the Engine runtime has not been started")
+    engine = state.require_engine()
 
     async def run(progress: JobProgress) -> JobResult:
-        async with app_onboarding_services(app) as services:
+        async with app_onboarding_services(state) as services:
             review = await services.onboarding.review(principal, environment_id, progress)
             token = services.reviews.put(principal.user_id, environment_id, review)
         return JobResult("The review is ready.", flags={"review": token})

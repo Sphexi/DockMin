@@ -40,7 +40,7 @@ class Scripts:
 
 @pytest.fixture
 def scripts(started_app: FastAPI) -> Iterator[Scripts]:
-    engine = started_app.state.engine
+    engine = started_app.state.runtime.engine
     real = (engine.probes, engine.refresher)
     scripted = Scripts(ScriptedProbes(), RecordingPoker())
     engine.probes, engine.refresher = scripted.probes, scripted.poker
@@ -114,8 +114,8 @@ async def test_a_failing_connection_test_shows_the_existing_form_with_its_report
 async def test_the_panel_is_gone_once_any_environment_exists_even_under_a_filter_that_matches_none(
     started_app: FastAPI, admin_client: AsyncClient, socket_path: str
 ) -> None:
-    async with started_app.state.database.session() as db:
-        await seed_environment(db, started_app.state.auth.clock, OTHER_ENVIRONMENT)
+    async with started_app.state.runtime.database.session() as db:
+        await seed_environment(db, started_app.state.runtime.auth.clock, OTHER_ENVIRONMENT)
 
     unfiltered = await admin_client.get("/")
     filtered = await admin_client.get("/?q=matches-nothing")

@@ -7,7 +7,6 @@ import pytest
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.db.engine import Session
 from app.db.repositories.environment import EnvironmentRepository
-from app.services.assembly import AccessServices, EnvironmentServices
 from app.services.environment_groups import (
     GROUP_DESCRIPTION_MAX,
     GROUP_NAME_MAX,
@@ -16,6 +15,8 @@ from app.services.environment_groups import (
 )
 from app.services.environments import CHANGED_SINCE_REVIEW, MAX_BATCH
 from app.services.tags import TAG_NAME_MAX, TAG_NAME_TAKEN
+from app.wiring.access import AccessServices
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD, team_of
 from tests.auth_support import ADMIN_ID, STANDARD_ID, FakeClock
 from tests.environment_support import activity_rows

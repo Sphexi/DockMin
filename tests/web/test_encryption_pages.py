@@ -56,14 +56,14 @@ HTMX = {"HX-Request": "true"}
 @pytest.fixture
 async def rotated_app(started_app: FastAPI) -> FastAPI:
     """The started application after a rotation: two credentials are still at the old version."""
-    async with started_app.state.database.session() as db:
-        old = CredentialRepository(db, started_app.state.vault)
+    async with started_app.state.runtime.database.session() as db:
+        old = CredentialRepository(db, started_app.state.runtime.vault)
         await old.add("credential-one", "plain-one")
         await old.add("credential-two", "plain-two")
         state = await CryptoStateRepository(db).get()
     assert state is not None
     keyring = Keyring(CURRENT_VERSION, {OLD_VERSION: KEY_MATERIAL, CURRENT_VERSION: SECOND_KEY})
-    started_app.state.vault = Vault(keyring, state.instance_id)
+    started_app.state.runtime.vault = Vault(keyring, state.instance_id)
     return started_app
 
 
@@ -80,7 +80,7 @@ class SuspensionSpy:
     def __init__(self, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
         self.entered = 0
         self.exited = 0
-        scheduler = app.state.scheduler.scheduler
+        scheduler = app.state.runtime.scheduler.scheduler
         original = scheduler.suspend
 
         @asynccontextmanager
@@ -95,7 +95,7 @@ class SuspensionSpy:
 
 async def finished(app: FastAPI, run_id: str) -> None:
     for _ in range(SETTLE_POLLS):
-        if (await app.state.encryption.run(ADMIN, run_id)).phase == "finished":
+        if (await app.state.runtime.encryption.run(ADMIN, run_id)).phase == "finished":
             return
         await asyncio.sleep(SETTLE_PAUSE)
     raise TimeoutError("the run did not finish")
@@ -151,7 +151,7 @@ async def test_the_overview_shows_the_key_and_the_count_of_values_in_each_column
     counts = table_counts(response.text)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
-    assert rotated_app.state.vault.key_fingerprint() in response.text
+    assert rotated_app.state.runtime.vault.key_fingerprint() in response.text
     assert f"Version {CURRENT_VERSION} (current)" in column_headings(response.text)
     assert counts[REGISTRY_COLUMN] == ["2", "0"]
     assert [counts[f"{f.table}.{f.column}"] for f in SECRET_FIELDS[1:]] == [["0", "0"]] * (
@@ -206,8 +206,8 @@ async def test_an_unknown_or_malformed_run_is_not_found(admin_client: AsyncClien
 async def test_a_check_polls_while_it_runs_and_stops_polling_and_lists_each_failure_when_it_ends(
     rotated_app: FastAPI, admin_client: AsyncClient, steps: Steps
 ) -> None:
-    async with rotated_app.state.database.session() as db:
-        current = CredentialRepository(db, rotated_app.state.vault)
+    async with rotated_app.state.runtime.database.session() as db:
+        current = CredentialRepository(db, rotated_app.state.runtime.vault)
         sound = await current.add("credential-three", "plain-three")
         tls_row = await seed_row(db, "environment_tls_material")
         await db.execute(
@@ -276,7 +276,7 @@ async def test_the_confirmation_names_every_column_below_the_current_version_and
     response = await admin_client.get(CONFIRM)
 
     form = hidden_inputs(response.text)
-    overview = await rotated_app.state.encryption.overview(ADMIN)
+    overview = await rotated_app.state.runtime.encryption.overview(ADMIN)
     assert response.status_code == 200
     assert REGISTRY_COLUMN in response.text and "2 at version 1" in response.text
     assert TLS_COLUMN not in response.text
@@ -302,8 +302,10 @@ async def test_a_rekey_with_counts_changed_since_the_review_answers_conflict_and
     rotated_app: FastAPI, admin_client: AsyncClient
 ) -> None:
     form = await confirmation_form(admin_client)
-    async with rotated_app.state.database.session() as db:
-        await CredentialRepository(db, rotated_app.state.vault).add("added-later", "plain-later")
+    async with rotated_app.state.runtime.database.session() as db:
+        await CredentialRepository(db, rotated_app.state.runtime.vault).add(
+            "added-later", "plain-later"
+        )
     before = await stored(rotated_app)
 
     response = await rekey_post(admin_client, **form, confirm_rekey="yes")
@@ -311,7 +313,7 @@ async def test_a_rekey_with_counts_changed_since_the_review_answers_conflict_and
     assert response.status_code == CONFLICT
     assert STALE_COUNTS_MESSAGE in response.text
     assert await stored(rotated_app) == before
-    assert rotated_app.state.restore_gate.phase == "open"
+    assert rotated_app.state.runtime.restore_gate.phase == "open"
 
 
 async def test_a_rekey_without_the_confirmation_answers_unprocessable_and_rewrites_nothing(
@@ -325,7 +327,7 @@ async def test_a_rekey_without_the_confirmation_answers_unprocessable_and_rewrit
     assert response.status_code == UNPROCESSABLE
     assert CONFIRM_MESSAGE in response.text
     assert await stored(rotated_app) == before
-    assert rotated_app.state.restore_gate.phase == "open"
+    assert rotated_app.state.runtime.restore_gate.phase == "open"
 
 
 async def test_a_confirmed_rekey_refuses_changes_while_it_runs_and_then_leaves_the_instance_open(
@@ -372,7 +374,7 @@ async def test_a_confirmed_rekey_leaves_no_value_below_the_current_version_and_r
     started = await rekey_post(admin_client, **form, confirm_rekey="yes")
     await finished(rotated_app, run_id_of(started))
 
-    async with rotated_app.state.database.session() as db:
+    async with rotated_app.state.runtime.database.session() as db:
         versions = await CryptoStateRepository(db).count_by_version()
     actions = await rows(
         rotated_app,
@@ -404,4 +406,4 @@ async def test_a_restore_cannot_begin_while_a_check_runs_and_the_page_says_why(
 
     assert response.status_code == CONFLICT
     assert "A stored-secret check is running" in response.text
-    assert rotated_app.state.restore_gate.phase == "open"
+    assert rotated_app.state.runtime.restore_gate.phase == "open"

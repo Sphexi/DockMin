@@ -9,10 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.datastructures import UploadFile
 
-from app.auth.dependencies import CurrentUser, get_activity, get_runtime, require_user
+from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
-from app.auth.services import AuthRuntime
-from app.db.engine import Session, get_session
 from app.db.repositories.custom_template import TemplateKind
 from app.db.repositories.pagination import (
     CursorPosition,
@@ -21,18 +19,9 @@ from app.db.repositories.pagination import (
     decode_cursor,
     encode_cursor,
 )
-from app.services.activity import ActivityRecorder
 from app.services.app_template import CustomTemplateRef, template_ref
-from app.services.assembly import CustomTemplates, TemplateReads, TemplateTargets
-from app.services.custom_template_git import (
-    CustomTemplateGitService,
-    build_custom_template_git,
-)
-from app.services.custom_templates import (
-    CustomTemplateView,
-    TemplateDraft,
-    TemplateRejected,
-)
+from app.services.custom_template_git import CustomTemplateGitService
+from app.services.custom_templates import CustomTemplateView, TemplateDraft, TemplateRejected
 from app.services.git_source import GIT_MESSAGES, REF_KINDS, GitSourceForm, repository_origin
 from app.services.stack_document import VariableInput, parse_variables
 from app.services.template_prefill import architecture_note
@@ -45,6 +34,12 @@ from app.web.object_pages import CURSOR_MAX, redirect, route
 from app.web.pagination import Column, PageView
 from app.web.stack_pages import VARIABLE_CAP, VARIABLE_FIELD, VariableRow, padded, rows_from_form
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import (
+    CustomTemplates,
+    TemplateGit,
+    TemplateReads,
+    TemplateTargets,
+)
 
 router = APIRouter(prefix="/templates", tags=["templates"], dependencies=[Depends(require_user)])
 
@@ -294,22 +289,6 @@ async def read_posted(request: Request) -> Posted:
         elif VARIABLE_FIELD.fullmatch(key):
             posted.variables[key] = value
     return posted
-
-
-async def get_template_git(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> CustomTemplateGitService | None:
-    """Provide the Git template service, or None when the instance has no fetch slots."""
-    slots = getattr(request.app.state, "git_fetch_slots", None)
-    if slots is None:
-        return None
-    return build_custom_template_git(db, runtime, request.app.state.vault, activity, slots)
-
-
-TemplateGit = Annotated[CustomTemplateGitService | None, Depends(get_template_git)]
 
 
 def _kind_of(text: str) -> TemplateKind | None:

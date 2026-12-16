@@ -10,12 +10,11 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from app.auth.dependencies import CurrentUser
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments, Stacks, StackServices, start_stack_job
-from app.services.object_locks import StreamSlot, StreamSlots, TooManyStreams
+from app.runtime import runtime_of
+from app.services.object_locks import StreamSlot, TooManyStreams
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
 from app.services.stack_jobs import StackJobRegistry, TooManyStackJobs
 from app.services.stack_views import ValidationReport
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_stack_actions import RefusableOperation
 from app.services.swarm_stack_plan import UNWRITABLE_MEMBERS
 from app.web.flash import Flash
@@ -79,6 +78,9 @@ from app.web.swarm_routes import UNAVAILABLE, Namespace, swarm_path, swarm_route
 from app.web.swarm_stack_routes import DETAIL_NOTICES, LIST_NOTICES
 from app.web.template_forms import RequestTemplate, unavailable_panel
 from app.web.templating import is_htmx_request, render_partial
+from app.wiring.providers.hosts import Environments, Stacks, Swarm
+from app.wiring.stacks import StackServices, start_stack_job
+from app.wiring.swarm import SwarmServices
 
 router = swarm_router()
 
@@ -374,7 +376,7 @@ async def create_stack(
         name = created.name
         try:
             job_id = start_stack_job(
-                request.app,
+                runtime_of(request),
                 actor,
                 environment_id,
                 "create",
@@ -471,8 +473,8 @@ async def job_stream(
     request: Request, actor: CurrentUser, environment_id: PathId, job_id: JobId
 ) -> Response:
     """Stream a stack operation as server-sent events; only its starter or an administrator."""
-    jobs: StackJobRegistry = request.app.state.engine.stack_jobs
-    slots: StreamSlots = request.app.state.engine.stream_slots
+    jobs = runtime_of(request).require_engine().stack_jobs
+    slots = runtime_of(request).require_engine().stream_slots
     first = jobs.view(job_id, actor)
     if first.environment_id != environment_id or first.stack_kind != "swarm":
         raise ResourceNotFound("not found")
@@ -1071,7 +1073,7 @@ async def redeploy_run(
         return refuse(busy, confirmation.environment_name)
     try:
         job_id = start_stack_job(
-            request.app,
+            runtime_of(request),
             actor,
             environment_id,
             "redeploy",
@@ -1195,7 +1197,7 @@ async def remove_run(
         return refuse(busy, environment_name)
     try:
         job_id = start_stack_job(
-            request.app,
+            runtime_of(request),
             actor,
             environment_id,
             "remove",

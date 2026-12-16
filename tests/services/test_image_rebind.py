@@ -16,7 +16,6 @@ from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
 from app.registry_client.reuse import SetReuse
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_host_clients, build_image_bindings, build_registry_resolver
 from app.services.image_bindings import (
     REBIND_PINNED,
     REBIND_UNBOUND,
@@ -25,6 +24,8 @@ from app.services.image_bindings import (
 )
 from app.services.pull_credentials import CredentialChoice, SeenBinding
 from app.services.registry_resolution import CredentialSetUnavailable
+from app.wiring.access import build_host_clients
+from app.wiring.registries import build_image_bindings, build_registry_resolver
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.image_support import (
     REFERENCE,

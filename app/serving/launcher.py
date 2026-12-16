@@ -21,6 +21,7 @@ from app.auth.dependencies import LOGIN_PATH, SETUP_PATH
 from app.config import TLS_SELF_SIGNED_VAR, ConfigError, Settings, load_settings
 from app.logging import AccessLogMiddleware, configure_logging, get_logger
 from app.main import create_app, hurry_shutdown
+from app.runtime import runtime_of_app
 from app.selfcheck import (
     TLS_REMEDY,
     StartupCheckFailed,
@@ -199,7 +200,7 @@ def main(
         if generated is not None:
             _log_self_signed(generated, certificate)
     app = create_app(settings)
-    app.state.served_certificate = certificate
+    runtime_of_app(app).served_certificate = certificate
     configs = server_configs(settings, app, None if tls is None else tls[0])
 
     def hurry() -> None:

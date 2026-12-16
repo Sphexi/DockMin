@@ -38,6 +38,7 @@ from app.services.access import COMPOSE_PROJECT_LABEL, ResourceKey, canonical_st
 from app.services.acting import Acting, AutomationAuthority, is_administrator
 from app.services.authorisation import Authoriser
 from app.services.container_provisioning import NETWORK_UNAVAILABLE, VOLUME_UNAVAILABLE
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import RebindRefused, parse_pull_reference
 from app.services.imported_volumes import ImportedVolumes
 from app.services.object_inspector import (
@@ -369,6 +370,7 @@ class Validated:
 class ValidationRequest:
     """One validation: the candidate file and variables, and where they would run."""
 
+    environment_id: EnvironmentPass
     environment: Environment
     client: EngineClient
     cli: ComposeCli
@@ -620,7 +622,7 @@ class StackValidator:
         )
         resolved, project, secrets = await self._resolve(request, admission)
         await asyncio.to_thread(self._everyone, resolved, request, project, admission)
-        environment_id = request.environment.id
+        environment_id = request.environment_id
         name = request.project.name
         runtime = await self._default_runtime(request.client, resolved)
         scanned = await asyncio.to_thread(scan, resolved, default_runtime=runtime)
@@ -724,7 +726,7 @@ class StackValidator:
             raise ValueError("collision checks are for a user-initiated validation")
         report = await self._collisions.compose(
             actor,
-            request.environment.id,
+            request.environment_id,
             request.client,
             project=request.project.name,
             services=resolved.services,
@@ -818,7 +820,7 @@ class StackValidator:
     async def _reach(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         scanned: StackScan,
         found: list[StackFinding],
     ) -> dict[str, str]:
@@ -864,14 +866,14 @@ class StackValidator:
                 if mount.type != "volume" or not mount.name:
                     found.append(StackFinding("bind_mount", path))
                 elif _ANONYMOUS.fullmatch(mount.name):
-                    if await self._host_backed(request.environment.id, mount.name):
+                    if await self._host_backed(request.environment_id, mount.name):
                         found.append(StackFinding("host_backed_volume", path))
                 elif mount.name not in scanned.project_volumes:
                     await self._reach_volume(
-                        actor, request.environment.id, mount.name, path, False, found, errors
+                        actor, request.environment_id, mount.name, path, False, found, errors
                     )
 
-    async def _host_backed(self, environment_id: int, name: str) -> bool:
+    async def _host_backed(self, environment_id: EnvironmentPass, name: str) -> bool:
         try:
             volume = await self._inspector.volume(environment_id, name)
         except ResourceNotFound:
@@ -883,7 +885,7 @@ class StackValidator:
     async def _reach_volume(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         path: str,
         read_only: bool,
@@ -904,7 +906,7 @@ class StackValidator:
     async def _reach_network(
         self,
         actor: Acting,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         path: str,
         found: list[StackFinding],
@@ -945,7 +947,7 @@ class StackValidator:
             actor, ResourceKey(environment_id, object_type, object_id), level
         )
 
-    async def _network(self, environment_id: int, key: str) -> Network:
+    async def _network(self, environment_id: EnvironmentPass, key: str) -> Network:
         if NETWORK_ID.fullmatch(key):
             try:
                 return await self._inspector.network(environment_id, key)
@@ -955,7 +957,7 @@ class StackValidator:
 
     async def _preexisting(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         name: str,
         resolved: ResolvedProject,
         scanned: StackScan,
@@ -1067,7 +1069,7 @@ class StackValidator:
                 continue
             try:
                 credentials = await self._credentials.resolve(
-                    request.environment.id,
+                    request.environment_id,
                     reference,
                     principal=principal,
                     choice=None if principal is None else request.choices.get(reference),

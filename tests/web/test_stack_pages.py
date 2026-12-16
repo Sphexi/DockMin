@@ -181,7 +181,7 @@ async def test_the_editor_shows_a_stored_secret_as_set_and_keeps_it_when_left_em
     file = compose_file(record=record)
     seen = Visited(admin_client)
     await create_blog(admin_client, world, file=file)
-    world.app.state.auth.clock = lambda: utc_now() + AFTER_DEPLOY
+    world.app.state.runtime.auth.clock = lambda: utc_now() + AFTER_DEPLOY
 
     editor = await seen.get(f"{base}/{NAME}/edit")
     fields = form_values(editor.text)
@@ -293,7 +293,7 @@ async def test_a_failing_deploy_shows_scrubbed_output_and_the_progress_made(
     assert leaked(STDERR_SENTINEL, *seen.responses) == []
     assert STDERR_SENTINEL not in streamed.body and "hunter2secretvalue" not in streamed.body
     assert leaked("hunter2secretvalue", *seen.responses) == []
-    assert str(world.app.state.settings.data_dir) not in job.text
+    assert str(world.app.state.runtime.settings.data_dir) not in job.text
     assert review.status_code == OK and editor.status_code == OK
 
 
@@ -401,7 +401,7 @@ async def test_a_standard_user_may_read_a_shared_stack_on_a_local_socket_but_nev
             expected_digest=digest_in(panel.text),
         ),
     )
-    started = len(world.app.state.engine.stack_jobs)
+    started = len(world.app.state.runtime.engine.stack_jobs)
 
     listing = await standard_client.get(base)
     detail = await standard_client.get(f"{base}/{LOCAL_STACK}")
@@ -420,7 +420,7 @@ async def test_a_standard_user_may_read_a_shared_stack_on_a_local_socket_but_nev
     assert set(forms.values()) == {FORBIDDEN}
     assert set(mutations.values()) == {FORBIDDEN}
     assert set(confirmations.values()) == {FORBIDDEN}
-    assert len(world.app.state.engine.stack_jobs) == started
+    assert len(world.app.state.runtime.engine.stack_jobs) == started
 
 
 OLD_COMPOSE = "v2.20.0"
@@ -496,7 +496,7 @@ async def test_with_compose_below_the_floor_pages_explain_it_and_nothing_runs(
     await create_blog(admin_client, world, file=compose_file())
     review = await admin_client.get(f"{base}/{NAME}/redeploy")
     removal = await admin_client.get(f"{base}/{NAME}/remove")
-    world.app.state.engine.compose.version = parse_version_text(OLD_COMPOSE)
+    world.app.state.runtime.engine.compose.version = parse_version_text(OLD_COMPOSE)
     compose_runs.clear()
 
     pages = {path: await admin_client.get(f"{base}{path}") for path in BANNER_PAGES}

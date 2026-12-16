@@ -15,6 +15,7 @@ from app.logging import Scrubber, get_logger
 from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_NAMESPACE_LABEL, canonical_stack_key
 from app.services.authorisation import Authoriser
 from app.services.containers import display_name, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import (
     ServiceListTooLarge,
     permitted_container_ids,
@@ -539,7 +540,7 @@ class CollisionChecker:
     async def compose(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         *,
         project: str,
@@ -585,7 +586,7 @@ class CollisionChecker:
     async def swarm(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         client: EngineClient,
         *,
         namespace: str,
@@ -699,7 +700,7 @@ class CollisionChecker:
 
     async def _port_conflicts(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         claims: Sequence[PortClaim],
         others: Sequence[ContainerSummary],
         findings: _Findings,
@@ -723,7 +724,7 @@ class CollisionChecker:
         return await self._find(claims, held)
 
     async def _bindings(
-        self, environment_id: int, quiet: Sequence[ContainerSummary]
+        self, environment_id: EnvironmentPass, quiet: Sequence[ContainerSummary]
     ) -> tuple[list[HeldPort], bool, bool]:
         """Read the configured bindings of at most 50 containers.
 

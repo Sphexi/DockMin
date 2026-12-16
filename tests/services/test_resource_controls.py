@@ -11,7 +11,6 @@ from app.db.engine import Session
 from app.db.repositories.errors import DuplicateError
 from app.db.repositories.resource_control import MAX_GRANTS_PER_KIND
 from app.services.access import ResourceKey, ResourceRef
-from app.services.assembly import AccessServices
 from app.services.resource_controls import (
     CHANGED_REASON,
     RESOURCE_ID_MAX,
@@ -20,6 +19,7 @@ from app.services.resource_controls import (
     ControlView,
     control_digest,
 )
+from app.wiring.access import AccessServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

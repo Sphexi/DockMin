@@ -219,14 +219,14 @@ class Rendered:
 
 
 async def _first_id(app: FastAPI, sql: str) -> int:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         row = await db.fetch_one(sql)
     return int(row[0])
 
 
 async def _seed_catalogue(app: FastAPI) -> int:
     """Add and enable a linuxserver.io catalogue holding one image, as an administrator would."""
-    clock = app.state.auth.clock
+    clock = app.state.runtime.auth.clock
     document = linuxserver_document(
         linuxserver_image(
             "heimdall",
@@ -236,7 +236,7 @@ async def _seed_catalogue(app: FastAPI) -> int:
             caps=[{"cap_add": "NET_ADMIN", "optional": False}],
         )
     )
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         service = TemplateCatalogueService(
             db, clock, ActivityRecorder(db, clock), fetcher=ScriptedFetcher(document)
         )
@@ -249,8 +249,8 @@ async def _seed_catalogue(app: FastAPI) -> int:
 
 async def _seed_custom_templates(app: FastAPI) -> tuple[int, int]:
     """Add one template written here and one read from a repository, as an administrator would."""
-    clock = app.state.auth.clock
-    async with app.state.database.session() as db:
+    clock = app.state.runtime.auth.clock
+    async with app.state.runtime.database.session() as db:
         service = CustomTemplateService(db, clock, ActivityRecorder(db, clock))
         plain = await service.create(
             ADMIN,
@@ -360,10 +360,10 @@ async def _render(
             f"/containers/{WEB}/archive",
             Stream([FILES_ENTRIES], headers=stat_header("/", 0, GO_MODE_DIR | 0o755)),
         )
-        engine = app.state.engine
+        engine = app.state.runtime.engine
         registry = EngineClientRegistry(lambda settings: host.bundle())
         engine.registry = registry
-        async with app.state.database.session() as db:
+        async with app.state.runtime.database.session() as db:
             await EnvironmentAccessRepository(db).add_user(
                 "environment", world.remote_id, STANDARD_ID
             )
@@ -377,7 +377,7 @@ async def _render(
                 "swarm_control_available = 0 WHERE id = ?",
                 (world.local_id,),
             )
-        app.state.self_identity = SelfIdentity(
+        app.state.runtime.self_identity = SelfIdentity(
             container_id=DOCKMIN_CONTAINER,
             source="mountinfo",
             verified=(HomeEnvironment(world.local_id, "unix_socket", DOCKMIN_NAME),),
@@ -393,8 +393,8 @@ async def _render(
         for role, client in (("admin", admin), ("standard", standard)):
             webhooks[role], _TOKEN_PAGES[role] = await _create_webhook(client, world.remote_id)
         await admin.post(f"/automation/rules/{rule_id}/dry-run", data=csrf_form(admin))
-        await app.state.scheduler.scheduler.idle()
-        async with app.state.database.session() as db:
+        await app.state.runtime.scheduler.scheduler.idle()
+        async with app.state.runtime.database.session() as db:
             await db.execute(
                 "UPDATE environment SET status = 'reachable', failed_stage = NULL, "
                 "status_message = NULL, last_contacted_at = last_checked_at WHERE id = ?",

@@ -33,7 +33,7 @@ async def test_the_stream_sends_a_rendered_event_and_closes_cleanly_when_the_cli
     admin_client: AsyncClient, world: World, stream_of_frames: Stream
 ) -> None:
     before = asyncio.all_tasks()
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
 
     seen = await read_stream(world.app, admin_client, stats_path(world, WEB), stop_after_events=1)
 
@@ -60,7 +60,7 @@ async def test_the_server_ends_a_stream_at_its_lifetime_and_tells_the_browser_wh
     )
 
     assert seen.body == f"retry: {RETRY_MILLISECONDS}\n\n"
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_a_stream_is_refused_for_a_stopped_hidden_or_missing_container_or_a_full_user(
@@ -69,7 +69,7 @@ async def test_a_stream_is_refused_for_a_stopped_hidden_or_missing_container_or_
     world: World,
     shared_host: ContainerEngine,
 ) -> None:
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
     stopped = await standard_client.get(stats_path(world, JOB))
     hidden = await standard_client.get(stats_path(world, CACHE))
     missing = await standard_client.get(stats_path(world, ABSENT))

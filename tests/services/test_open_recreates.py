@@ -4,8 +4,6 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -15,13 +13,16 @@ from app.services import recreate_settlement
 from app.services.object_locks import ObjectKey
 from app.services.open_recreates import (
     RETRY_SECONDS,
+    RecreateHost,
     retry_open_recreates,
     settle_open_recreates,
 )
+from app.wiring.containers import recreate_host
 from tests.access_support import ENV_A, container_id
 from tests.auth_support import ADMIN_ID, FakeClock
 from tests.docker_engine.container_engine import CREATED, ContainerEngine, engine_time
 from tests.provisioning_support import OLD
+from tests.runtime_support import partial_runtime
 from tests.services.conftest import ContainerRig
 
 PARKED = f"web-recreating-{OLD[:12]}"
@@ -51,23 +52,23 @@ async def until(done: Callable[[], bool]) -> None:
 
 
 @pytest.fixture
-def app(rig: ContainerRig, monkeypatch: pytest.MonkeyPatch) -> Any:
+def settling(rig: ContainerRig, monkeypatch: pytest.MonkeyPatch) -> RecreateHost:
     monkeypatch.setattr(recreate_settlement, "POLL_SECONDS", 0.0)
-    state = SimpleNamespace(
+    runtime = partial_runtime(
         engine=rig.engine.as_runtime(), database=rig.database, auth=rig.runtime, settings=None
     )
-    return SimpleNamespace(state=state)
+    return recreate_host(runtime)
 
 
 async def test_an_open_recreate_is_locked_before_the_start_goes_on_and_settled_behind_it(
-    app: Any, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
+    settling: RecreateHost, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
 ) -> None:
     host.add(OLD, PARKED, state="exited")
     reading = host.hold("inspect")
     await OpenRecreateRepository(rig.db, clock).open_recreate(ENTRY)
     clock.advance(AFTER_THE_STOP)
 
-    await settle_open_recreates(app)
+    await settle_open_recreates(settling)
     holder = rig.locks.holder_of(ObjectKey(ENV_A, "container", OLD))
     reading.release.set()
     await until(lambda: len(rig.locks) == 0)
@@ -82,9 +83,9 @@ async def test_an_open_recreate_is_locked_before_the_start_goes_on_and_settled_b
 
 
 async def test_a_start_with_nothing_open_asks_no_host_anything(
-    app: Any, rig: ContainerRig, host: ContainerEngine
+    settling: RecreateHost, rig: ContainerRig, host: ContainerEngine
 ) -> None:
-    await settle_open_recreates(app)
+    await settle_open_recreates(settling)
     rig.engine.sections.refuse_new()
 
     assert await rig.engine.sections.drain(LONG) == ()
@@ -92,7 +93,7 @@ async def test_a_start_with_nothing_open_asks_no_host_anything(
 
 
 async def test_two_open_recreates_that_share_a_container_are_both_settled(
-    app: Any, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
+    settling: RecreateHost, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
 ) -> None:
     second_parked = f"web-recreating-{NEW[:12]}"
     host.add(OLD, PARKED, state="exited")
@@ -102,7 +103,7 @@ async def test_two_open_recreates_that_share_a_container_are_both_settled(
     await entries.open_recreate(replace(ENTRY, container_id=NEW, parked_name=second_parked))
     clock.advance(AFTER_THE_STOP)
 
-    await settle_open_recreates(app)
+    await settle_open_recreates(settling)
     await until(lambda: len(rig.locks) == 0)
 
     assert await entries.list_open() == []
@@ -113,7 +114,7 @@ async def test_two_open_recreates_that_share_a_container_are_both_settled(
 
 
 async def test_a_host_that_answers_again_is_settled_without_another_start(
-    app: Any, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
+    settling: RecreateHost, rig: ContainerRig, host: ContainerEngine, clock: FakeClock
 ) -> None:
     host.add(OLD, PARKED, state="exited")
     entries = OpenRecreateRepository(rig.db, clock)
@@ -122,10 +123,10 @@ async def test_a_host_that_answers_again_is_settled_without_another_start(
     await environments.record_status(ENV_A, UNREACHABLE)
     clock.advance(AFTER_THE_STOP)
 
-    await retry_open_recreates(app)
+    await retry_open_recreates(settling)
     while_unreachable = await entries.list_open()
     await environments.record_status(ENV_A, REACHABLE)
-    await retry_open_recreates(app)
+    await retry_open_recreates(settling)
 
     assert len(while_unreachable) == 1
     assert await entries.list_open() == []
@@ -133,7 +134,7 @@ async def test_a_host_that_answers_again_is_settled_without_another_start(
 
 
 async def test_the_watch_looks_again_after_each_pause_and_ends_with_the_process(
-    app: Any, rig: ContainerRig, monkeypatch: pytest.MonkeyPatch
+    settling: RecreateHost, rig: ContainerRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     passes: list[float] = []
     pauses = iter((None, None))
@@ -143,7 +144,7 @@ async def test_the_watch_looks_again_after_each_pause_and_ends_with_the_process(
         if next(pauses, ENDED) is ENDED:
             await asyncio.Event().wait()
 
-    await settle_open_recreates(app, sleep=sleep)
+    await settle_open_recreates(settling, sleep=sleep)
     await until(lambda: len(passes) == 3)
     rig.engine.sections.refuse_new()
 

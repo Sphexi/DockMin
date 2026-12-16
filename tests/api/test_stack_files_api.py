@@ -54,7 +54,7 @@ FILE_KEYS = {"name", "secret", "size", "digest", "content", "used_as"}
 @pytest.fixture
 async def stack_host(world: World, container_host: ContainerEngine) -> ContainerEngine:
     container_host.add_image(IMAGE)
-    await install_scripted_compose(world.app.state.engine.compose, container_host)
+    await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
     return container_host
 
 
@@ -412,11 +412,13 @@ async def test_a_git_backed_stack_refuses_plain_file_writes_and_keeps_secret_fil
     admin_api: AsyncClient, world: World, stack_host: ContainerEngine
 ) -> None:
     await admin_api.post(base(world), json=stack(NAME, WEB_SERVICE, files=[PLAIN, SECRET]))
-    async with world.app.state.database.session() as db:
-        clock = world.app.state.auth.clock
-        row = await StackRepository(db, world.app.state.vault, clock).get(world.remote_id, NAME)
+    async with world.app.state.runtime.database.session() as db:
+        clock = world.app.state.runtime.auth.clock
+        row = await StackRepository(db, world.app.state.runtime.vault, clock).get(
+            world.remote_id, NAME
+        )
         assert row is not None
-        await StackGitSourceRepository(db, world.app.state.vault, clock).insert(
+        await StackGitSourceRepository(db, world.app.state.runtime.vault, clock).insert(
             row.id,
             GitSourceFields(
                 repository_url="https://git.example.test/team/app.git",

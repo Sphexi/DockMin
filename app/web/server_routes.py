@@ -6,39 +6,24 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, Form, Path, Request
 from fastapi.responses import HTMLResponse, Response
 
-from app.auth.dependencies import (
-    CurrentAdministrator,
-    get_activity,
-    get_runtime,
-    require_administrator,
-)
+from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ResourceNotFound, ValidationFailed
-from app.auth.services import AuthRuntime
 from app.config import Settings, get_settings
-from app.db.engine import Session, get_session
-from app.db.repositories.activity_event import ActivityEventRepository
-from app.db.repositories.setting import SettingRepository
-from app.self_identity import source_of
-from app.services.activity import ActivityRecorder
-from app.services.assembly import Images, build_host_clients, build_registry_resolver
+from app.runtime import runtime_of
 from app.services.image_updates import TooManyUpdateChecks
-from app.services.instance import (
-    InstanceService,
-    InstanceView,
-    RestartRefused,
-    UpdateReview,
-    UpdateSupport,
-)
-from app.services.object_inspector import EngineObjectInspector, EnvironmentUnavailable
+from app.services.instance import InstanceView, RestartRefused, UpdateReview
+from app.services.object_inspector import EnvironmentUnavailable
 from app.services.pull_credentials import CHOICE_FIELD, CredentialChoice
-from app.services.self_update import UPDATE_ID_PATTERN, UpdateRefused, update_dispatcher_of
+from app.services.self_update import UPDATE_ID_PATTERN, UpdateRefused
 from app.services.server_tls import certificate_view
-from app.tls import EXPIRY_WARNING, CertificateSummary, ExpiryState
+from app.tls import EXPIRY_WARNING, ExpiryState
 from app.web.image_helpers import credential_choice_of, selected_choice
 from app.web.navigation import no_store
 from app.web.problems import unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.templating import render_fragment, render_page
+from app.wiring.instance import update_dispatcher_of
+from app.wiring.providers.instance import Instance
 
 router = APIRouter(prefix="/server", dependencies=[Depends(require_administrator)])
 
@@ -90,7 +75,7 @@ async def server_certificate(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     """Show the served certificate, or say that TLS is terminated in front of dockmin."""
-    loaded: CertificateSummary | None = getattr(request.app.state, "served_certificate", None)
+    loaded = runtime_of(request).served_certificate
     certificate_path = settings.served_cert_file
     view = await certificate_view(principal, settings, loaded, datetime.now(UTC))
     context: dict[str, Any] = {
@@ -109,46 +94,6 @@ async def server_certificate(
         label, tone = STATE_BADGES[view.state] if view.state is not None else ("", "neutral")
         context |= {"state_label": label, "state_tone": tone}
     return no_store(render_page(request, "server/certificate.html", context))
-
-
-async def get_instance_service(
-    request: Request,
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-    images: Images,
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> InstanceService:
-    """Provide the instance service bound to this request's session."""
-    state = request.app.state
-    engine = state.engine
-    inspector = EngineObjectInspector(
-        build_host_clients(db, runtime, engine), poke=engine.refresher.poke
-    )
-    registries = state.registries
-    update = UpdateSupport(
-        data_dir=settings.data_dir,
-        health_timeout_seconds=settings.update_health_timeout_seconds,
-        bindings=images.bindings,
-        resolver=build_registry_resolver(db, runtime, registries),
-        manifests=registries.manifests,
-        checks=registries.update_checks,
-        settings=SettingRepository(db, runtime.clock),
-        events=ActivityEventRepository(db, runtime.clock),
-        dispatcher=update_dispatcher_of(request.app),
-    )
-    return InstanceService(
-        db=db,
-        activity=activity,
-        inspector=inspector,
-        identity=source_of(request.app),
-        gate=state.restore_gate,
-        boot=state.boot,
-        update=update,
-    )
-
-
-Instance = Annotated[InstanceService, Depends(get_instance_service)]
 
 
 def _instance_context(request: Request, view: InstanceView) -> dict[str, Any]:
@@ -257,14 +202,14 @@ async def server_instance_restart(
             "refresh_seconds": NO_SCRIPT_REFRESH_SECONDS,
         },
     )
-    request.app.state.restart_dispatcher.dispatch(accepted)
+    runtime_of(request).restart_dispatcher.dispatch(accepted)
     return no_store(response)
 
 
 @router.get("/instance/boot", response_class=HTMLResponse, name="server_instance_boot")
 async def server_instance_boot(request: Request) -> Response:
     """Answer with the id of this run of the process, for the restarting page to compare."""
-    boot_id = request.app.state.boot.boot_id
+    boot_id = runtime_of(request).boot.boot_id
     return no_store(HTMLResponse(f'<span id="boot-id">{boot_id}</span>'))
 
 
@@ -426,7 +371,7 @@ async def server_instance_update(
     except EnvironmentUnavailable as error:
         return refused(503, unreachable_copy(error).message)
     app = request.app
-    dispatcher = update_dispatcher_of(app)
+    dispatcher = update_dispatcher_of(runtime_of(request))
     try:
         response = render_page(
             request,

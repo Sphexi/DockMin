@@ -112,7 +112,7 @@ def warning_material(now: datetime) -> Material:
 async def test_tls_warnings_on_a_create_and_on_a_save_fold_into_one_warn_notice_each(
     admin_client: AsyncClient, world: World
 ) -> None:
-    material = warning_material(world.app.state.auth.clock())
+    material = warning_material(world.app.state.runtime.auth.clock())
     created = await admin_client.post("/environments", data=remote_form(admin_client, material))
     on_create = flashes_in((await land(admin_client, created)).text)
     saved = await admin_client.post(
@@ -138,7 +138,7 @@ async def test_clean_tls_material_on_a_create_leaves_no_notice(
 
 
 async def read_events_of(world: World) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return await read_events(db)
 
 

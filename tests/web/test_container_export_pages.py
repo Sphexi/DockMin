@@ -38,7 +38,7 @@ WRONG_LENGTH = "short"
 async def container_host(world: World) -> AsyncIterator[VolumeEngine]:
     fake = VolumeEngine()
     stock_source(fake)
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
     yield fake
@@ -55,7 +55,7 @@ def export_path(world: World, container: str = SOURCE) -> str:
 
 
 async def export_rows(world: World, action: str = "container_exported") -> list[dict[str, object]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if str(r["action"]) == action]
 
 
@@ -72,7 +72,7 @@ async def test_the_detail_page_offers_export_to_an_administrator_but_not_for_doc
     container_host: VolumeEngine,
 ) -> None:
     container_host.add(SELF_ID, "dockmin", image=IMAGE)
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id), mount_sources={world.remote_id: frozenset()}
     )
 
@@ -223,7 +223,7 @@ async def test_dockmins_own_container_is_refused_on_the_confirmation(
     admin_client: AsyncClient, world: World, container_host: VolumeEngine
 ) -> None:
     container_host.add(SELF_ID, "dockmin", image=IMAGE)
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id), mount_sources={world.remote_id: frozenset()}
     )
 

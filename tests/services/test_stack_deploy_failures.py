@@ -10,9 +10,9 @@ import pytest
 
 import app.services.stack_runs as stack_runs
 from app.logging import REDACTED
-from app.services.assembly import start_stack_job
 from app.services.object_locks import ObjectKey
 from app.services.stack_deploy import StackOperationFailed
+from app.wiring.stacks import start_stack_job
 from tests.access_support import ADMIN, ENV_A, ENV_B
 from tests.docker_engine.container_engine import ENGINE_TEXT
 from tests.image_support import REFERENCE, binding_rows, register, rows_for
@@ -140,7 +140,7 @@ x-fake:
     assert files_containing(tmp_path, SENTINEL) == []
 
     job_id = start_stack_job(
-        rig.app,
+        rig.app_runtime,
         ADMIN,
         ENV_A,
         "redeploy",

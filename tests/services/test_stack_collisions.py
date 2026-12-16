@@ -38,6 +38,7 @@ from app.services.stack_collisions import (
     swarm_claims,
 )
 from tests.access_support import ADMIN, ENV_A, STANDARD, container_id
+from tests.environment_passes import passed
 
 PROJECT = "shop"
 WEB = "web"
@@ -192,7 +193,7 @@ class Host:
         )
         return await checker.compose(
             actor,
-            ENV_A,
+            passed(ENV_A),
             cast(EngineClient, self),
             project=project,
             services=services,

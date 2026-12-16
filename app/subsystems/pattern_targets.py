@@ -11,6 +11,7 @@ from app.docker_engine.models import ContainerSummary, SwarmService
 from app.scheduler.model import RunSkipped
 from app.services.access import canonical_stack_key, is_canonical_id
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import HostClients, swarm_unavailable_from, unavailable_from
 from app.services.object_locks import ObjectKey
 from app.subsystems.base import RunContext, Standing
@@ -118,7 +119,7 @@ async def visible_stack_names(
 async def visible_service_names(
     context: RunContext,
     hosts: HostClients,
-    environment_id: int,
+    environment_id: EnvironmentPass,
     selector: ServicePatternTarget,
     poke: Callable[[int], None] | None = None,
 ) -> list[str]:

@@ -58,10 +58,10 @@ SECRET_VALUE = "hunter2-sentinel"
 @pytest.fixture
 async def container_host(world: World) -> AsyncIterator[ReaderEngine]:
     fake = ReaderEngine()
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     yield fake
     fake.release_gates()
@@ -70,7 +70,7 @@ async def container_host(world: World) -> AsyncIterator[ReaderEngine]:
 
 @pytest.fixture
 async def files_compose(world: World, stack_host: ReaderEngine) -> None:
-    compose = world.app.state.engine.compose
+    compose = world.app.state.runtime.engine.compose
     compose.use_binary(
         ComposeBinary((sys.executable, "-I", str(FILES_COMPOSE), str(SCRIPTED_COMPOSE)))
     )
@@ -94,7 +94,7 @@ def stock(host: ReaderEngine, tmp_path: Path) -> None:
 
 
 async def settle(app: FastAPI, job_id: str) -> None:
-    task = app.state.engine.image_jobs._jobs[job_id].task
+    task = app.state.runtime.engine.image_jobs._jobs[job_id].task
     done, _ = await asyncio.wait({task}, timeout=30)
     assert done, "the review job did not finish"
 
@@ -120,8 +120,8 @@ async def reviewed(client: AsyncClient, world: World) -> tuple[str, str]:
 async def control_over(
     app: FastAPI, environment_id: int, kind: ResourceType, name: str
 ) -> ResourceControl | None:
-    async with app.state.database.session() as db:
-        return await ResourceControlRepository(db, app.state.auth.clock).get_for(
+    async with app.state.runtime.database.session() as db:
+        return await ResourceControlRepository(db, app.state.runtime.auth.clock).get_for(
             environment_id, kind, name
         )
 
@@ -163,7 +163,7 @@ async def test_a_review_job_and_its_review_are_visible_only_to_the_administrator
     tmp_path: Path,
 ) -> None:
     stock(container_host, tmp_path)
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
 
     async def run(progress: JobProgress) -> JobResult:
         return JobResult("done")
@@ -196,7 +196,7 @@ async def test_a_running_review_polls_its_panel_and_the_poll_opens_the_finished_
         await release.wait()
         return JobResult("done", flags={"review": REVIEW_TOKEN})
 
-    job_id = world.app.state.engine.image_jobs.start(
+    job_id = world.app.state.runtime.engine.image_jobs.start(
         "onboarding_review", ADMIN, world.remote_id, "review", run
     )
     job_path = f"{base(world)}/jobs/{job_id}"
@@ -330,7 +330,7 @@ async def test_a_review_that_is_already_being_applied_refuses_a_second_apply(
     )
     plan = EXPECTED_PLAN.search(confirmed.text)
     assert plan is not None
-    reviews = world.app.state.engine.onboarding_reviews
+    reviews = world.app.state.runtime.engine.onboarding_reviews
     assert reviews.begin_apply(token, ADMIN_ID, world.remote_id)
 
     second = await admin_client.post(

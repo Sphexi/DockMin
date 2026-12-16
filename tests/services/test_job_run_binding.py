@@ -27,7 +27,7 @@ async def test_a_run_bound_to_the_digest_it_was_shown_starts(
     async with job_services(started_app) as services:
         _, digest = await services.jobs.run_confirmation(ADMIN, job)
         run_id = await services.jobs.run_now(ADMIN, job, expected_digest=digest)
-        await started_app.state.scheduler.scheduler.idle()
+        await started_app.state.runtime.scheduler.scheduler.idle()
 
     [run] = await rows(started_app, "SELECT trigger, outcome FROM job_run WHERE id = ?", (run_id,))
     assert run == {"trigger": "manual", "outcome": "success"}
@@ -77,7 +77,7 @@ async def test_a_dry_run_changes_nothing_so_it_needs_no_binding(
     _, job = await a_rule_job(started_app, seeded)
     async with job_services(started_app) as services:
         run_id = await services.jobs.run_now(ADMIN, job, dry_run=True, expected_digest=STALE_DIGEST)
-        await started_app.state.scheduler.scheduler.idle()
+        await started_app.state.runtime.scheduler.scheduler.idle()
 
     [run] = await rows(started_app, "SELECT trigger FROM job_run WHERE id = ?", (run_id,))
     assert run == {"trigger": "dry_run"}

@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -15,8 +16,10 @@ from starlette.routing import Route, WebSocketRoute
 
 import app.main as main_module
 from app.main import stop_runtime
-from app.services.restore_gate import RestoreGate, RestoreGateMiddleware, admits
+from app.services.restore_gate import RestoreGate, admits
+from app.web.offline_gate import RestoreGateMiddleware
 from tests.auth_support import ADMIN_PASSWORD, ADMIN_USERNAME, Browsers, csrf_form
+from tests.runtime_support import partial_runtime
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 RESTORE_ID = "r" * 32
@@ -250,29 +253,29 @@ async def test_stopping_the_runtime_waits_for_admitted_requests_only_during_a_sw
     monkeypatch.setattr(main_module, "DRAIN_SECONDS", SHORT_DRAIN)
     gate = RestoreGate()
     order: list[str] = []
-    state = SimpleNamespace(database=Closer(order), restore_gate=gate)
+    runtime = partial_runtime(database=Closer(order), restore_gate=gate)
     gate.enter()
     loop = asyncio.get_running_loop()
 
-    await stop_runtime(SimpleNamespace(state=state))  # type: ignore[arg-type]
+    await stop_runtime(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
     outside = list(order)
     order.clear()
-    state.database = Closer(order)
+    runtime.database = cast(Any, Closer(order))
     gate.engage(RESTORE_ID, NOW, purpose="restore")
     gate.begin_swap()
     started = loop.time()
     with pytest.raises(main_module.RequestsNotDrained):
-        await stop_runtime(SimpleNamespace(state=state))  # type: ignore[arg-type]
+        await stop_runtime(SimpleNamespace(state=SimpleNamespace(runtime=runtime)))  # type: ignore[arg-type]
     waited = loop.time() - started
 
     assert outside == ["database"]
     assert SHORT_DRAIN * 0.8 < waited < SHORT_DRAIN * 5
-    assert order == ["database"] and not hasattr(state, "database")
+    assert order == ["database"] and runtime.database is None
 
 
 @pytest.fixture
 def engaged(started_app: FastAPI) -> FastAPI:
-    started_app.state.restore_gate.engage(RESTORE_ID, NOW, purpose="restore")
+    started_app.state.runtime.restore_gate.engage(RESTORE_ID, NOW, purpose="restore")
     return started_app
 
 
@@ -312,7 +315,7 @@ async def test_an_engaged_gate_still_serves_reads_and_the_sign_in_form(
 async def test_a_failed_gate_names_the_paths_on_every_page_and_in_the_json_shape(
     started_app: FastAPI, browsers: Browsers
 ) -> None:
-    started_app.state.restore_gate.mark_failed(
+    started_app.state.runtime.restore_gate.mark_failed(
         ("/data/restore/x/previous", "/data/restore/x/staging")
     )
     client = browsers.open()
@@ -329,12 +332,12 @@ async def test_a_failed_gate_names_the_paths_on_every_page_and_in_the_json_shape
 async def test_a_request_with_a_session_cookie_is_answered_while_the_database_is_absent(
     started_app: FastAPI, admin_client: AsyncClient
 ) -> None:
-    started_app.state.auth.setup.complete = False
-    database = started_app.state.database
-    del started_app.state.database
+    started_app.state.runtime.auth.setup.complete = False
+    database = started_app.state.runtime.database
+    started_app.state.runtime.database = None
 
     response = await admin_client.get("/api/health")
-    started_app.state.database = database
+    started_app.state.runtime.database = database
 
     assert response.status_code == 200
 
@@ -342,10 +345,10 @@ async def test_a_request_with_a_session_cookie_is_answered_while_the_database_is
 async def test_a_request_with_a_session_cookie_is_answered_while_the_database_is_closed(
     started_app: FastAPI, admin_client: AsyncClient
 ) -> None:
-    started_app.state.auth.setup.complete = False
-    started_app.state.restore_gate.engage(RESTORE_ID, NOW, purpose="restore")
-    started_app.state.restore_gate.begin_swap()
-    await started_app.state.database.aclose()
+    started_app.state.runtime.auth.setup.complete = False
+    started_app.state.runtime.restore_gate.engage(RESTORE_ID, NOW, purpose="restore")
+    started_app.state.runtime.restore_gate.begin_swap()
+    await started_app.state.runtime.database.aclose()
 
     health = await admin_client.get("/api/health")
     progress = await admin_client.get(f"/restore/progress/{'0' * 32}")

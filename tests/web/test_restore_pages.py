@@ -84,7 +84,7 @@ def archive(provisioned_template: Path, tmp_path_factory: pytest.TempPathFactory
 
 
 def restore_directory(app: FastAPI) -> Path:
-    returned: Path = next((app.state.settings.data_dir / "restore").iterdir())
+    returned: Path = next((app.state.runtime.settings.data_dir / "restore").iterdir())
     return returned
 
 
@@ -181,7 +181,7 @@ async def test_the_idle_page_explains_the_restore_and_offers_to_begin_one(
 async def test_beginning_needs_the_offline_confirmation_and_a_second_begin_is_a_conflict_page(
     admin_client: AsyncClient, started_app: FastAPI
 ) -> None:
-    gate = started_app.state.restore_gate
+    gate = started_app.state.runtime.restore_gate
 
     unconfirmed = await admin_client.post("/restore/begin", data=csrf_form(admin_client))
     phase_unconfirmed = gate.phase
@@ -281,7 +281,7 @@ async def test_an_upload_without_an_origin_is_refused_and_stores_nothing(
     response = await no_origin.post("/restore/archive", content=body, headers=headers)
 
     assert response.status_code == FORBIDDEN
-    assert uploads_in(started_app.state.settings.data_dir / "restore") == []
+    assert uploads_in(started_app.state.runtime.settings.data_dir / "restore") == []
 
 
 async def test_the_form_size_cap_holds_on_every_other_route(admin_client: AsyncClient) -> None:
@@ -329,7 +329,7 @@ async def test_the_review_page_shows_the_manifest_the_live_counts_the_paths_and_
 
     html = response.text
     text = text_of(html)
-    data_dir = started_app.state.settings.data_dir
+    data_dir = started_app.state.runtime.settings.data_dir
     restore_dir = restore_directory(started_app)
     key = next(t for t in parse_tags(html) if t.attrs.get("name") == "key")
     assert response.status_code == OK and archive.sha in text
@@ -373,7 +373,7 @@ async def test_a_key_the_archive_refuses_is_a_field_error_that_is_never_echoed_o
     assert "key version" in text_of(wrong) and WRONG_KEY not in wrong.text
     assert "will be replaced" in text_of(unconfirmed) and VALID_KEY not in unconfirmed.text
     assert "changed since the review" in text_of(changed) and VALID_KEY not in changed.text
-    assert started_app.state.restore_gate.phase == "engaged"
+    assert started_app.state.runtime.restore_gate.phase == "engaged"
     assert len(rejected) == 2 and not any(WRONG_KEY in row["detail"] for row in rejected)
 
 
@@ -398,7 +398,7 @@ async def test_another_session_sees_who_began_the_restore_and_may_only_cancel_it
     assert 'action="/restore/cancel"' in page.text and 'action="/restore/archive"' not in page.text
     assert (review.status_code, attempt.status_code) == (FORBIDDEN, FORBIDDEN)
     assert (cancelled.status_code, location(cancelled)) == (SEE_OTHER, "/restore")
-    assert started_app.state.restore_gate.phase == "open"
+    assert started_app.state.runtime.restore_gate.phase == "open"
     assert flash_texts(notice.text) == [CANCELLED_NOTICE]
     assert EMPTY_BANNER.search(notice.text) is not None
     assert len(recorded) == 1
@@ -438,13 +438,13 @@ async def test_a_request_that_fails_the_token_check_leaves_the_reviewed_upload_i
     assert refused.status_code == FORBIDDEN
     assert sha(restore_dir / "upload.tar.gz") == kept
     assert OWNER.session_id is not None
-    assert started_app.state.restore.status(OWNER, 1).stage == "awaiting_key"
+    assert started_app.state.runtime.restore.status(OWNER, 1).stage == "awaiting_key"
 
 
 async def test_the_banner_follows_the_gate_phase_and_links_the_progress_to_administrators_only(
     started_app: FastAPI, admin_client: AsyncClient, anonymous_client: AsyncClient
 ) -> None:
-    gate = started_app.state.restore_gate
+    gate = started_app.state.runtime.restore_gate
     gate.phase, gate.restore_id = "swapping", "a" * 32
     unknown = f"/restore/progress/{'0' * 32}"
 
@@ -469,19 +469,19 @@ class Quiet:
 async def test_a_restore_that_fails_at_the_swap_ends_on_a_progress_page_with_a_way_back(
     admin_client: AsyncClient, started_app: FastAPI, archive: Archive
 ) -> None:
-    started_app.state.restore = RestoreCoordinator(
-        gate=started_app.state.restore_gate,
-        production=started_app.state.backup_production,
-        data_dir=started_app.state.settings.data_dir,
-        runtime=partial(_restore_runtime, started_app),
+    started_app.state.runtime.restore = RestoreCoordinator(
+        gate=started_app.state.runtime.restore_gate,
+        production=started_app.state.runtime.backup_production,
+        data_dir=started_app.state.runtime.settings.data_dir,
+        runtime=partial(_restore_runtime, started_app.state.runtime),
         stop_runtime=Quiet(),
         start_runtime=Quiet(),
-        clock=lambda: started_app.state.auth.clock(),
+        clock=lambda: started_app.state.runtime.auth.clock(),
     )
-    data_dir = started_app.state.settings.data_dir
+    data_dir = started_app.state.runtime.settings.data_dir
     await engage(admin_client)
     await upload(admin_client, archive.data)
-    restore_id = started_app.state.restore.status(OWNER, 1).restore_id
+    restore_id = started_app.state.runtime.restore.status(OWNER, 1).restore_id
     (data_dir / "restore" / restore_id / "previous" / "stacks").mkdir(parents=True)
     digest = await reviewed_hash(admin_client)
 
@@ -501,7 +501,7 @@ async def test_a_restore_that_fails_at_the_swap_ends_on_a_progress_page_with_a_w
     assert "hx-swap-oob" not in full.text
     assert "<!doctype html>" in full.text.lower() and 'id="restore-progress"' in full.text
     assert "<!doctype html>" in boosted.text.lower()
-    assert started_app.state.restore_gate.phase == "open"
+    assert started_app.state.runtime.restore_gate.phase == "open"
     assert "How a restore runs" in idle.text
 
 
@@ -557,14 +557,14 @@ async def end_to_end(root: Path, provisioned: Path, archive: Archive) -> EndToEn
     settings = target_settings(root, "target")
     template = target_template(root, provisioned)
     application = create_app(settings)
-    gate = application.state.restore_gate
+    gate = application.state.runtime.restore_gate
     browsers = Browsers(application)
     seen: dict[str, object] = {}
 
     async def start_after_polling() -> None:
         stale = browsers.open(session_token=ADMIN_SESSION_TOKEN)
         facts.file_size_before_polls = settings.db_path.stat().st_size
-        facts.database_attribute_during_swap = hasattr(application.state, "database")
+        facts.database_attribute_during_swap = application.state.runtime.database is not None
         for _ in range(POLLS):
             facts.poll_statuses.append((await stale.get(str(seen["url"]))).status_code)
         facts.file_size_after_polls = settings.db_path.stat().st_size
@@ -577,18 +577,18 @@ async def end_to_end(root: Path, provisioned: Path, archive: Archive) -> EndToEn
             facts.old_database_refuses = True
         await start_runtime(application)
 
-    application.state.restore = RestoreCoordinator(
+    application.state.runtime.restore = RestoreCoordinator(
         gate=gate,
-        production=application.state.backup_production,
+        production=application.state.runtime.backup_production,
         data_dir=settings.data_dir,
-        runtime=partial(_restore_runtime, application),
+        runtime=partial(_restore_runtime, application.state.runtime),
         stop_runtime=partial(stop_runtime, application),
         start_runtime=start_after_polling,
-        clock=lambda: application.state.auth.clock(),
+        clock=lambda: application.state.runtime.auth.clock(),
     )
-    coordinator = application.state.restore
+    coordinator = application.state.runtime.restore
     async with serving_app(application, settings, template):
-        seen["old_database"] = application.state.database
+        seen["old_database"] = application.state.runtime.database
         admin = browsers.open(session_token=ADMIN_SESSION_TOKEN)
         anonymous = browsers.open()
         await engage(admin)
@@ -617,7 +617,7 @@ async def end_to_end(root: Path, provisioned: Path, archive: Archive) -> EndToEn
         facts.gate_phase = gate.phase
         fresh = await browsers.sign_in(ADMIN_USERNAME, ADMIN_PASSWORD)
         facts.signed_in_status = (await fresh.get("/restore")).status_code
-        database = application.state.database
+        database = application.state.runtime.database
         async with database.session() as session:
             found = await session.fetch_limited("SELECT name FROM environment", (), limit=100)
             kinds = await session.fetch_limited("SELECT name, kind FROM stack", (), limit=100)
@@ -631,7 +631,7 @@ async def end_to_end(root: Path, provisioned: Path, archive: Archive) -> EndToEn
         assert paused
         previous = settings.data_dir / "restore" / restore_id / "previous" / "dockmin.db"
         facts.previous_environments = previous_environments(previous)
-        facts.suspended_after_restore = application.state.scheduler.scheduler._suspended
+        facts.suspended_after_restore = application.state.runtime.scheduler.scheduler._suspended
         facts.banner_after_restore = text_of(await fresh.get("/restore"))
         standard = await browsers.sign_in(STANDARD_USERNAME, STANDARD_PASSWORD)
         facts.standard_resume_status = (
@@ -643,8 +643,8 @@ async def end_to_end(root: Path, provisioned: Path, archive: Archive) -> EndToEn
         landing = await fresh.get(facts.resume_location)
         facts.resume_notices = flash_texts(landing.text)
         facts.resume_banner_empty = EMPTY_BANNER.search(landing.text) is not None
-        facts.suspended_after_resume = application.state.scheduler.scheduler._suspended
-        async with application.state.database.session() as session:
+        facts.suspended_after_resume = application.state.runtime.scheduler.scheduler._suspended
+        async with application.state.runtime.database.session() as session:
             resumed_rows = await session.fetch_limited(
                 "SELECT 1 FROM activity_event WHERE action = 'instance_automation_resumed'",
                 (),
@@ -747,17 +747,17 @@ async def test_a_request_still_running_at_the_swap_fails_it_and_the_instance_kee
     monkeypatch.setattr(main_module, "DRAIN_SECONDS", 0.3)
     settings = target_settings(tmp_path, "drain")
     application = create_app(settings)
-    gate = application.state.restore_gate
-    application.state.restore = RestoreCoordinator(
+    gate = application.state.runtime.restore_gate
+    application.state.runtime.restore = RestoreCoordinator(
         gate=gate,
-        production=application.state.backup_production,
+        production=application.state.runtime.backup_production,
         data_dir=settings.data_dir,
-        runtime=partial(_restore_runtime, application),
+        runtime=partial(_restore_runtime, application.state.runtime),
         stop_runtime=partial(stop_runtime, application),
         start_runtime=partial(start_runtime, application),
-        clock=lambda: application.state.auth.clock(),
+        clock=lambda: application.state.runtime.auth.clock(),
     )
-    coordinator = application.state.restore
+    coordinator = application.state.runtime.restore
     browsers = Browsers(application)
 
     async with serving_app(application, settings, target_template(tmp_path, provisioned_template)):
@@ -785,7 +785,7 @@ async def test_a_request_still_running_at_the_swap_fails_it_and_the_instance_kee
 
 
 async def environment_names(application: FastAPI) -> list[str]:
-    async with application.state.database.session() as session:
+    async with application.state.runtime.database.session() as session:
         found = await session.fetch_limited("SELECT name FROM environment", (), limit=100)
     return [row["name"] for row in found]
 

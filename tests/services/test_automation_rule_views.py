@@ -12,8 +12,8 @@ from app.config import Settings
 from app.db.engine import DatabaseError
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.environment_access import EnvironmentAccessRepository
-from app.services.assembly import JobServices
 from app.services.automation_rules import PANEL_RULES_SHOWN
+from app.wiring.automation import JobServices
 from tests.auth_support import STANDARD_ID
 from tests.conftest import AttachApp
 from tests.job_support import (
@@ -47,14 +47,14 @@ def app(settings: Settings, attach_app: AttachApp) -> FastAPI:
 @pytest.fixture
 async def seeded(started_app: FastAPI) -> World:
     world = await seed_world(started_app)
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await EnvironmentAccessRepository(db).add_user("environment", world.remote_id, STANDARD_ID)
     return world
 
 
 async def idle(app: FastAPI) -> None:
     async with asyncio.timeout(IDLE_SECONDS):
-        await app.state.scheduler.scheduler.idle()
+        await app.state.runtime.scheduler.scheduler.idle()
 
 
 async def four_rules(services: JobServices, world: World) -> list[AutomationRule]:

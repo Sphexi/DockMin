@@ -11,12 +11,13 @@ from app.db.repositories.stack_git_source import (
 )
 from app.git_remote.slots import GitFetchSlots
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients, build_stack_services
 from app.services.git_snapshot import GitSnapshots
 from app.services.git_source import GitSourceForm, Snapshot
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_document import CompanionFile
 from app.services.stack_git import StackGitService
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import build_stack_services
 from tests.access_support import ENV_A
 from tests.git_support import FakeGitSnapshots
 from tests.stack_support import Rig

@@ -25,8 +25,8 @@ ROLLBACKS = {("container", "rollback"), ("service", "rollback"), ("stack", "roll
 
 
 async def hold_everything(app: FastAPI, rule: AutomationRule) -> None:
-    async with app.state.database.session() as db:
-        holds = UpdaterHoldRepository(db, app.state.auth.clock)
+    async with app.state.runtime.database.session() as db:
+        holds = UpdaterHoldRepository(db, app.state.runtime.auth.clock)
         environment_id = rule.environment_id or 0
         container = HoldTarget(rule.id, environment_id, "container", CONTAINER)
         await holds.put(container, Hold("rollback", digest="sha256:d"))
@@ -39,7 +39,7 @@ async def hold_everything(app: FastAPI, rule: AutomationRule) -> None:
 
 
 async def held(app: FastAPI, rule: AutomationRule) -> set[tuple[str, str]]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT target_type, kind FROM updater_hold WHERE rule_id = ?", (rule.id,), limit=10
         )

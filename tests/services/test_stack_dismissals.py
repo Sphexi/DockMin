@@ -8,10 +8,8 @@ from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.db.repositories.stack import StackRepository
 from app.db.repositories.stack_dismissal import StackDismissalRepository, StoredDismissal
 from app.services.activity import ActivityRecorder
-from app.services.assembly import build_access_services, build_host_clients
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
-from app.services.stack_dismissal_assembly import build_stack_dismissal_service
 from app.services.stack_dismissal_views import HostMembers, members_digest
 from app.services.stack_dismissals import (
     MAX_DISMISSED_OBJECTS,
@@ -19,16 +17,13 @@ from app.services.stack_dismissals import (
     StackDismissalService,
     TooManyObjects,
 )
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stack_records import build_stack_dismissal_service
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.docker_engine.container_engine import VOLUME_CREATED, swarm_network_id
 from tests.docker_engine.swarm_engine import plain_spec
 from tests.stack_support import PROJECT_LABEL, Rig, compose_doc, project_box, seed_stack_row
-from tests.swarm_stack_support import (
-    StackDaemon,
-    shop_file,
-    shop_variables,
-    swarm_services,
-)
+from tests.swarm_stack_support import StackDaemon, shop_file, shop_variables, swarm_services
 from tests.swarm_support import NAMESPACE_LABEL
 
 PROJECT = "Gone"

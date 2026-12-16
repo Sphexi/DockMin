@@ -361,7 +361,7 @@ async def test_a_standard_user_may_open_the_task_of_a_service_they_can_read(
 async def test_on_a_local_socket_manager_every_swarm_write_is_forbidden_to_a_standard_user(
     standard_client: AsyncClient, world: World, swarm_host: SwarmEngine, started_app: FastAPI
 ) -> None:
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment SET type = 'swarm', swarm_state = 'active', "
             "swarm_control_available = 1 WHERE id = ?",

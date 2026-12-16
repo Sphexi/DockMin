@@ -281,7 +281,7 @@ async def real_archive(root: Path, template: Path) -> Path:
     application = create_app(settings)
     clock = Clock()
     async with serving_app(application, settings, template):
-        database, vault = application.state.database, application.state.vault
+        database, vault = application.state.runtime.database, application.state.runtime.vault
         async with database.session() as session:
             repository = CredentialRepository(session, vault)
             seeded: dict[str, int] = {}
@@ -305,7 +305,7 @@ async def real_archive(root: Path, template: Path) -> Path:
                 session,
                 vault,
                 database,
-                application.state.backup_production,
+                application.state.runtime.backup_production,
                 clock,
                 ActivityRecorder(session, clock),
             )

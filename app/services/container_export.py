@@ -22,7 +22,7 @@ from app.db.repositories.clocked import Clock
 from app.docker_engine.archive import ArchiveError
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, EnvironmentUnreachable, NotFound
-from app.docker_engine.models import ContainerInspect, ImageInspect, Network, Volume
+from app.docker_engine.models import ImageInspect, Network, Volume
 from app.logging import get_logger
 from app.self_identity import SelfIdentity, SelfIdentitySource, no_identity
 from app.services.access import ResourceKey
@@ -49,6 +49,7 @@ from app.services.container_export_content import (
     user_defined_network_names,
 )
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.export_archive_writer import ExportArchiveStream, VolumeOpener, VolumeSource
 from app.services.export_build import EnvironmentInput, ExportDescription, prepare_export
 from app.services.export_manifest import (
@@ -376,7 +377,7 @@ class ContainerExportService:
         SelfProtected for dockmin's own container or while its mounts are unknown.
         """
         require_administrator(actor)
-        await self._readable(actor, environment_id, container_id)
+        environment_id = await self._readable(actor, environment_id, container_id)
         self._refuse_protected(environment_id, container_id)
         snapshot = await self._snapshot(actor, environment_id, container_id)
         environment = await self._hosts.environment(environment_id)
@@ -466,7 +467,7 @@ class ContainerExportService:
         if secret_names and passphrase is not None:
             check_passphrase(passphrase)
         try:
-            await self._readable(actor, environment_id, container_id)
+            environment_id = await self._readable(actor, environment_id, container_id)
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
@@ -508,7 +509,7 @@ class ContainerExportService:
     async def _prepare(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         container_id: str,
         expected_digest: str,
         passphrase: str | None,
@@ -637,11 +638,12 @@ class ContainerExportService:
 
     async def _readable(
         self, actor: Principal, environment_id: int, container_id: str
-    ) -> ContainerInspect:
-        await self._authoriser.require_access(
+    ) -> EnvironmentPass:
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "read"
         )
-        return await self._inspector.inspect(environment_id, container_id)
+        await self._inspector.inspect(environment_id, container_id)
+        return environment_id
 
     def _refuse_protected(self, environment_id: int, container_id: str) -> None:
         identity = self._self_identity()
@@ -651,7 +653,7 @@ class ContainerExportService:
             raise SelfProtected(_SELF_CONTAINER)
 
     async def _audited_snapshot(
-        self, actor: Principal, environment_id: int, container_id: str
+        self, actor: Principal, environment_id: EnvironmentPass, container_id: str
     ) -> _Snapshot:
         audit = current_audit()
         try:
@@ -670,7 +672,7 @@ class ContainerExportService:
             raise
 
     async def _snapshot(
-        self, actor: Principal, environment_id: int, container_id: str
+        self, actor: Principal, environment_id: EnvironmentPass, container_id: str
     ) -> _Snapshot:
         context = await self._creation.form_context(actor, environment_id, source_id=container_id)
         inspected = await self._inspector.inspect(environment_id, container_id)
@@ -714,7 +716,7 @@ class ContainerExportService:
             digest=digest,
         )
 
-    async def _network(self, environment_id: int, name: str) -> Network:
+    async def _network(self, environment_id: EnvironmentPass, name: str) -> Network:
         try:
             return await self._inspector.network_named(environment_id, name)
         except ResourceNotFound:
@@ -759,7 +761,7 @@ class ContainerExportService:
         running: int,
     ) -> _Candidate:
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "volume", name), "read"
             )
             volume = await self._inspector.volume(environment_id, name)

@@ -21,6 +21,8 @@ from app.db.repositories.user import UserRepository
 from app.docker_engine.errors import EngineError
 from app.docker_engine.errors import NotFound as EngineNotFound
 from app.logging import get_logger
+from app.services.authorisation import administrator_pass
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.object_inspector import EngineObjectInspector
 
@@ -79,7 +81,7 @@ class ActivityTargets:
             return "unknown"
         if kind == "stack" and await self._stacks.exists_folded(environment_id, target):
             return "present"
-        return await self._host(environment_id, kind, target)
+        return await self._host(administrator_pass(actor, environment_id), kind, target)
 
     async def _row(self, kind: str, row_id: int, event: ActivityEvent) -> Presence:
         created_at: str | None
@@ -107,7 +109,7 @@ class ActivityTargets:
             return "deleted"
         return "present"
 
-    async def _host(self, environment_id: int, kind: str, target: str) -> Presence:
+    async def _host(self, environment_id: EnvironmentPass, kind: str, target: str) -> Presence:
         inspector = self._inspector
         if inspector is None:
             return "unknown"
@@ -119,7 +121,7 @@ class ActivityTargets:
             return "unknown"
         try:
             async with asyncio.timeout(HOST_BUDGET_SECONDS):
-                return await self._read(inspector, environment, kind, target)
+                return await self._read(inspector, environment_id, environment, kind, target)
         except (TimeoutError, ProductError, EngineError, OSError) as error:
             logger.debug(
                 "activity_target_unknown",
@@ -128,9 +130,13 @@ class ActivityTargets:
             return "unknown"
 
     async def _read(
-        self, inspector: EngineObjectInspector, environment: Environment, kind: str, target: str
+        self,
+        inspector: EngineObjectInspector,
+        env: EnvironmentPass,
+        environment: Environment,
+        kind: str,
+        target: str,
     ) -> Presence:
-        env = environment.id
         try:
             match kind:
                 case "container":
@@ -152,7 +158,7 @@ class ActivityTargets:
                 case "secret":
                     await inspector.secret(env, target)
                 case "stack":
-                    return await self._stack(inspector, environment, target)
+                    return await self._stack(inspector, env, environment, target)
                 case _:
                     return "unknown"
         except ResourceNotFound:
@@ -160,7 +166,7 @@ class ActivityTargets:
         return "present"
 
     async def _image(
-        self, inspector: EngineObjectInspector, environment_id: int, target: str
+        self, inspector: EngineObjectInspector, environment_id: EnvironmentPass, target: str
     ) -> None:
         digest = target.removeprefix("sha256:")
         client = await inspector.hosts.client(environment_id)
@@ -172,10 +178,14 @@ class ActivityTargets:
             raise ResourceNotFound("not found")
 
     async def _stack(
-        self, inspector: EngineObjectInspector, environment: Environment, name: str
+        self,
+        inspector: EngineObjectInspector,
+        environment_id: EnvironmentPass,
+        environment: Environment,
+        name: str,
     ) -> Presence:
         key = name.casefold()
-        client = await inspector.hosts.client(environment.id)
+        client = await inspector.hosts.client(environment_id)
         if key in await client.containers.compose_projects():
             return "present"
         if environment.type == "swarm" and key in await client.swarm.stack_namespaces():

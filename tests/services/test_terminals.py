@@ -13,10 +13,10 @@ from app.auth.principal import Principal
 from app.db.repositories.clocked import format_timestamp
 from app.services import terminals
 from app.services.activity import UserActor
-from app.services.assembly import app_container_services
 from app.services.container_restrictions import option_label
 from app.services.object_locks import LockHolder, ObjectKey
 from app.services.terminals import TerminalBridge, TerminalEnd, TerminalSpec, build_spec
+from app.wiring.containers import app_container_services
 from tests.auth_support import ADMIN_SESSION_TOKEN, STANDARD_SESSION_TOKEN
 from tests.container_support import ABSENT, CACHE, DB, JOB, WEB, plant_control
 from tests.docker_engine.container_engine import ContainerEngine
@@ -62,7 +62,7 @@ async def prepare(
     mode: str = "exec",
     form: dict[str, str] | None = None,
 ) -> object:
-    async with app_container_services(app) as services:
+    async with app_container_services(app.state.runtime) as services:
         return await services.terminals.prepare(
             who,
             token,
@@ -90,7 +90,7 @@ async def what_the_standard_user_sees(
     seen: dict[str, tuple[str, str | None]] = {}
     for cid in ids:
         outcome = await attempt(standard_prepare(app, environment_id, cid))
-        async with app_container_services(app) as services:
+        async with app_container_services(app.state.runtime) as services:
             form = await services.terminals.form_context(STANDARD, environment_id, cid, "exec")
         seen[cid] = (outcome, None if form.refusal is None else form.refusal.code)
     return seen
@@ -110,14 +110,14 @@ async def test_a_standard_user_is_refused_a_terminal_in_a_container_using_a_rest
         PLAIN_MEMBER: ("issued", None),
     }
     assert [r for r in shared_host.requests if "/exec" in r.path or "/attach" in r.path] == []
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         assert await activity_rows(db) == []
 
 
 async def test_the_refusal_names_each_option_that_caused_it(
     world: World, restricted_stack: list[str], started_app: FastAPI
 ) -> None:
-    async with app_container_services(started_app) as services:
+    async with app_container_services(started_app.state.runtime) as services:
         forms = {
             cid: await services.terminals.form_context(STANDARD, world.remote_id, cid, "exec")
             for cid in (PRIVILEGED, HOST_PID, ADDED_CAPABILITY, DEVICE)
@@ -177,7 +177,7 @@ async def test_a_terminal_is_refused_to_everyone_who_lacks_write_access_without_
         "write grant on the local socket, attach": "PermissionDenied",
     }
     assert [r for r in shared_host.requests if "/exec" in r.path or "/attach" in r.path] == []
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         assert await activity_rows(db) == []
 
 
@@ -229,7 +229,7 @@ def states(terminal_daemon: TerminalEngine) -> TerminalEngine:
 async def test_a_terminal_is_refused_for_a_container_in_the_wrong_state_or_with_the_wrong_shape(
     world: World, states: TerminalEngine, started_app: FastAPI
 ) -> None:
-    engine = started_app.state.engine
+    engine = started_app.state.runtime.engine
     key = ObjectKey(world.local_id, "container", CONTAINER)
     held = LockHolder(UserActor(ADMIN.user_id), "someone", "stop")
     cases: dict[str, tuple[str, str, str]] = {
@@ -258,7 +258,7 @@ async def test_a_terminal_is_refused_for_a_container_in_the_wrong_state_or_with_
 async def test_the_terminal_form_says_what_is_possible_and_why_not(
     world: World, states: TerminalEngine, started_app: FastAPI
 ) -> None:
-    async with app_container_services(started_app) as services:
+    async with app_container_services(started_app.state.runtime) as services:
         interactive = await services.terminals.form_context(
             ADMIN, world.local_id, CONTAINER, "exec"
         )
@@ -286,14 +286,14 @@ async def test_the_terminal_form_says_what_is_possible_and_why_not(
 async def test_a_second_attach_is_refused_as_busy_without_naming_the_holder(
     world: World, states: TerminalEngine, started_app: FastAPI
 ) -> None:
-    engine = started_app.state.engine
+    engine = started_app.state.runtime.engine
     key = ObjectKey(world.local_id, "container", CONTAINER)
     async with engine.attach_locks.hold(key, LockHolder(UserActor(2), "other-person", "attach")):
         with pytest.raises(Exception) as busy:
             await prepare(
                 started_app, ADMIN, ADMIN_SESSION_TOKEN, world.local_id, CONTAINER, "attach"
             )
-        async with app_container_services(started_app) as services:
+        async with app_container_services(started_app.state.runtime) as services:
             form = await services.terminals.form_context(ADMIN, world.local_id, CONTAINER, "attach")
 
     assert type(busy.value).__name__ == "AttachBusy"
@@ -305,7 +305,7 @@ async def test_a_second_attach_is_refused_as_busy_without_naming_the_holder(
 async def test_a_user_with_every_terminal_slot_taken_is_told_how_many_they_hold(
     world: World, states: TerminalEngine, started_app: FastAPI
 ) -> None:
-    slots = started_app.state.engine.stream_slots
+    slots = started_app.state.runtime.engine.stream_slots
     held = [slots.acquire(ADMIN.user_id, kind="terminal") for _ in range(2)]
 
     with pytest.raises(Exception) as refused:
@@ -323,7 +323,7 @@ def exec_spec(**form: str) -> TerminalSpec:
 async def open_exec(
     app: FastAPI, world: World, spec: TerminalSpec, cid: str = CONTAINER
 ) -> TerminalBridge:
-    async with app_container_services(app) as services:
+    async with app_container_services(app.state.runtime) as services:
         return await services.terminals.open_exec(
             ADMIN, world.local_id, cid, spec, ADMIN_ACCOUNT.token_hash
         )
@@ -370,7 +370,7 @@ async def test_an_exec_session_records_its_start_and_end_with_the_program_never_
     assert SENTINEL not in json.dumps([started, ended])
     assert created["Cmd"][-3:] == ["/bin/sh", "-c", f"{SENTINEL}-argument"]
     assert "Privileged" not in created and "Env" not in created
-    assert started_app.state.engine.stream_slots.open_count == 0
+    assert started_app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def end_after_echo(bridge: TerminalBridge) -> tuple[ScriptedPeer, TerminalEnd]:
@@ -570,7 +570,7 @@ async def test_a_failed_open_records_a_failure_row_with_its_reason_and_leaves_no
         ("failure", "outcome_unknown"),
     ]
     assert await rows_of(started_app, "container_exec_ended") == []
-    assert started_app.state.engine.stream_slots.open_count == 0
+    assert started_app.state.runtime.engine.stream_slots.open_count == 0
     await terminal_daemon.wait_for_no_connections()
 
 
@@ -581,7 +581,7 @@ async def test_an_open_that_a_standard_user_may_not_make_is_refused_again_with_n
     standard = Account(STANDARD, STANDARD_SESSION_TOKEN)
 
     async def opened(cid: str, with_spec: TerminalSpec) -> str:
-        async with app_container_services(started_app) as services:
+        async with app_container_services(started_app.state.runtime) as services:
             return await attempt(
                 services.terminals.open_exec(
                     STANDARD, world.remote_id, cid, with_spec, standard.token_hash
@@ -606,7 +606,7 @@ async def test_an_attach_records_its_rows_and_a_second_attach_is_busy_until_the_
     spec = build_spec({"rows": "30", "cols": "100"}, mode="attach", is_administrator=True)
 
     async def attach() -> TerminalBridge:
-        async with app_container_services(started_app) as services:
+        async with app_container_services(started_app.state.runtime) as services:
             return await services.terminals.open_attach(
                 ADMIN, world.local_id, CONTAINER, spec, ADMIN_ACCOUNT.token_hash
             )
@@ -630,8 +630,8 @@ async def test_an_attach_records_its_rows_and_a_second_attach_is_busy_until_the_
     assert started[0]["detail"] == {"name": "web", "session": first.session_id}
     assert ended[0]["detail"]["end_reason"] == "client_closed"
     assert "exit_code" not in ended[0]["detail"]
-    assert len(started_app.state.engine.attach_locks) == 0
-    assert started_app.state.engine.stream_slots.open_count == 0
+    assert len(started_app.state.runtime.engine.attach_locks) == 0
+    assert started_app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def test_a_ticket_opens_exactly_one_session(
@@ -641,7 +641,7 @@ async def test_a_ticket_opens_exactly_one_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(terminals, "PROCESS_SETTLE_SECONDS", 0.05)
-    async with app_container_services(started_app) as services:
+    async with app_container_services(started_app.state.runtime) as services:
         issued = await services.terminals.prepare(
             ADMIN, ADMIN_SESSION_TOKEN, world.local_id, CONTAINER, "exec", {}
         )
@@ -672,7 +672,7 @@ async def cancel_open_at(
     spec = build_spec({}, mode="attach" if attach else "exec", is_administrator=True)
 
     async def start() -> TerminalBridge:
-        async with app_container_services(app) as services:
+        async with app_container_services(app.state.runtime) as services:
             opener = services.terminals.open_attach if attach else services.terminals.open_exec
             return await opener(ADMIN, world.local_id, CONTAINER, spec, ADMIN_ACCOUNT.token_hash)
 
@@ -727,8 +727,8 @@ async def test_a_cancelled_open_closes_what_opened_and_leaves_an_interrupted_row
     assert [
         (r["result"], r["detail"].get("reason"), r["detail"].get("interrupted")) for r in rows
     ] == [(result, reason, True)]
-    assert started_app.state.engine.stream_slots.open_count == 0
-    assert len(started_app.state.engine.attach_locks) == 0
+    assert started_app.state.runtime.engine.stream_slots.open_count == 0
+    assert len(started_app.state.runtime.engine.attach_locks) == 0
 
 
 async def verdicts(
@@ -737,7 +737,7 @@ async def verdicts(
     scenarios: dict[str, tuple[Account, bool]],
 ) -> dict[str, str]:
     results: dict[str, str] = {}
-    async with app_container_services(app) as services:
+    async with app_container_services(app.state.runtime) as services:
         for label, (account, was_administrator) in scenarios.items():
             try:
                 results[label] = await services.terminals.recheck_access(
@@ -812,7 +812,7 @@ async def last_seen_after_rechecks(
     app: FastAPI, world: World, account: Account, touches: tuple[bool, ...]
 ) -> list[str]:
     seen: list[str] = []
-    async with app_container_services(app) as services:
+    async with app_container_services(app.state.runtime) as services:
         for touch in touches:
             await services.terminals.recheck_access(
                 account.token_hash,
@@ -822,7 +822,7 @@ async def last_seen_after_rechecks(
                 was_administrator=True,
                 touch=touch,
             )
-            async with app.state.database.session() as db:
+            async with app.state.runtime.database.session() as db:
                 row = await db.fetch_one(
                     "SELECT last_seen_at FROM session WHERE id = ?", (account.principal.session_id,)
                 )

@@ -15,6 +15,7 @@ from app.config import Settings
 from app.db import Database
 from app.db.repositories.readiness import schema_is_readable
 from app.logging import get_logger
+from app.runtime import runtime_of
 
 ReadinessCheck = Callable[[], Awaitable[bool]]
 
@@ -93,7 +94,7 @@ async def health() -> dict[str, str]:
     },
 )
 async def ready(request: Request) -> JSONResponse:
-    checks: dict[str, ReadinessCheck] = request.app.state.readiness_checks
+    checks = runtime_of(request).readiness_checks
     names = list(checks)
     outcomes = await asyncio.gather(*(_run(name, checks[name]) for name in names))
     results = {name: "up" if ok else "down" for name, ok in zip(names, outcomes, strict=True)}

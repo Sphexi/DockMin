@@ -10,9 +10,9 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound
 from app.auth.principal import Principal
-from app.services.assembly import Containers
+from app.runtime import runtime_of
 from app.services.image_jobs import ImageJobRegistry, JobView
-from app.services.object_locks import StreamSlots, TooManyStreams
+from app.services.object_locks import TooManyStreams
 from app.web.container_create_routes import Notice, creation_notices
 from app.web.identifiers import PathId
 from app.web.image_helpers import JobId
@@ -20,6 +20,7 @@ from app.web.image_stream_routes import JobResponse, job_frames
 from app.web.navigation import no_store, redirect
 from app.web.object_pages import self_href
 from app.web.templating import render_fragment, render_page, render_partial
+from app.wiring.providers.hosts import Containers
 
 router = APIRouter(
     prefix="/environments/{environment_id}/containers/jobs",
@@ -126,7 +127,7 @@ def _visible_job(
 
 
 def _jobs_of(request: Request) -> ImageJobRegistry:
-    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
+    jobs = runtime_of(request).require_engine().image_jobs
     return jobs
 
 
@@ -193,7 +194,7 @@ async def job_stream(
 ) -> Response:
     """Stream a container job as server-sent events; only its starter or an administrator."""
     jobs = _jobs_of(request)
-    slots: StreamSlots = request.app.state.engine.stream_slots
+    slots = runtime_of(request).require_engine().stream_slots
     await containers.queries.require_visible(actor, environment_id)
     _visible_job(jobs, actor, environment_id, job_id)
     try:

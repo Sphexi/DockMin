@@ -36,7 +36,6 @@ from app.api.stacks import (
 from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.assembly import Stacks, StackServices
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import DEFAULT_PAGE_SIZE, NetworkListTooLarge, VolumeListTooLarge
 from app.services.pull_credentials import CredentialChoice
@@ -50,7 +49,6 @@ from app.services.stack_deploy import (
 )
 from app.services.stack_jobs import TooManyStackJobs
 from app.services.stack_views import MAX_CHOICES
-from app.services.swarm_assembly import Swarm
 from app.services.swarm_stack_outcomes import SwarmStackOutcome
 from app.services.swarm_stack_plan import ImageMove, PlanLine
 from app.services.swarm_stacks import (
@@ -62,6 +60,8 @@ from app.services.swarm_stacks import (
     StackMembers,
     SwarmRedeployConfirmation,
 )
+from app.wiring.providers.hosts import Stacks, Swarm
+from app.wiring.stacks import StackServices
 
 CHOICE_REASONS: Final = frozenset({"credential_choice_required", "credential_unavailable"})
 CONFLICT_REASONS: Final = frozenset({"port_in_use", "container_name_in_use", "network_differs"})

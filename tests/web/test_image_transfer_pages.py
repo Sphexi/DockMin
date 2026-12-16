@@ -36,7 +36,7 @@ MAX_REFERENCES = 25
 @pytest.fixture
 def manifests(world: World) -> ScriptedManifests:
     scripted = ScriptedManifests()
-    world.app.state.registries.manifests = scripted
+    world.app.state.runtime.registries.manifests = scripted
     return scripted
 
 
@@ -54,7 +54,7 @@ def job_of(response: Response) -> str:
 
 
 async def settled(world: World, job_id: str) -> None:
-    await asyncio.wait({world.app.state.engine.image_jobs._jobs[job_id].task})
+    await asyncio.wait({world.app.state.runtime.engine.image_jobs._jobs[job_id].task})
 
 
 async def test_push_offers_each_tag_asks_for_a_set_and_starts_a_job_that_binds_the_reference(
@@ -69,7 +69,7 @@ async def test_push_offers_each_tag_asks_for_a_set_and_starts_a_job_that_binds_t
     foreign = await admin_client.post(
         path, data=csrf_form(admin_client, reference="registry.example.com/other:1")
     )
-    no_jobs_yet = len(world.app.state.engine.image_jobs)
+    no_jobs_yet = len(world.app.state.runtime.engine.image_jobs)
     started = await admin_client.post(
         path, data=csrf_form(admin_client, reference=TARGET, credential_choice=str(second))
     )
@@ -77,7 +77,7 @@ async def test_push_offers_each_tag_asks_for_a_set_and_starts_a_job_that_binds_t
     await settled(world, job_id)
     job = await admin_client.get(started.headers["location"])
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
     assert page.status_code == OK
     assert TARGET in page.text and "Push image" in text_of(page)
@@ -229,7 +229,7 @@ async def test_an_anonymous_check_names_why_the_binding_no_longer_names_a_set(
 ) -> None:
     bound = await make_set(admin_client, world, "alpha")
     await bind(world, bound, TARGET)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, bound)
         await db.execute("UPDATE image_credential_binding SET missing_reason = ?", (reason,))
 

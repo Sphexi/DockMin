@@ -159,7 +159,7 @@ async def test_an_origin_whose_read_outlasts_the_budget_shows_no_second_button(
     container_host: ContainerEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, (SHOP, "compose"))
 
     async def slow(*_: object, **__: object) -> str:

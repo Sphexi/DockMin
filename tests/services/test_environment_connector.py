@@ -15,7 +15,6 @@ from app.docker_engine.probe import ProbeResult, ProbeStatus, Stage
 from app.docker_engine.registry import EngineClientRegistry
 from app.docker_engine.transport import UnixSocketSettings
 from app.services import environment_connector
-from app.services.assembly import EnvironmentServices
 from app.services.environment_connector import (
     MATERIAL_UNAVAILABLE,
     MAX_ARCHITECTURE,
@@ -24,6 +23,7 @@ from app.services.environment_connector import (
     ProbeCoordinator,
     status_record_of,
 )
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import ADMIN, STAMP
 from tests.crypto.helpers import SECOND_KEY, vault_with
 from tests.docker_engine.tls_material import valid_material

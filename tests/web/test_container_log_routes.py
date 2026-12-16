@@ -178,7 +178,7 @@ async def test_an_invalid_query_is_a_plain_text_400_before_the_engine_is_asked(
 async def test_a_full_user_is_refused_with_the_sentence_and_the_engine_is_not_asked(
     admin_client: AsyncClient, world: World, terminal_daemon: TerminalEngine
 ) -> None:
-    slots = world.app.state.engine.stream_slots
+    slots = world.app.state.runtime.engine.stream_slots
     held = [slots.acquire(ADMIN_ID) for _ in range(4)]
     urls = [
         f"{base(world)}{tail}" for tail in ("/logs/stream", "/logs/download", "?tab=logs&recent=1")
@@ -204,7 +204,7 @@ async def test_a_host_that_cannot_deliver_logs_is_reported_as_unavailable_on_eve
     assert stream.text == "event: end\ndata: unavailable\n\n"
     assert (download.status_code, tab.status_code) == (503, 503)
     assert UNAVAILABLE in download.text and UNAVAILABLE in tab.text
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 async def leave_events(
@@ -227,7 +227,7 @@ async def test_leaving_the_page_closes_the_engine_stream_and_leaks_no_task_or_sl
 
     await terminal_daemon.wait_for_no_connections()
     assert "first" in event and "second" in download
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
     assert await leftover_tasks(before) == set()
 
 
@@ -320,7 +320,7 @@ async def test_the_logs_tab_serves_script_and_the_bounded_page_without_it(
     requests = [stream.request.query for stream in terminal_daemon.log_streams]
     assert (requests[0]["follow"], requests[0]["tail"]) == ("false", "100")
     assert requests[1]["tail"] == "1000"
-    assert world.app.state.engine.stream_slots.open_count == 0
+    assert world.app.state.runtime.engine.stream_slots.open_count == 0
 
 
 def records_of(response: Response) -> list[dict[str, object]]:

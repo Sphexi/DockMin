@@ -6,7 +6,8 @@ from fastapi import Request
 
 from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind
-from app.services.assembly import app_stack_services
+from app.runtime import runtime_of
+from app.wiring.stacks import app_stack_services
 
 
 async def stack_links(
@@ -19,5 +20,5 @@ async def stack_links(
     wanted = [(kind, name) for kind, name in refs if kind is not None and name]
     if not wanted:
         return {}
-    async with app_stack_services(request.app) as stacks:
+    async with app_stack_services(runtime_of(request)) as stacks:
         return await stacks.queries.stack_links(actor, environment_id, wanted)

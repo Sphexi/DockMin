@@ -16,7 +16,6 @@ from app.web.security_headers import (
     CONTENT_SECURITY_POLICIES,
     HSTS_VALUE,
     POLICY_STATE_KEY,
-    STARTUP_FAILURE_ATTRIBUTE,
     DockminApp,
     SecurityHeadersMiddleware,
 )
@@ -24,6 +23,7 @@ from tests.auth_support import ADMIN_SESSION_TOKEN, Browsers, csrf_form
 from tests.conftest import DEVELOPMENT_CHECKS_VAR
 from tests.container_support import DB
 from tests.docker_engine.container_engine import ContainerEngine
+from tests.runtime_support import partial_runtime
 from tests.web.environment_support import World
 from tests.web.helpers import inline_code_in
 from tests.web.route_support import fill, get_route_paths
@@ -221,11 +221,13 @@ def failing_lifespan(error: Exception, *, record: bool) -> DockminApp:
     @asynccontextmanager
     async def lifespan(application: Any) -> AsyncIterator[None]:
         if record and isinstance(error, StartupCheckFailed):
-            setattr(application.state, STARTUP_FAILURE_ATTRIBUTE, error)
+            application.state.runtime.startup_failure = error
         raise error
         yield
 
-    return DockminApp(lifespan=lifespan)
+    application = DockminApp(lifespan=lifespan)
+    application.state.runtime = partial_runtime()
+    return application
 
 
 async def test_a_failed_startup_check_is_reported_to_the_server_without_a_message() -> None:
@@ -248,7 +250,7 @@ async def test_a_startup_failure_recorded_once_is_not_hidden_on_the_next_start()
     application = failing_lifespan(StartupCheckFailed("database", "problem", "remedy"), record=True)
     await drive_lifespan(application)
 
-    assert not hasattr(application.state, STARTUP_FAILURE_ATTRIBUTE)
+    assert application.state.runtime.startup_failure is None
 
 
 async def error_statuses(app: FastAPI, browsers: Browsers) -> dict[str, Response]:

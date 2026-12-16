@@ -58,6 +58,7 @@ from app.services.compose_setup import ComposeRuntime, ComposeStatus, build_targ
 from app.services.container_actions import BusyView
 from app.services.container_health import read_health
 from app.services.containers import AccessPanel, build_access_panel, display_name, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.git_authority import setter_role
 from app.services.grantees import GranteeDirectory
 from app.services.guards import require_administrator
@@ -458,10 +459,11 @@ class StackQueryService:
         """Describe the lock holder to a viewer: names only for administrators."""
         return busy_view(busy, viewer, self._locks.now())
 
-    async def require_environment(self, actor: Principal, environment_id: int) -> None:
+    async def require_environment(self, actor: Principal, environment_id: int) -> EnvironmentPass:
         """Raise ResourceNotFound unless the caller may see the environment, and it exists."""
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         await self._hosts.environment(environment_id)
+        return environment_id
 
     async def busy(self, actor: Principal, environment_id: int, name: str) -> BusyView | None:
         """Describe who is operating on the stack now, or None; the caller needs read."""
@@ -484,7 +486,13 @@ class StackQueryService:
         ResourceNotFound for a missing or hidden stack or a malformed name, alike; PermissionDenied
         for a caller who may see it but not at the level, which on a local socket is every write.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        return (await self.reach_stack(actor, environment_id, name, level))[1]
+
+    async def reach_stack(
+        self, actor: Principal, environment_id: int, name: str, level: Level = "read"
+    ) -> tuple[EnvironmentPass, StoredStack]:
+        """Return a pass for the stack's environment with what `require_stack` returns."""
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         await self._hosts.environment(environment_id)
         if STACK_NAME.fullmatch(name) is None:
             raise ResourceNotFound("not found")
@@ -495,7 +503,7 @@ class StackQueryService:
             await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "stack", name), level
             )
-        return row
+        return environment_id, row
 
     async def require_free(self, environment_id: int, name: str, client: EngineClient) -> None:
         """Raise StackNameInUse when any stack, host object or Swarm namespace has the name.
@@ -723,7 +731,7 @@ class StackQueryService:
         project from that list; with `show_dismissed` the list holds only the dismissed projects.
         ValidationFailed keyed `cursor`, `limit`, `sort` or `dir` for a bad page request.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         limit = check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
@@ -890,7 +898,7 @@ class StackQueryService:
 
         Dismissed projects are listed too, each with its dismissal.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         await self._hosts.environment(environment_id)
         return (await self._unmanaged(environment_id, "all"))[0]
@@ -902,7 +910,7 @@ class StackQueryService:
 
         Administrators only.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         await self._hosts.environment(environment_id)
         return await self._unmanaged(environment_id, "active")
@@ -919,7 +927,7 @@ class StackQueryService:
 
     async def _unmanaged(
         self,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         listing: _Listing,
         containers: Sequence[ContainerSummary] | None = None,
     ) -> tuple[tuple[UnmanagedProject, ...], int]:
@@ -978,11 +986,13 @@ class StackQueryService:
         Secret values are opened only when `open_masks` is set and the reader is an
         administrator, and then only to build each secret's mask.
         """
-        stack = await self.require_stack(actor, environment_id, name, "read")
+        environment_id, stack = await self.reach_stack(actor, environment_id, name, "read")
         environment = await self._hosts.environment(environment_id)
         variables = await variable_views(self._stacks, stack.id, actor, open_masks=open_masks)
         declared = await asyncio.to_thread(_declared_services, stack.compose_file)
-        services, hidden, available, members = await self._services(actor, stack, declared)
+        services, hidden, available, members = await self._services(
+            actor, environment_id, stack, declared
+        )
         holder = self._locks.holder_of(stack_key(environment_id, name))
         can_write = await self._may_write(actor, environment_id, name)
         return StackDetail(
@@ -1258,15 +1268,15 @@ class StackQueryService:
         if existing and adopt:
             raise ValueError("a validation is for an existing stack or an adoption, not both")
         if existing:
-            stack = await self.require_stack(actor, environment_id, name, "write")
+            environment_id, stack = await self.reach_stack(actor, environment_id, name, "write")
             if deploy:
                 await require_build_rights(actor, compose_text)
         elif adopt:
-            await self._authoriser.require_environment(actor, environment_id)
+            environment_id = await self._authoriser.require_environment(actor, environment_id)
             require_administrator(actor)
             name = checked_name(name)
         else:
-            await self._authoriser.require_create(actor, environment_id)
+            environment_id = await self._authoriser.require_create(actor, environment_id)
             name = checked_name(name)
         environment = await self._hosts.environment(environment_id)
         cli = await self.ready()
@@ -1288,6 +1298,7 @@ class StackQueryService:
             validated = await self._validator.validate(
                 actor,
                 validation_request(
+                    environment_id=environment_id,
                     environment=environment,
                     client=client,
                     cli=cli,
@@ -1341,7 +1352,7 @@ class StackQueryService:
         container already holds, as (Compose path, sentence), which the redeploy itself would
         refuse; `warnings` holds the rest, including a stored file that could not be checked.
         """
-        stack = await self.require_stack(actor, environment_id, name, "write")
+        environment_id, stack = await self.reach_stack(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(name)
@@ -1360,7 +1371,9 @@ class StackQueryService:
             await self._stored_model_or_none(actor, stack) if check_collisions or building else None
         )
         if check_collisions:
-            conflicts, warnings = await self._stored_collisions(actor, stack, client, model)
+            conflicts, warnings = await self._stored_collisions(
+                actor, environment_id, stack, client, model
+            )
         builds, expected_builds, refused = await self._stored_builds(actor, stack, client, model)
         return RedeployConfirmation(
             environment_id=environment_id,
@@ -1388,7 +1401,7 @@ class StackQueryService:
         self, actor: Principal, environment_id: int, name: str
     ) -> RestartConfirmation:
         """Name the running services a restart stops and starts, and their containers."""
-        stack = await self.require_stack(actor, environment_id, name, "write")
+        environment_id, stack = await self.reach_stack(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(name)
@@ -1425,6 +1438,7 @@ class StackQueryService:
     async def _stored_collisions(
         self,
         actor: Principal,
+        environment_id: EnvironmentPass,
         stack: StoredStack,
         client: EngineClient,
         model: "StoredModel | None",
@@ -1433,7 +1447,7 @@ class StackQueryService:
             return (), (NOT_CHECKED,)
         report = await self._collisions.compose(
             actor,
-            stack.environment_id,
+            environment_id,
             client,
             project=stack.name,
             services=model.resolved.services,
@@ -1483,7 +1497,7 @@ class StackQueryService:
         self, actor: Principal, environment_id: int, name: str, *, volumes: bool = False
     ) -> RemoveConfirmation:
         """Name what a remove takes away; the volumes page also checks each volume."""
-        stack = await self.require_stack(actor, environment_id, name, "write")
+        environment_id, stack = await self.reach_stack(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(name)
@@ -1500,7 +1514,7 @@ class StackQueryService:
         networks = tuple(sorted(n.name for n in project_networks))
         plan = VolumePlan((), (), volumes_digest(()), 0)
         if volumes:
-            plan = await self.plan_volumes(actor, stack, client=client)
+            plan = await self.plan_volumes(actor, environment_id, stack, client=client)
         return RemoveConfirmation(
             environment_id=environment_id,
             environment_name=environment.name,
@@ -1526,7 +1540,7 @@ class StackQueryService:
         self, actor: Principal, environment_id: int, name: str
     ) -> ForgetConfirmation:
         """Describe what forgetting leaves behind; administrators only."""
-        stack = await self.require_stack(actor, environment_id, name, "write")
+        environment_id, stack = await self.reach_stack(actor, environment_id, name, "write")
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         key = canonical_stack_key(name)
@@ -1561,7 +1575,12 @@ class StackQueryService:
         return sum(1 for c in containers if c.id not in writable)
 
     async def plan_volumes(
-        self, actor: Principal, stack: StoredStack, *, client: EngineClient
+        self,
+        actor: Principal,
+        environment_id: EnvironmentPass,
+        stack: StoredStack,
+        *,
+        client: EngineClient,
     ) -> "VolumePlan":
         """Classify the project's volumes for a remove with volumes.
 
@@ -1573,7 +1592,7 @@ class StackQueryService:
         entries: list[RemoveVolume] = []
         for volume_name in scan(resolved, default_runtime=None).project_volumes:
             try:
-                volume = await self._inspector.volume(stack.environment_id, volume_name)
+                volume = await self._inspector.volume(environment_id, volume_name)
             except ResourceNotFound:
                 continue
             except ObjectTooLarge:
@@ -1661,7 +1680,7 @@ class StackQueryService:
         return True
 
     async def _stale(
-        self, environment_id: int, members: Sequence[ContainerSummary]
+        self, environment_id: EnvironmentPass, members: Sequence[ContainerSummary]
     ) -> dict[str, StaleNetwork]:
         try:
             client = await self._hosts.client(environment_id)
@@ -1669,16 +1688,19 @@ class StackQueryService:
         except (EnvironmentUnavailable, EngineError):
             return {}
 
-    async def _health(self, environment_id: int) -> dict[str, str]:
+    async def _health(self, environment_id: EnvironmentPass) -> dict[str, str]:
         try:
             return await read_health(await self._hosts.client(environment_id))
         except (EnvironmentUnavailable, EngineError):
             return {}
 
     async def _services(
-        self, actor: Principal, stack: StoredStack, declared: Mapping[str, str | None]
+        self,
+        actor: Principal,
+        environment_id: EnvironmentPass,
+        stack: StoredStack,
+        declared: Mapping[str, str | None],
     ) -> tuple[tuple[ServiceView, ...], int, bool, list[ContainerSummary]]:
-        environment_id = stack.environment_id
         key = canonical_stack_key(stack.name)
         members: list[ContainerSummary] = []
         available = True
@@ -1757,6 +1779,7 @@ def _unreadable_files() -> StackRejected:
 
 def validation_request(
     *,
+    environment_id: EnvironmentPass,
     environment: Environment,
     client: EngineClient,
     cli: ComposeCli,
@@ -1772,6 +1795,7 @@ def validation_request(
     builds: BuildInputs | None = None,
 ) -> ValidationRequest:
     return ValidationRequest(
+        environment_id=environment_id,
         environment=environment,
         client=client,
         cli=cli,

@@ -62,17 +62,17 @@ class Aimed:
 
 async def aim_at(application: FastAPI, bucket: RemoteBucket) -> Aimed:
     coordinator = RestoreCoordinator(
-        gate=application.state.restore_gate,
-        production=application.state.backup_production,
-        data_dir=application.state.settings.data_dir,
-        runtime=partial(_restore_runtime, application),
+        gate=application.state.runtime.restore_gate,
+        production=application.state.runtime.backup_production,
+        data_dir=application.state.runtime.settings.data_dir,
+        runtime=partial(_restore_runtime, application.state.runtime),
         stop_runtime=partial(stop_runtime, application),
         start_runtime=partial(start_runtime, application),
-        clock=lambda: application.state.auth.clock(),
+        clock=lambda: application.state.runtime.auth.clock(),
         transport=httpx.MockTransport(bucket),
     )
-    application.state.restore = coordinator
-    async with application.state.database.session() as session:
+    application.state.runtime.restore = coordinator
+    async with application.state.runtime.database.session() as session:
         await session.execute(
             "INSERT INTO object_storage_target (name, endpoint_url, region, bucket, access_key_id, "
             "secret_access_key_ciphertext, use_path_style, verify_tls, ca_bundle, backup_prefix, "
@@ -84,7 +84,7 @@ async def aim_at(application: FastAPI, bucket: RemoteBucket) -> Aimed:
         row = await session.fetch_one("SELECT max(id) AS id FROM object_storage_target")
         assert row is not None
         target_id = int(row["id"])
-        sealed = application.state.vault.seal(
+        sealed = application.state.runtime.vault.seal(
             SECRET,
             SecretLocation("object_storage_target", "secret_access_key_ciphertext", target_id),
         )
@@ -101,7 +101,7 @@ async def record_comparison(
     digests = {"same": archive.sha, "other": OTHER_SHA}
     if recorded is None:
         return
-    async with application.state.database.session() as session:
+    async with application.state.runtime.database.session() as session:
         await session.execute(
             "INSERT INTO backup_record (origin, object_storage_target_id, created_at, size_bytes, "
             "key_version, key_fingerprint, destination_key, archive_sha256, schema_version, "

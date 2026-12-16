@@ -12,12 +12,8 @@ from app.auth.principal import Principal
 from app.db.repositories.clocked import format_timestamp
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.image_binding import ImageBindingRepository
-from app.db.repositories.image_update_status import (
-    ImageUpdateStatusRepository,
-    StoredUpdateStatus,
-)
+from app.db.repositories.image_update_status import ImageUpdateStatusRepository, StoredUpdateStatus
 from app.registry_client.manifests import ManifestCheckKind
-from app.services.assembly import build_host_clients, build_registry_resolver
 from app.services.image_updates import (
     BUSY_REASON,
     MAX_CHECK_REFERENCES,
@@ -30,8 +26,11 @@ from app.services.image_updates import (
 )
 from app.services.object_inspector import EnvironmentUnavailable
 from app.services.registry_resolution import CredentialSetUnavailable
+from app.wiring.access import build_host_clients
+from app.wiring.registries import build_registry_resolver
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.auth_support import STANDARD_ID
+from tests.environment_passes import passed
 from tests.image_support import (
     REFERENCE,
     REFERENCE_KEY,
@@ -101,7 +100,7 @@ async def check(
     references: list[str] | None = None,
     who: Principal | None = ADMIN,
 ) -> list[UpdateStatus]:
-    return list(await service.check(who, ENV_A, references or [REFERENCE]))
+    return list(await service.check(who, passed(ENV_A), references or [REFERENCE]))
 
 
 async def test_a_bound_reference_whose_registry_digest_is_the_local_one_is_up_to_date(
@@ -748,7 +747,7 @@ async def test_a_refusal_by_the_automation_gate_is_unknown_and_never_stored(
         asked.append(bound)
         raise CredentialSetUnavailable("not_granted_user")
 
-    [status] = await service.check(None, ENV_A, [REFERENCE], authorise_set=refuse)
+    [status] = await service.check(None, passed(ENV_A), [REFERENCE], authorise_set=refuse)
 
     assert (status.state, status.reason) == ("unknown", "credential_not_available")
     assert asked == [set_id]

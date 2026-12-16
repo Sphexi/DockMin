@@ -5,8 +5,7 @@ import binascii
 import hashlib
 import hmac
 import json
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -15,6 +14,7 @@ from starlette.responses import Response
 
 from app.auth.sessions import session_cookie_name
 from app.config import Settings
+from app.runtime import runtime_of
 
 type FlashLevel = Literal["info", "ok", "warn", "danger"]
 
@@ -44,18 +44,15 @@ class Flash:
 
 
 def _key(request: Request) -> bytes | None:
-    key: bytes | None = getattr(request.app.state, "flash_key", None)
-    return key
+    return runtime_of(request).flash_key
 
 
 def _settings(request: Request) -> Settings:
-    settings: Settings = request.app.state.settings
-    return settings
+    return runtime_of(request).settings
 
 
 def _clock(request: Request) -> float:
-    clock: Callable[[], float] = getattr(request.app.state, "flash_clock", time.time)
-    return clock()
+    return runtime_of(request).flash_clock()
 
 
 def flash_cookie_name(settings: Settings) -> str:

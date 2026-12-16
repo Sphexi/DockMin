@@ -123,7 +123,7 @@ async def test_no_response_log_event_or_snapshot_contains_a_line_of_the_uploaded
 
     responses = scanned | posted | api
     leaking = [name for name, r in responses.items() if any(line in r.text for line in markers)]
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         events = await db.fetch_limited("SELECT detail FROM activity_event", (), limit=1000)
         snapshots = await db.fetch_limited("SELECT * FROM environment_snapshot", (), limit=100)
         stored = await db.fetch_limited(
@@ -132,7 +132,7 @@ async def test_no_response_log_event_or_snapshot_contains_a_line_of_the_uploaded
             limit=10,
         )
         revealed = await EnvironmentTlsRepository(
-            db, started_app.state.vault, started_app.state.auth.clock
+            db, started_app.state.runtime.vault, started_app.state.runtime.auth.clock
         ).reveal_client_key(new_id)
     stored_text = " ".join(str(tuple(row)) for row in stored)
 

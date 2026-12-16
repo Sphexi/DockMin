@@ -32,7 +32,6 @@ from app.services.containers import LabelView
 from app.services.host_objects import DEFAULT_PAGE_SIZE
 from app.services.object_inspector import SWARM_OBJECT_ID
 from app.services.swarm import NodeRow, TaskView
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_configs import (
     ConfigDetail,
     ObjectDetail,
@@ -52,6 +51,8 @@ from app.services.swarm_service_views import (
     ServiceRefused,
     ServiceRow,
 )
+from app.wiring.providers.hosts import Swarm
+from app.wiring.swarm import SwarmServices
 
 MAX_COUNTER: Final = 2**63 - 1
 

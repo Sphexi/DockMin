@@ -78,7 +78,9 @@ async def test_the_correct_password_is_refused_once_a_burst_has_locked_the_accou
 async def test_a_saturated_hashing_queue_answers_503_refunds_the_attempt_and_records_it(
     started_app: FastAPI, browsers: Browsers
 ) -> None:
-    started_app.state.auth.registry.register(BUSY_PROVIDER, lambda _context: _SaturatedProvider())
+    started_app.state.runtime.auth.registry.register(
+        BUSY_PROVIDER, lambda _context: _SaturatedProvider()
+    )
     client = browsers.open()
 
     refused = await asyncio.gather(
@@ -95,7 +97,9 @@ async def test_a_saturated_hashing_queue_answers_503_refunds_the_attempt_and_rec
 async def test_a_correct_login_succeeds_straight_after_the_queue_refused_a_burst(
     started_app: FastAPI, browsers: Browsers
 ) -> None:
-    started_app.state.auth.registry.register(BUSY_PROVIDER, lambda _context: _SaturatedProvider())
+    started_app.state.runtime.auth.registry.register(
+        BUSY_PROVIDER, lambda _context: _SaturatedProvider()
+    )
     client = browsers.open()
     await asyncio.gather(
         *(_submit(client, WRONG_PASSWORD, BUSY_PROVIDER) for _ in range(MAX_LOGIN_FAILURES + 2))

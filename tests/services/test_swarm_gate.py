@@ -11,14 +11,13 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.errors import EngineError
 from app.services.container_logs import LogQuery
 from app.services.object_inspector import EnvironmentUnavailable, SwarmUnavailable
-from app.services.swarm_gate import require_swarm, swarm_unavailable_from
+from app.services.swarm_gate import require_swarm, require_swarm_type, swarm_unavailable_from
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.auth_support import STANDARD_ID
-from tests.automation_support import authority_context
 from tests.docker_engine.swarm_engine import MANAGER, WORKER
+from tests.environment_passes import passed
 from tests.services.conftest import SwarmRig
 from tests.swarm_support import MISSING_ID
-from tests.updater_support import UPDATER
 
 FORM = {"name": "web", "image": "busybox:latest"}
 PLAIN_NAME_FORM = {"name": "c", "content": "x"}
@@ -177,7 +176,7 @@ async def test_the_inspector_maps_a_503_on_a_swarm_object_read_the_same_way(
     swarm.host.outage = {"services"}
 
     with pytest.raises(SwarmUnavailable):
-        await swarm.inspector.service(ENV_A, service_id)
+        await swarm.inspector.service(passed(ENV_A), service_id)
 
     assert swarm.poker.poked == [ENV_A]
     assert MANAGER in swarm.host.nodes
@@ -190,25 +189,22 @@ class SpyAuthoriser:
         self._real = real
         self.gated: list[int] = []
 
-    async def require_environment(self, principal: Principal, environment_id: int) -> None:
+    async def require_environment(self, principal: Principal, environment_id: int) -> Any:
         self.gated.append(environment_id)
-        await self._real.require_environment(principal, environment_id)
+        return await self._real.require_environment(principal, environment_id)
 
 
 async def test_an_automation_run_is_not_asked_for_the_environment_gate_but_a_user_is(
     swarm: SwarmRig,
 ) -> None:
-    context = await authority_context(
-        swarm.db, swarm.clock, swarm.engine.locks, environment_id=ENV_A, subsystem=UPDATER
-    )
     spy = SpyAuthoriser(swarm.access.authoriser)
     hosts = swarm.inspector.hosts
 
-    run = await require_swarm(spy, hosts, context.authority(), ENV_A)  # type: ignore[arg-type]
+    await require_swarm_type(hosts, ENV_A)
     gated_for_run = list(spy.gated)
     user = await require_swarm(spy, hosts, STANDARD, ENV_A)  # type: ignore[arg-type]
 
-    assert (run.type, user.type) == ("swarm", "swarm")
+    assert user == ENV_A
     assert gated_for_run == [] and spy.gated == [ENV_A]
 
 
@@ -217,16 +213,8 @@ async def test_an_automation_run_is_still_refused_an_environment_that_is_not_a_m
 ) -> None:
     await swarm.db.execute("UPDATE environment SET type = 'standalone' WHERE id = ?", (ENV_A,))
     swarm.fresh()
-    context = await authority_context(
-        swarm.db, swarm.clock, swarm.engine.locks, environment_id=ENV_A, subsystem=UPDATER
-    )
 
     with pytest.raises(ResourceNotFound):
-        await require_swarm(
-            swarm.access.authoriser,
-            swarm.inspector.hosts,
-            context.authority(),
-            ENV_A,
-        )
+        await require_swarm_type(swarm.inspector.hosts, ENV_A)
 
     assert swarm.host.requests == []

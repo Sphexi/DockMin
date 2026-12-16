@@ -70,6 +70,7 @@ from app.services.container_review import container_document, image_document
 from app.services.container_spec import USER_PATTERN
 from app.services.container_stats import ContainerNotRunning
 from app.services.containers import display_name, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import (
     ContainerTooLarge,
     EngineObjectInspector,
@@ -1179,7 +1180,7 @@ class TerminalService:
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
         key = ResourceKey(environment_id, "container", container_id)
-        await self._authoriser.require_access(actor, key, "write")
+        environment_id = await self._authoriser.require_access(actor, key, "write")
         await self._inspector.inspect(environment_id, container_id)
 
     async def form_context(
@@ -1649,12 +1650,14 @@ class TerminalService:
     ) -> _Evaluation:
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "container", container_id), "write"
         )
         return await self._load(actor, environment_id, container_id)
 
-    async def _load(self, actor: Principal, environment_id: int, container_id: str) -> _Evaluation:
+    async def _load(
+        self, actor: Principal, environment_id: EnvironmentPass, container_id: str
+    ) -> _Evaluation:
         environment = await self._hosts.environment(environment_id)
         inspected = await self._inspector.inspect(environment_id, container_id)
         client = await self._hosts.client(environment_id)
@@ -1706,7 +1709,7 @@ class TerminalService:
         if not is_canonical_id("container", container_id):
             raise ResourceNotFound("not found")
         try:
-            await self._authoriser.require_access(
+            environment_id = await self._authoriser.require_access(
                 actor, ResourceKey(environment_id, "container", container_id), "write"
             )
         except (EnvironmentUnavailable, ContainerTooLarge):

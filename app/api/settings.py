@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.api.openapi_metadata import ApiRouter, Role, error_response, operation
 from app.auth.dependencies import get_runtime
-from app.config import Settings
+from app.runtime import runtime_of
 
 router = ApiRouter(prefix="/api/settings", tags=["settings"])
 
@@ -35,7 +35,7 @@ class PublicSettings(BaseModel):
     },
 )
 async def public_settings(request: Request) -> PublicSettings:
-    settings: Settings = request.app.state.settings
+    settings = runtime_of(request).settings
     runtime = get_runtime(request)
     methods = runtime.registry.names()
     if runtime.platform is not None:

@@ -8,12 +8,8 @@ from app.auth.errors import PermissionDenied
 from app.db.repositories.activity_event import Outcome
 from app.db.repositories.resource_control import ResourceControlRepository, ResourceType
 from app.services.activity import UserActor
-from app.services.volume_backfill import (
-    BackfillChanged,
-    BackfillPlan,
-    VolumeBackfillService,
-    build_volume_backfill,
-)
+from app.services.volume_backfill import BackfillChanged, BackfillPlan, VolumeBackfillService
+from app.wiring.volumes import build_volume_backfill
 from tests.access_support import (
     ADMIN,
     ENV_A,

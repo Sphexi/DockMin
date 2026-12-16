@@ -9,17 +9,8 @@ from app.auth.dependencies import CurrentUser
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.services.activity_log import ActivityLogService
-from app.services.assembly import (
-    ActivityLog,
-    Environments,
-    Jobs,
-    JobServices,
-    Stacks,
-    StackServices,
-)
 from app.services.automation_rules import PanelRules
 from app.services.containers import AccessPanel
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_stacks import ManagedStackDetail
 from app.web.activity_routes import (
     ACCESS_ACTIVITY,
@@ -56,13 +47,13 @@ from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_log_routes import LOGS_TAB, logs_status, logs_tab_context
 from app.web.stack_pages import DISMISSED_PAGE, DISMISSED_PARAM
 from app.web.stack_routes import compose_notice
-from app.web.swarm_routes import (
-    UNAVAILABLE,
-    Namespace,
-    swarm_path,
-    swarm_router,
-)
+from app.web.swarm_routes import UNAVAILABLE, Namespace, swarm_path, swarm_router
 from app.web.templating import is_htmx_request
+from app.wiring.automation import JobServices
+from app.wiring.providers.hosts import Environments, Stacks, Swarm
+from app.wiring.providers.instance import ActivityLog, Jobs
+from app.wiring.stacks import StackServices
+from app.wiring.swarm import SwarmServices
 
 STACK_TABS: Final = ("overview", "logs", "access")
 MANAGED_TABS: Final = ("overview", "file", "variables", "files", "logs", "automation", "access")

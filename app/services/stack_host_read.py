@@ -145,7 +145,7 @@ class StackHostReader:
 
         The unavailable and list-too-large errors rather than a partial answer.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -187,7 +187,7 @@ class StackHostReader:
         """
         audit = current_audit()
         with named_reasons():
-            await self._authoriser.require_environment(actor, environment_id)
+            environment_id = await self._authoriser.require_environment(actor, environment_id)
             require_administrator(actor)
             await self._hosts.environment(environment_id)
             name = checked_name(project)
@@ -291,7 +291,9 @@ class StackHostReader:
         """Reconstruct an unmanaged namespace's file from the cluster's specs; nothing changes."""
         audit = current_audit()
         with named_reasons():
-            await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+            environment_id = await require_swarm(
+                self._authoriser, self._hosts, actor, environment_id
+            )
             require_administrator(actor)
             name = _checked_namespace(namespace)
             audit.target_id = name

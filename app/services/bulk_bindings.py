@@ -109,7 +109,7 @@ class BulkBindingService:
         full. Pinned references, images with no recorded digest, and references at an address
         with no granted credential set are listed, not checked.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -218,7 +218,7 @@ class BulkBindingService:
         of its registry applies; a binding the write refuses is reported and the others proceed.
         EnvironmentUnavailable, with the review kept, when the host's images cannot be read.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         review = self._reviews.get(token, actor.user_id, environment_id)
         if review is None:

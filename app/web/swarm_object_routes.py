@@ -12,12 +12,8 @@ from app.auth.dependencies import CurrentUser
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.assembly import Environments
-from app.services.host_objects import (
-    DEFAULT_PAGE_SIZE,
-)
+from app.services.host_objects import DEFAULT_PAGE_SIZE
 from app.services.object_locks import ObjectBusy
-from app.services.swarm_assembly import Swarm, SwarmServices
 from app.services.swarm_configs import (
     CONTENT_FIELD,
     MAX_CONFIG_BYTES,
@@ -85,6 +81,8 @@ from app.web.swarm_routes import (
     whole_number,
 )
 from app.web.templating import is_htmx_request
+from app.wiring.providers.hosts import Environments, Swarm
+from app.wiring.swarm import SwarmServices
 
 OBJECT_TABS: Final = ("overview", "access")
 OBJECT_PLURALS: Final[Mapping[str, str]] = {"config": "configs", "secret": "secrets"}

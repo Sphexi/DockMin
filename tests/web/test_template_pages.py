@@ -95,8 +95,8 @@ def vpnbox() -> dict[str, Any]:
 
 
 async def seed(app: FastAPI, name: str, kind: str, document: bytes, *, enabled: bool = True) -> int:
-    clock = app.state.auth.clock
-    database: Database = app.state.database
+    clock = app.state.runtime.auth.clock
+    database: Database = app.state.runtime.database
     async with database.session() as db:
         service = TemplateCatalogueService(
             db, clock, ActivityRecorder(db, clock), fetcher=ScriptedFetcher(document)
@@ -109,7 +109,7 @@ async def seed(app: FastAPI, name: str, kind: str, document: bytes, *, enabled: 
 
 
 async def audited_detail(app: FastAPI, action: str) -> dict[str, Any]:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT detail FROM activity_event WHERE action = ?", (action,), limit=5
         )
@@ -556,7 +556,7 @@ SWARM_STATEMENT = "A Swarm stack may run on nodes of other architectures."
 async def set_environment(
     app: FastAPI, environment_id: int, *, architecture: str | None, kind: str = "standalone"
 ) -> None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment SET engine_architecture = ?, type = ? WHERE id = ?",
             (architecture, kind, environment_id),

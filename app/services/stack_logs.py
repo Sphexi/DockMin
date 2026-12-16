@@ -64,6 +64,7 @@ from app.services.container_logs import (
 )
 from app.services.container_stats import KEEP_ALIVE, KeepAlive, StreamEnd
 from app.services.containers import display_name
+from app.services.environment_pass import EnvironmentPass
 from app.services.host_objects import permitted_container_ids
 from app.services.log_lines import LogLine, LogLineSplitter
 from app.services.log_ndjson import (
@@ -921,7 +922,9 @@ class StackLogService:
         self, actor: Principal, environment_id: int, stack: str, services: Collection[str] = ()
     ) -> StackLogMembers:
         """Return what the Compose stack's log view covers, reading no logs."""
-        stored = await self._stacks.require_stack(actor, environment_id, stack, "read")
+        environment_id, stored = await self._stacks.reach_stack(
+            actor, environment_id, stack, "read"
+        )
         plan = await self._compose_plan(actor, environment_id, stored, services, resolve=False)
         return plan.info
 
@@ -929,7 +932,7 @@ class StackLogService:
         self, actor: Principal, environment_id: int, namespace: str, services: Collection[str] = ()
     ) -> StackLogMembers:
         """Return what the Swarm stack's log view covers, reading no logs."""
-        await self._swarm_gate(actor, environment_id, namespace)
+        environment_id = await self._swarm_gate(actor, environment_id, namespace)
         plan = await self._swarm_plan(actor, environment_id, namespace, services, resolve=False)
         return plan.info
 
@@ -948,7 +951,9 @@ class StackLogService:
         The history is at most 500 lines per member; a reconnecting browser's Last-Event-ID, or
         `after`, resumes every member after the nanosecond timestamp it names and drops it.
         """
-        stored = await self._stacks.require_stack(actor, environment_id, stack, "read")
+        environment_id, stored = await self._stacks.reach_stack(
+            actor, environment_id, stack, "read"
+        )
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._compose_plan(actor, environment_id, stored, services)
@@ -966,7 +971,7 @@ class StackLogService:
         after: str | None = None,
     ) -> StackLogStream:
         """Open the merged live log of a Swarm stack; the caller must close the stream."""
-        await self._swarm_gate(actor, environment_id, namespace)
+        environment_id = await self._swarm_gate(actor, environment_id, namespace)
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._swarm_plan(actor, environment_id, namespace, services)
@@ -982,7 +987,9 @@ class StackLogService:
         services: Collection[str] = (),
     ) -> StackLogDownload:
         """Prepare a capped download of a Compose stack's merged logs; the caller must close it."""
-        stored = await self._stacks.require_stack(actor, environment_id, stack, "read")
+        environment_id, stored = await self._stacks.reach_stack(
+            actor, environment_id, stack, "read"
+        )
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._compose_plan(actor, environment_id, stored, services)
@@ -998,7 +1005,7 @@ class StackLogService:
         services: Collection[str] = (),
     ) -> StackLogDownload:
         """Prepare a capped download of a Swarm stack's merged logs; the caller must close it."""
-        await self._swarm_gate(actor, environment_id, namespace)
+        environment_id = await self._swarm_gate(actor, environment_id, namespace)
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._swarm_plan(actor, environment_id, namespace, services)
@@ -1014,7 +1021,9 @@ class StackLogService:
         services: Collection[str] = (),
     ) -> StackLogTail:
         """Read the newest merged lines of a Compose stack for a page without scripting."""
-        stored = await self._stacks.require_stack(actor, environment_id, stack, "read")
+        environment_id, stored = await self._stacks.reach_stack(
+            actor, environment_id, stack, "read"
+        )
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._compose_plan(actor, environment_id, stored, services)
@@ -1030,7 +1039,7 @@ class StackLogService:
         services: Collection[str] = (),
     ) -> StackLogTail:
         """Read the newest merged lines of a Swarm stack for a page without scripting."""
-        await self._swarm_gate(actor, environment_id, namespace)
+        environment_id = await self._swarm_gate(actor, environment_id, namespace)
         slot = self._claim(actor, environment_id)
         plan = await self._guarded(
             slot, self._swarm_plan(actor, environment_id, namespace, services)
@@ -1142,7 +1151,7 @@ class StackLogService:
     async def _compose_plan(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         stack: StoredStack,
         services: Collection[str],
         *,
@@ -1180,7 +1189,7 @@ class StackLogService:
         return _Plan(tuple(members), info)
 
     async def _compose_members(
-        self, environment_id: int, client: EngineClient, shown: Sequence[_Candidate]
+        self, environment_id: EnvironmentPass, client: EngineClient, shown: Sequence[_Candidate]
     ) -> tuple[list[_Member], int]:
         inspected = await asyncio.gather(
             *(self._inspector.inspect(environment_id, c.container.id) for c in shown),
@@ -1226,18 +1235,20 @@ class StackLogService:
             raise failure
         return members, unreadable
 
-    async def _swarm_gate(self, actor: Principal, environment_id: int, namespace: str) -> None:
+    async def _swarm_gate(
+        self, actor: Principal, environment_id: int, namespace: str
+    ) -> EnvironmentPass:
         await require_swarm(self._authoriser, self._hosts, actor, environment_id)
         if NAMESPACE_ROUTE.fullmatch(namespace) is None:
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        return await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "stack", namespace), "read"
         )
 
     async def _swarm_plan(
         self,
         actor: Principal,
-        environment_id: int,
+        environment_id: EnvironmentPass,
         namespace: str,
         services: Collection[str],
         *,

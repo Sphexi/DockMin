@@ -7,7 +7,7 @@ from app.db.engine import Session
 from app.db.repositories.setting import SettingRepository
 from app.services.access import ResourceKey
 from app.services.access_policy import UNCONTROLLED_DEFAULT_KEY, UncontrolledDefault
-from app.services.assembly import AccessServices
+from app.wiring.access import AccessServices
 from tests.access_support import ADMIN, STANDARD, FakeInspector, ListedObject, container_key
 from tests.auth_support import FakeClock
 

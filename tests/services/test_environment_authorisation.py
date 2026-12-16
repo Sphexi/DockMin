@@ -12,7 +12,8 @@ from app.db.repositories.environment_access import (
     environment_visible_clause,
 )
 from app.services.access import Reason, ResourceKey
-from app.services.assembly import AccessServices, EnvironmentServices
+from app.wiring.access import AccessServices
+from app.wiring.environments import EnvironmentServices
 from tests.access_support import (
     ADMIN,
     ENV_A,

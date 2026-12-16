@@ -33,6 +33,7 @@ from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeStatus
 from app.services.container_actions import BusyView
 from app.services.containers import AccessPanel, short_id
+from app.services.environment_pass import EnvironmentPass
 from app.services.guards import require_administrator
 from app.services.host_objects import (
     DEFAULT_PAGE_SIZE,
@@ -725,7 +726,8 @@ class SwarmStackQueries:
         if len(needle) > MAX_QUERY:
             raise ValidationFailed({"q": f"Search for at most {MAX_QUERY} characters."})
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         groups = await self._visible_groups(actor, environment_id)
         managed = await self._managed(actor, environment_id, needle)
         twins = await self._compose_twins(actor, environment_id)
@@ -815,7 +817,8 @@ class SwarmStackQueries:
         self, actor: Principal, environment_id: int, namespace: str
     ) -> NamespaceDetail:
         """Return one namespace; ResourceNotFound when it does not exist or is not visible."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         group = await self._group(actor, environment_id, namespace)
         visible = await self._members_of(actor, environment_id, group)
         key = canonical_stack_key(group.name)
@@ -874,7 +877,8 @@ class SwarmStackQueries:
         stack exists and the caller may not see it. Secret values are opened only when
         `open_masks` is set and the caller is an administrator, and then only to build masks.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         if NAMESPACE_ROUTE.fullmatch(namespace) is None:
             raise ResourceNotFound("not found")
         row = await self._rows.get_folded(environment_id, namespace)
@@ -950,7 +954,8 @@ class SwarmStackQueries:
         self, actor: Principal, environment_id: int, namespace: str
     ) -> SwarmFilesPanel:
         """Return the Files tab: each file with its uses, plain content shown to any reader."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "read")
         return SwarmFilesPanel(
             environment_id=environment_id,
@@ -969,7 +974,8 @@ class SwarmStackQueries:
 
         Write holders only. ResourceNotFound for a name outside the grammar or no such file.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         return SwarmFileForm(
             environment_id=environment_id,
@@ -984,7 +990,8 @@ class SwarmStackQueries:
         self, actor: Principal, environment_id: int, namespace: str, file: str
     ) -> SwarmFileRemoveConfirmation:
         """Name the file a remove deletes and where it is still used; write holders only."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         view = await self._file(stack, file)
         return SwarmFileRemoveConfirmation(
@@ -1001,7 +1008,8 @@ class SwarmStackQueries:
         """Describe the create form; ResourceNotFound or PermissionDenied for a non-creator."""
         from app.services.stack_views import CreateContext
 
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         await self._authoriser.require_create(actor, environment_id)
         status = self._planner.compose_status()
         return CreateContext(
@@ -1017,7 +1025,8 @@ class SwarmStackQueries:
         self, actor: Principal, environment_id: int, namespace: str
     ) -> SwarmStackEdit:
         """Return what the editor starts from; write holders only."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         return SwarmStackEdit(
             stack=_managed_of(stack),
@@ -1036,7 +1045,8 @@ class SwarmStackQueries:
         ResourceNotFound when the host has no such namespace, a managed stack or a Compose stack
         already covers it, or its name is outside the stack grammar.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         require_administrator(actor)
         if NAMESPACE_ROUTE.fullmatch(namespace) is None:
             raise ResourceNotFound("not found")
@@ -1077,7 +1087,8 @@ class SwarmStackQueries:
         `check_collisions` a published port that another service holds raises StackRejected, and
         the rest, including ports on the manager's containers, are `warnings`.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         plan = await self._planner.deploy_plan(
             actor,
@@ -1135,7 +1146,8 @@ class SwarmStackQueries:
 
         A standard user sees the members they may see by name and the rest counted.
         """
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(stack.name)
@@ -1189,7 +1201,8 @@ class SwarmStackQueries:
         self, actor: Principal, environment_id: int, namespace: str
     ) -> SwarmForgetConfirmation:
         """Describe what forgetting leaves behind; administrators only."""
-        environment = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
+        environment = await self._hosts.environment(environment_id)
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         require_administrator(actor)
         count = 0
@@ -1261,7 +1274,7 @@ class SwarmStackQueries:
         """
         if NAMESPACE_ROUTE.fullmatch(namespace) is None:
             raise ResourceNotFound("not found")
-        await self._authoriser.require_access(
+        environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "stack", namespace), "read"
         )
         groups = await self._read_groups(environment_id)
@@ -1274,11 +1287,13 @@ class SwarmStackQueries:
                 return _Group(spellings=Counter({row.name: 1}))
         raise ResourceNotFound("not found")
 
-    async def _read_groups(self, environment_id: int) -> dict[str, _Group]:
+    async def _read_groups(self, environment_id: EnvironmentPass) -> dict[str, _Group]:
         client = await self._hosts.client(environment_id)
         return _grouped(await _read_inventory(client, environment_id, self._poke))
 
-    async def _visible_groups(self, actor: Principal, environment_id: int) -> dict[str, _Group]:
+    async def _visible_groups(
+        self, actor: Principal, environment_id: EnvironmentPass
+    ) -> dict[str, _Group]:
         groups = await self._read_groups(environment_id)
         if actor.is_administrator:
             return groups
@@ -1307,7 +1322,7 @@ class SwarmStackQueries:
         return {canonical_stack_key(item.name): item for item in page.items}
 
     async def _manager_volumes(
-        self, actor: Principal, environment_id: int, keys: Sequence[str]
+        self, actor: Principal, environment_id: EnvironmentPass, keys: Sequence[str]
     ) -> tuple[dict[str, tuple[Volume, ...]], bool]:
         """Return the manager's volumes of the namespaces, narrowed to what the caller may see.
 

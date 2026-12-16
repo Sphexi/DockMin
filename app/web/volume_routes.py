@@ -6,25 +6,11 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
-from app.auth.dependencies import CurrentUser, get_activity, get_runtime, require_user
+from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
-from app.auth.services import AuthRuntime
-from app.db.engine import Session, get_session
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    Access,
-    AccessServices,
-    Environments,
-    Volumes,
-    VolumeServices,
-    get_access_services,
-    get_engine_runtime,
-    get_object_inspector,
-)
-from app.services.authorisation import ObjectInspector
 from app.services.container_actions import (
     MAX_BATCH,
     ContainerGone,
@@ -32,7 +18,6 @@ from app.services.container_actions import (
     EngineRefused,
 )
 from app.services.containers import ContainerListTooLarge
-from app.services.engine_setup import EngineRuntime
 from app.services.environments import EnvironmentSummary
 from app.services.host_objects import (
     DEFAULT_PAGE_SIZE,
@@ -42,16 +27,11 @@ from app.services.host_objects import (
 )
 from app.services.object_inspector import (
     VOLUME_OR_NETWORK_NAME,
-    EngineObjectInspector,
     EnvironmentUnavailable,
     ObjectTooLarge,
 )
 from app.services.object_locks import ObjectBusy
-from app.services.volume_backfill import (
-    BackfillChanged,
-    VolumeBackfillService,
-    build_volume_backfill,
-)
+from app.services.volume_backfill import BackfillChanged
 from app.services.volume_views import (
     MAX_FORCE_CONTAINERS,
     ForceRefused,
@@ -106,6 +86,9 @@ from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
 from app.web.templating import is_htmx_request
+from app.wiring.providers.hosts import Environments, VolumeBackfill, Volumes
+from app.wiring.providers.request import Access
+from app.wiring.volumes import VolumeServices
 
 TABS_REGION: Final = Region("volume-tabs", "outerHTML")
 
@@ -141,31 +124,6 @@ LIST_NOTICES: Final = {"removed": "Volume removed."}
 
 LIST_TABLES: Final = "volumes/_tables.html"
 DETAIL: Final = "volumes/_detail.html"
-
-
-async def get_volume_backfill(
-    db: Annotated[Session, Depends(get_session)],
-    runtime: Annotated[AuthRuntime, Depends(get_runtime)],
-    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
-    access: Annotated[AccessServices, Depends(get_access_services)],
-    inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
-    activity: Annotated[ActivityRecorder, Depends(get_activity)],
-) -> VolumeBackfillService:
-    """Provide the owner backfill bound to this request's session and inspector."""
-    if not isinstance(inspector, EngineObjectInspector):
-        raise RuntimeError("the Engine runtime has not been started")
-    return build_volume_backfill(
-        db=db,
-        clock=runtime.clock,
-        authoriser=access.authoriser,
-        inspector=inspector,
-        locks=engine.locks,
-        controls=access.controls,
-        activity=activity,
-    )
-
-
-VolumeBackfill = Annotated[VolumeBackfillService, Depends(get_volume_backfill)]
 
 
 def _canonical_volume_name(volume_name: Annotated[str, Path(max_length=NAME_MAX)]) -> str:

@@ -14,13 +14,13 @@ from starlette.types import Receive, Scope, Send
 from app.auth.dependencies import require_administrator_or_not_found, require_user
 from app.auth.errors import SelfProtected, ValidationFailed
 from app.auth.principal import Principal
+from app.runtime import runtime_of
 from app.services.container_export import (
     ContainerChangedSinceReview,
     ContainerExportBusy,
     ContainerExportRefused,
     ContainerExportStream,
 )
-from app.services.container_export_assembly import ContainerExports, open_container_export_service
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge, busy_view
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -37,6 +37,8 @@ from app.web.object_pages import (
     route,
 )
 from app.web.problems import unreachable_copy
+from app.wiring.containers import open_container_export_service
+from app.wiring.providers.hosts import ContainerExports
 
 router = APIRouter(
     prefix="/environments/{environment_id}/containers",
@@ -78,7 +80,7 @@ def _detail_path(request: Request, environment_id: int, container_id: str) -> st
 
 def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
     if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, request.app.state.auth.clock())
+        busy = busy_view(error, actor, runtime_of(request).auth.clock())
         return Failure(409, "A volume is busy", busy_message(busy, "it"))
     if isinstance(error, SelfProtected):
         return Failure(409, "Protected", str(error))
@@ -203,7 +205,9 @@ async def run_export(
             raise ValidationFailed({"secret_handling": "Choose how secret values are handled."})
         if secret_handling == SEAL and passphrase != passphrase_confirm:
             raise ValidationFailed({"passphrase": "The two passphrases do not match."})
-        service = await stack.enter_async_context(open_container_export_service(request.app))
+        service = await stack.enter_async_context(
+            open_container_export_service(runtime_of(request))
+        )
         stream = await service.export(
             actor,
             environment_id,
@@ -239,5 +243,5 @@ async def run_export(
     except BaseException:
         await stack.aclose()
         raise
-    stamp = request.app.state.auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = runtime_of(request).auth.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     return _ExportResponse(stream, stack, _filename(stream.name, stamp, stream.suffix))

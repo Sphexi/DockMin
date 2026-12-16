@@ -30,6 +30,7 @@ from app.docker_engine.models import (
 from app.logging import get_logger
 from app.services.access import ResourceType, is_canonical_id
 from app.services.environment_connector import EnvironmentConnector, MaterialUnavailable
+from app.services.environment_pass import EnvironmentPass
 
 logger = get_logger(__name__)
 
@@ -116,7 +117,7 @@ def swarm_unavailable_from(
 
 
 class HostClients:
-    """Resolves an environment id to its row and a negotiated Engine client, once per request."""
+    """Resolves an environment id to its row, and a pass for it to a negotiated Engine client."""
 
     def __init__(
         self,
@@ -140,11 +141,13 @@ class HostClients:
             self._rows[environment_id] = row
         return row
 
-    async def client(self, environment_id: int) -> EngineClient:
+    async def client(self, environment_id: EnvironmentPass) -> EngineClient:
         """Return a negotiated client, or raise EnvironmentUnavailable without any Engine call.
 
         A row already known to be version_unsupported is refused before a client is built.
         """
+        if not isinstance(environment_id, EnvironmentPass):
+            raise TypeError("an Engine client is handed out only for an environment pass")
         environment = await self.environment(environment_id)
         if environment.status == "version_unsupported":
             raise EnvironmentUnavailable("unsupported")
@@ -192,7 +195,7 @@ class EngineObjectInspector:
         return self._hosts
 
     async def labels_of(
-        self, environment_id: int, resource_type: ResourceType, resource_id: str
+        self, environment_id: EnvironmentPass, resource_type: ResourceType, resource_id: str
     ) -> Mapping[str, str]:
         """Return the labels of a container, volume (by name), network, service, config, secret."""
         match resource_type:
@@ -211,7 +214,7 @@ class EngineObjectInspector:
             case _:
                 raise RuntimeError(f"no inspector is wired for {resource_type} objects")
 
-    async def inspect(self, environment_id: int, container_id: str) -> ContainerInspect:
+    async def inspect(self, environment_id: EnvironmentPass, container_id: str) -> ContainerInspect:
         """Return the container's inspect, from this request's memo after the first call.
 
         ResourceNotFound when the id is not canonical, the Engine has no such container, or the
@@ -238,7 +241,7 @@ class EngineObjectInspector:
         self._inspected[key] = inspected
         return inspected
 
-    async def volume(self, environment_id: int, name: str) -> Volume:
+    async def volume(self, environment_id: EnvironmentPass, name: str) -> Volume:
         """Return the volume called `name`, from this request's memo after the first call.
 
         ResourceNotFound when the name is not a valid volume name, the Engine has no such
@@ -258,7 +261,7 @@ class EngineObjectInspector:
         self._volumes[key] = inspected
         return inspected
 
-    async def network(self, environment_id: int, network_id: str) -> Network:
+    async def network(self, environment_id: EnvironmentPass, network_id: str) -> Network:
         """Return the network with this full id, from this request's memo after the first call.
 
         ResourceNotFound when the id is not 64 hex digits or 25 base-36 characters, the Engine has
@@ -278,7 +281,7 @@ class EngineObjectInspector:
         self._networks[key] = inspected
         return inspected
 
-    async def network_named(self, environment_id: int, name: str) -> Network:
+    async def network_named(self, environment_id: EnvironmentPass, name: str) -> Network:
         """Return the network called `name`; the result is also remembered under its id.
 
         ResourceNotFound when the name is not a valid network name, no single network has it,
@@ -299,7 +302,7 @@ class EngineObjectInspector:
         self._network_ids[key] = inspected.id
         return inspected
 
-    async def service(self, environment_id: int, service_id: str) -> SwarmService:
+    async def service(self, environment_id: EnvironmentPass, service_id: str) -> SwarmService:
         """Return the service with this id, from this request's memo after the first call.
 
         ResourceNotFound when the id is not 25 base-36 characters, the Engine has no such
@@ -321,7 +324,9 @@ class EngineObjectInspector:
         self._services[key] = inspected
         return inspected
 
-    async def service_document(self, environment_id: int, service_id: str) -> ServiceDocument:
+    async def service_document(
+        self, environment_id: EnvironmentPass, service_id: str
+    ) -> ServiceDocument:
         """Return the raw, unbudgeted spec document an update round-trips, remembered per request.
 
         Same refusals as `service`.
@@ -341,7 +346,7 @@ class EngineObjectInspector:
         self._service_documents[key] = document
         return document
 
-    async def config(self, environment_id: int, config_id: str) -> ConfigDocument:
+    async def config(self, environment_id: EnvironmentPass, config_id: str) -> ConfigDocument:
         """Return the config with this id and its data, from this request's memo.
 
         ResourceNotFound when the id is not 25 base-36 characters, the Engine has no such config,
@@ -363,7 +368,7 @@ class EngineObjectInspector:
         self._configs[key] = document
         return document
 
-    async def secret(self, environment_id: int, secret_id: str) -> SwarmSecret:
+    async def secret(self, environment_id: EnvironmentPass, secret_id: str) -> SwarmSecret:
         """Return the secret with this id; it never carries a value.
 
         Same refusals as `config`.
@@ -383,7 +388,7 @@ class EngineObjectInspector:
         self._secrets[key] = inspected
         return inspected
 
-    async def config_named(self, environment_id: int, name: str) -> ConfigDocument:
+    async def config_named(self, environment_id: EnvironmentPass, name: str) -> ConfigDocument:
         """Return the config called `name`; the result is also remembered under its id.
 
         ResourceNotFound when the name is not a valid config name, no single config has it, the
@@ -408,7 +413,7 @@ class EngineObjectInspector:
         self._config_ids[key] = document.config.id
         return document
 
-    async def secret_named(self, environment_id: int, name: str) -> SwarmSecret:
+    async def secret_named(self, environment_id: EnvironmentPass, name: str) -> SwarmSecret:
         """Return the secret called `name`; the result is also remembered under its id.
 
         Same refusals as `config_named`.
@@ -431,7 +436,7 @@ class EngineObjectInspector:
         self._secret_ids[key] = inspected.id
         return inspected
 
-    async def node(self, environment_id: int, node_id: str) -> SwarmNode:
+    async def node(self, environment_id: EnvironmentPass, node_id: str) -> SwarmNode:
         """Return the node with this id, from this request's memo after the first call.
 
         ResourceNotFound when the id is not 25 base-36 characters, the Engine has no such node, or
@@ -453,7 +458,7 @@ class EngineObjectInspector:
         self._nodes[key] = inspected
         return inspected
 
-    async def task(self, environment_id: int, task_id: str) -> SwarmTask:
+    async def task(self, environment_id: EnvironmentPass, task_id: str) -> SwarmTask:
         """Return the task with this id, from this request's memo after the first call.
 
         Same refusals as `node`.

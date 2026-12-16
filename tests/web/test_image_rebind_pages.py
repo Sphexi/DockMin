@@ -46,7 +46,7 @@ REBOUND = "image_rebound"
 @pytest.fixture
 def manifests(world: World) -> ScriptedManifests:
     scripted = ScriptedManifests()
-    world.app.state.registries.manifests = scripted
+    world.app.state.runtime.registries.manifests = scripted
     return scripted
 
 
@@ -108,7 +108,7 @@ async def test_a_post_that_the_registry_accepts_repoints_the_binding_and_lands_w
 
     response = await admin_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
         [event] = await rows_for(db, REBOUND)
     assert response.status_code == SEE_OTHER
@@ -128,7 +128,7 @@ async def test_a_set_the_registry_refuses_leaves_the_binding_and_explains_beside
 
     response = await admin_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
         [event] = await rows_for(db, REBOUND)
     assert response.status_code == BAD_REQUEST
@@ -145,7 +145,7 @@ async def test_an_anonymous_choice_removes_the_binding_without_asking_the_regist
 
     response = await admin_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         remaining = await binding_rows(db)
     assert response.status_code == SEE_OTHER
     assert REMOVED_NOTICE in await landed_texts(admin_client, response)
@@ -159,12 +159,12 @@ async def test_a_binding_changed_since_the_review_is_a_conflict_that_links_back_
     original, replacement = await bound_pair(admin_client, world)
     form = await reviewed_form(admin_client, world, credential_choice=str(replacement))
     third = await make_set(admin_client, world, "third")
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("UPDATE image_credential_binding SET registry_credential_id = ?", (third,))
 
     response = await admin_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
     assert response.status_code == CONFLICT, text_of(response)
     assert REBIND_CHANGED in text_of(response)
@@ -177,14 +177,14 @@ async def test_a_credential_missing_binding_is_repaired_from_the_page(
     admin_client: AsyncClient, world: World, manifests: ScriptedManifests
 ) -> None:
     original, replacement = await bound_pair(admin_client, world)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, original)
     page = await review(admin_client, world)
     form = await reviewed_form(admin_client, world, credential_choice=str(replacement))
 
     response = await admin_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
     assert "Bound set deleted" in text_of(page)
     assert "was bound to was deleted, so updates use anonymous access." in text_of(page)
@@ -197,7 +197,7 @@ async def test_a_binding_whose_registry_address_changed_says_so_instead_of_delet
     admin_client: AsyncClient, world: World, manifests: ScriptedManifests
 ) -> None:
     original, _ = await bound_pair(admin_client, world)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, original)
         await db.execute("UPDATE image_credential_binding SET missing_reason = 'address_changed'")
 
@@ -238,7 +238,7 @@ async def test_a_standard_user_finds_neither_route_and_changes_nothing(
     page = await review(standard_client, world)
     post = await standard_client.post(rebind_path(world), data=form)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         [binding] = await binding_rows(db)
     assert (page.status_code, post.status_code) == (NOT_FOUND, NOT_FOUND)
     assert binding["registry_credential_id"] == original
@@ -274,7 +274,7 @@ async def test_no_secret_reaches_a_page_a_row_or_the_log_though_the_registry_che
     responses += [posted, await admin_client.get(posted.headers["location"])]
 
     app: FastAPI = world.app
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         events = repr(await read_events(db))
         bindings = repr(await binding_rows(db))
     [(_, _, login)] = manifests.calls

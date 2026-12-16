@@ -19,14 +19,6 @@ from app.db.repositories.job_run import JobRunRepository
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.db.repositories.scheduled_job import ScheduledJobRepository
 from app.services.activity import ActivityRecorder, SubsystemActor
-from app.services.assembly import (
-    AccessServices,
-    build_access_services,
-    build_container_services,
-    build_host_clients,
-    build_image_services,
-    build_stack_services,
-)
 from app.services.environment_overview import (
     MAX_CONTAINER_ROWS,
     MAX_STACK_TILES,
@@ -38,6 +30,10 @@ from app.services.image_queries import ImageQueryService
 from app.services.image_views import ImageFilters
 from app.services.object_inspector import EngineObjectInspector
 from app.services.restart_holds import EXHAUSTED_ACTION, HEALTH_CHECKER
+from app.wiring.access import AccessServices, build_access_services, build_host_clients
+from app.wiring.containers import build_container_services
+from app.wiring.images import build_image_services
+from app.wiring.stacks import build_stack_services
 from tests import stack_support
 from tests.access_support import (
     ADMIN,

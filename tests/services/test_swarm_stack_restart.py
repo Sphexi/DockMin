@@ -6,23 +6,19 @@ import pytest
 
 from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected
 from app.services.activity import ActivityRecorder, UserActor
-from app.services.assembly import build_access_services, build_host_clients
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import ChangedSinceReview
-from app.services.swarm_assembly import build_swarm_services
 from app.services.swarm_service_views import ServiceRefused
 from app.services.swarm_stack_restart import PlannedMember, SwarmStackRestart
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.swarm import build_swarm_services
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import authority_context, event_rows
 from tests.docker_engine.fake_engine import json_reply
 from tests.self_support import Held, home_identity
 from tests.stack_support import Rig
-from tests.swarm_stack_support import (
-    StackDaemon,
-    namespaced_service,
-    seed_swarm_stack,
-)
+from tests.swarm_stack_support import StackDaemon, namespaced_service, seed_swarm_stack
 
 STACK = "shop"
 SUBSYSTEM = "stack-restarter"

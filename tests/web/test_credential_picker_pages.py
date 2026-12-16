@@ -191,7 +191,7 @@ async def test_the_image_pull_page_refuses_a_set_that_is_not_a_candidate_and_sho
     assert offered(plain) == [] and ANONYMOUS_LABEL in text_of(plain)
     assert refused.status_code == BAD_REQUEST and NOT_A_CANDIDATE in text_of(refused)
     assert container_host.calls("POST", "/images/create") == []
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0
 
 
 async def test_compose_stack_validation_offers_a_picker_for_every_image_it_would_pull(

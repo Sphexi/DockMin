@@ -189,7 +189,7 @@ class BindingCandidateScanner:
         """
         if self._bindings.in_transaction:
             raise RuntimeError("registry checks run outside a write transaction")
-        await self._authoriser.require_environment(principal, environment_id)
+        environment_id = await self._authoriser.require_environment(principal, environment_id)
         require_administrator(principal)
         client = await self._hosts.client(environment_id)
         environment = await self._hosts.environment(environment_id)

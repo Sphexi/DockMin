@@ -7,27 +7,17 @@ import pytest
 
 from app.auth.errors import ResourceNotFound, SelfProtected
 from app.services.activity import ActivityRecorder
-from app.services.assembly import (
-    StackServices,
-    build_access_services,
-    build_host_clients,
-    build_stack_services,
-)
 from app.services.object_inspector import EngineObjectInspector
 from app.services.stack_deploy import file_digest
-from app.services.swarm_assembly import SwarmServices, build_swarm_services
+from app.wiring.access import build_access_services, build_host_clients
+from app.wiring.stacks import StackServices, build_stack_services
+from app.wiring.swarm import SwarmServices, build_swarm_services
 from tests.access_support import ADMIN, ENV_A, STANDARD
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, plain_spec
 from tests.self_support import Held, home_identity, self_protected_rows
 from tests.services.conftest import SwarmRig
 from tests.stack_support import Rig
-from tests.swarm_stack_support import (
-    NAME,
-    StackDaemon,
-    create_stack,
-    deploy_stack,
-    shop_file,
-)
+from tests.swarm_stack_support import NAME, StackDaemon, create_stack, deploy_stack, shop_file
 
 STALE_VERSION = 1
 UNRELATED_SERVICE = "u" * 25

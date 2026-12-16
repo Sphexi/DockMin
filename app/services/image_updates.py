@@ -29,6 +29,7 @@ from app.registry_client.references import (
 )
 from app.registry_client.reuse import CallReuse, SetReuse
 from app.services.authorisation import Authoriser
+from app.services.environment_pass import EnvironmentPass
 from app.services.image_bindings import bare_image_id, canonical_keys, public_target
 from app.services.image_listing import read_images
 from app.services.object_inspector import HostClients
@@ -375,7 +376,11 @@ class ImageUpdateService:
         the host's image. One call must not carry a reference under two deployed digests.
         """
         if principal is not None:
-            await self._authoriser.require_environment(principal, environment_id)
+            checked = await self._authoriser.require_environment(principal, environment_id)
+        elif isinstance(environment_id, EnvironmentPass):
+            checked = environment_id
+        else:
+            raise TypeError("a check for no user needs an environment pass")
         distinct = list(dict.fromkeys(references))
         if not distinct or len(distinct) > MAX_CHECK_REFERENCES:
             raise ValidationFailed(
@@ -389,7 +394,7 @@ class ImageUpdateService:
                 isinstance(p, ImageReference) and text not in running
                 for text, p in zip(distinct, parsed, strict=True)
             )
-            local = await self._local_images(environment_id) if reads_host else {}
+            local = await self._local_images(checked) if reads_host else {}
             stored = await self._bindings.for_references(environment_id, [r.key for r in valid])
             scoped: set[str] = set()
             reuse = CallReuse()
@@ -424,7 +429,7 @@ class ImageUpdateService:
         await self._store(environment_id, hosted, scoped)
         return tuple(statuses)
 
-    async def _local_images(self, environment_id: int) -> dict[str, _LocalImage]:
+    async def _local_images(self, environment_id: EnvironmentPass) -> dict[str, _LocalImage]:
         images = await read_images(await self._hosts.client(environment_id))
         local: dict[str, _LocalImage] = {}
         for image in images:

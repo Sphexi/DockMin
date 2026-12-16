@@ -37,7 +37,7 @@ async def _set(client: AsyncClient, user_id: int, identity: str) -> int:
 
 
 async def _identity(app: FastAPI, user_id: int) -> str | None:
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         row = await db.fetch_one("SELECT external_identity FROM user WHERE id = ?", (user_id,))
     assert row is not None
     value: str | None = row[0]

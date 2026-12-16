@@ -1,15 +1,17 @@
 """Reads environments and containers for the self-identity resolver."""
 
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Final
 
-from starlette.applications import Starlette
-
+from app.db.engine import Session
 from app.db.repositories.environment import DashboardQuery, EnvironmentDashboardRepository
 from app.docker_engine.errors import EngineError, NotFound
 from app.self_identity import ContainerFacts, EnvironmentRef
 from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
-from app.services.assembly import build_host_clients
 from app.services.containers import display_name, short_id
+from app.services.environment_pass import system_pass
+from app.services.object_inspector import HostClients
 
 ENVIRONMENT_PAGE_SIZE: Final = 200
 SWARM_NODE_LABEL: Final = "com.docker.swarm.node.id"
@@ -19,15 +21,20 @@ NOT_A_MANAGER_STATUS: Final = 503
 class EngineSelfProbe:
     """Answers the resolver's questions; no database session is open while an Engine call runs."""
 
-    def __init__(self, app: Starlette) -> None:
-        self._app = app
+    def __init__(
+        self,
+        *,
+        session: Callable[[], AbstractAsyncContextManager[Session]],
+        hosts: Callable[[Session], HostClients],
+    ) -> None:
+        self._session = session
+        self._hosts = hosts
 
     async def environments(self) -> list[EnvironmentRef]:
         """Return every environment's id, connection kind and whether it is a Swarm."""
-        state = self._app.state
         refs: list[EnvironmentRef] = []
         cursor: str | None = None
-        async with state.database.session() as db:
+        async with self._session() as db:
             repository = EnvironmentDashboardRepository(db)
             while True:
                 page = await repository.page(
@@ -47,11 +54,8 @@ class EngineSelfProbe:
         A Swarm environment that does not hold the container itself is asked for its running
         tasks, and a task whose container id is exactly this one stands in for it.
         """
-        state = self._app.state
-        async with state.database.session() as db:
-            client = await build_host_clients(db, state.auth, state.engine).client(
-                ref.environment_id
-            )
+        async with self._session() as db:
+            client = await self._hosts(db).client(system_pass(ref.environment_id))
         try:
             found = await client.containers.inspect(container_id)
         except NotFound:

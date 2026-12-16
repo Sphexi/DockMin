@@ -497,7 +497,7 @@ class ImageQueryService:
         EnvironmentUnavailable and ImageListTooLarge when the host's images cannot be read in
         full.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         images = await read_images(await self._hosts.client(environment_id))
         entries = [entry for entry in map(_entry_of, images) if entry is not None]
         checks = await self._stored_checks(
@@ -521,7 +521,7 @@ class ImageQueryService:
 
         One host read; EnvironmentUnavailable and ImageListTooLarge when the host cannot be read.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         wanted = prefix.casefold()
         found = {
@@ -555,7 +555,7 @@ class ImageQueryService:
         size = _check_limit(limit)
         ordering = Ordering.resolve(LIST_ORDER, sort, direction)
         position = ordering.position(cursor)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         images, containers = await read_host_listing(client)
@@ -605,20 +605,20 @@ class ImageQueryService:
         caller may see the environment; EnvironmentUnavailable or DiskUsageTooLarge when the host
         cannot answer.
         """
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         return await read_image_disk_usage(await self._hosts.client(environment_id))
 
     async def origin_name(self, actor: Principal, environment_id: int, image_id: str) -> str:
         """Return the first tag of an image, or its short id; ResourceNotFound unless readable."""
         require_id(image_id)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         inspected = await inspect_image(await self._hosts.client(environment_id), image_id)
         return inspected.repo_tags[0] if inspected.repo_tags else short_id(image_id)
 
     async def detail(self, actor: Principal, environment_id: int, image_id: str) -> ImageDetail:
         """Return one image for the detail page; ResourceNotFound unless the caller may see it."""
         require_id(image_id)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
         inspected = await inspect_image(client, image_id)
@@ -683,7 +683,7 @@ class ImageQueryService:
     ) -> tuple[HistoryRow, ...]:
         """Return the image's layers, newest first; the build commands are administrators' only."""
         require_id(image_id)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         client = await self._hosts.client(environment_id)
         await inspect_image(client, image_id)
         try:
@@ -738,7 +738,7 @@ class ImageQueryService:
         image of the host is only counted.
         """
         unique = distinct_images(image_ids, str)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -819,7 +819,7 @@ class ImageQueryService:
         Administrators only.
         """
         require_id(image_id)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -851,7 +851,7 @@ class ImageQueryService:
         """List the images a prune would remove, at most 100; administrators only."""
         if mode not in PRUNE_MODES:
             raise ValidationFailed({"mode": "Choose dangling or unused."})
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)
@@ -865,7 +865,7 @@ class ImageQueryService:
         self, actor: Principal, environment_id: int, image_id: str
     ) -> tuple[EngineClient, ImageInspect, str]:
         require_id(image_id)
-        await self._authoriser.require_environment(actor, environment_id)
+        environment_id = await self._authoriser.require_environment(actor, environment_id)
         require_administrator(actor)
         environment = await self._hosts.environment(environment_id)
         client = await self._hosts.client(environment_id)

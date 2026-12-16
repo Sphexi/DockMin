@@ -258,7 +258,7 @@ async def test_start_stop_and_restart_report_the_result_and_the_state_after_and_
     assert (stopped.json()["result"], stopped.json()["state"]) == ("done", "exited")
     assert (restarted.json()["action"], restarted.json()["state"]) == ("restart", "running")
     assert unhealthy.json()["health"] == "unhealthy"
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT action, actor_user_id, environment_id FROM activity_event "
             "WHERE action LIKE 'container_%'",
@@ -326,7 +326,7 @@ async def test_a_conflict_a_vanished_container_and_a_refusing_host_are_409_404_a
 async def test_a_busy_container_is_a_409_naming_the_holder_by_the_callers_standing(
     admin_api: AsyncClient, user_api: AsyncClient, world: World, shared_host: ContainerEngine
 ) -> None:
-    locks = world.app.state.engine.locks
+    locks = world.app.state.runtime.engine.locks
     key = ObjectKey(world.remote_id, "container", DB)
 
     async with locks.hold(key, LockHolder(UserActor(ADMIN_ID), ADMIN_USERNAME, "stop")):
@@ -614,7 +614,7 @@ async def test_recreate_of_a_busy_container_is_409_and_names_the_action_not_the_
 ) -> None:
     holder = LockHolder(UserActor(ADMIN_ID), ADMIN_USERNAME, "restart")
 
-    async with world.app.state.engine.locks.hold(
+    async with world.app.state.runtime.engine.locks.hold(
         ObjectKey(world.remote_id, "container", OLD), holder
     ):
         reply = await admin_api.post(recreate_url(world), json={"expected_name": RECREATED})
@@ -652,12 +652,12 @@ async def hub_set(
 
 
 async def bind(world: World, set_id: int | None, reference: str = HUB_KEY) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await bind_image(db, set_id, world.remote_id, reference)
 
 
 async def bindings_of(world: World) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return await binding_rows(db)
 
 
@@ -760,7 +760,7 @@ async def test_a_recreate_of_a_credential_missing_image_asks_for_a_set_like_an_u
     gone = await hub_set(admin_client, world, "gone")
     replacement = await hub_set(admin_client, world, "replacement")
     await bind(world, gone)
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await mark_missing(db, gone)
 
     refused = await admin_api.post(recreate_url(world), json=recreate_body())

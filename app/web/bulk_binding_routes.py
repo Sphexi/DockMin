@@ -10,10 +10,8 @@ from pydantic import StringConstraints
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Environments
-from app.services.bulk_binding_assembly import BulkBinding, start_bulk_binding_review
+from app.runtime import runtime_of
 from app.services.bulk_binding_plan import CHANGED_MESSAGE, BulkBindingReview
-from app.services.bulk_binding_store import BulkBindingReviewStore
 from app.services.bulk_bindings import BulkReviewBusy, BulkReviewExpired
 from app.services.image_jobs import ImageJobRegistry, JobView, TooManyJobs
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -30,6 +28,8 @@ from app.web.object_pages import (
     unavailable_page,
 )
 from app.web.templating import is_htmx_request
+from app.wiring.images import start_bulk_binding_review
+from app.wiring.providers.hosts import BulkBinding, Environments
 
 router = APIRouter(
     prefix="/environments/{environment_id}/images/anonymous-binding",
@@ -151,7 +151,7 @@ async def start_review(
             environment_name=environment.name,
         )
     try:
-        job_id = start_bulk_binding_review(request.app, actor, environment_id)
+        job_id = start_bulk_binding_review(runtime_of(request), actor, environment_id)
     except TooManyJobs as refused:
         return _failed(
             request,
@@ -165,7 +165,7 @@ async def start_review(
 def _own_job(
     request: Request, actor: Principal, environment_id: int, job_id: str
 ) -> tuple[ImageJobRegistry, JobView]:
-    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
+    jobs = runtime_of(request).require_engine().image_jobs
     job = jobs.view(job_id, actor)
     if (
         job.kind != "bulk_binding_review"
@@ -230,7 +230,7 @@ async def cancel_job(
 def _held(
     request: Request, actor: Principal, environment_id: int, token: str
 ) -> BulkBindingReview | None:
-    store: BulkBindingReviewStore = request.app.state.engine.bulk_binding_reviews
+    store = runtime_of(request).require_engine().bulk_binding_reviews
     return store.get(token, actor.user_id, environment_id)
 
 
@@ -248,7 +248,7 @@ async def review_page(
     review = _held(request, actor, environment_id, token)
     if review is None:
         return _failed(request, environment_id, EXPIRED, environment_name=environment.name)
-    store: BulkBindingReviewStore = request.app.state.engine.bulk_binding_reviews
+    store = runtime_of(request).require_engine().bulk_binding_reviews
     return page_response(
         request,
         REVIEW_TEMPLATE,

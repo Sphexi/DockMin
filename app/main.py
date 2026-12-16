@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
+from pathlib import Path
 from typing import Literal, Self
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -34,20 +35,16 @@ from app.auth.bearer import is_api_path
 from app.auth.bootstrap import announce_setup_token, issue_setup_token
 from app.auth.credentials import credential_is_valid
 from app.auth.dependencies import gate_setup, resolve_principal
-from app.auth.errors import (
-    NotFound,
-    PermissionDenied,
-    RedirectRequired,
-    SelfProtected,
-)
+from app.auth.errors import NotFound, PermissionDenied, RedirectRequired, SelfProtected
 from app.auth.passwords import HashingBusy
 from app.auth.services import AuthRuntime
 from app.config import Settings, load_settings
 from app.crypto.managed_key import ManagedKeyRefused, mount_point, resolve_master_keys
 from app.crypto.startup import KeyMismatchError, establish_vault
 from app.db import initialise_database
-from app.db.engine import DatabaseError
+from app.db.engine import Database, DatabaseError
 from app.db.migrations import MigrationError
+from app.db.repositories.clocked import Clock
 from app.db.repositories.setting import RESTORE_AUTOMATION_PAUSED_KEY, SettingRepository
 from app.db.repositories.user import UserRepository
 from app.instance_lock import InstanceLock, InstanceLocked
@@ -62,12 +59,9 @@ from app.logging import (
 from app.netpolicy import AddressPolicy, configure
 from app.notifications.poker import NotificationPoker
 from app.paths import FAVICON_PATH
+from app.runtime import AppRuntime, runtime_of_app
 from app.scheduler.setup import build_scheduler_runtime
-from app.self_identity import (
-    SelfIdentity,
-    SelfIdentityResolver,
-    source_of,
-)
+from app.self_identity import SelfIdentity, SelfIdentityResolver, source_of
 from app.selfcheck import (
     StartupCheckFailed,
     check_buildx,
@@ -94,11 +88,7 @@ from app.services.compose_setup import ComposeBinaryInvalid, ComposeRuntime
 from app.services.container_files import ContainerFileSlots
 from app.services.critical_sections import CriticalSections
 from app.services.encryption import EncryptionService
-from app.services.engine_setup import (
-    EngineRuntime,
-    build_engine_runtime,
-    prepare_engine_workdir,
-)
+from app.services.engine_setup import build_engine_runtime, prepare_engine_workdir
 from app.services.git_sync import new_git_fetch_slots
 from app.services.instance import ProcessBoot, RestartDispatcher
 from app.services.open_recreates import settle_open_recreates
@@ -109,9 +99,7 @@ from app.services.restore import (
     restore_leftover,
     sweep_restore_leftovers,
 )
-from app.services.restore_gate import RestoreGate, RestoreGateMiddleware
-from app.services.self_identity_probe import EngineSelfProbe
-from app.services.self_update import finish_updates
+from app.services.restore_gate import RestoreGate
 from app.services.shutdown import CLOSING_SECONDS, work_seconds
 from app.services.stack_import_store import SPOOL_DIRECTORY as STACK_SPOOL_DIRECTORY
 from app.services.stacks import sweep_orphan_directories
@@ -201,6 +189,7 @@ from app.web.limits import (
     SendIdleTimeoutMiddleware,
 )
 from app.web.navigation import no_store
+from app.web.offline_gate import RestoreGateMiddleware
 from app.web.problems import ErrorCopy, error_copy
 from app.web.queued_cookies import QueuedCookiesMiddleware
 from app.web.rate_limit import (
@@ -210,7 +199,7 @@ from app.web.rate_limit import (
     limit_anonymous,
     unenforced_listener,
 )
-from app.web.security_headers import STARTUP_FAILURE_ATTRIBUTE, DockminApp
+from app.web.security_headers import DockminApp
 from app.web.sidebar import resolve_navigation
 from app.web.templating import (
     STATIC_DIR,
@@ -219,6 +208,8 @@ from app.web.templating import (
     render_page,
     render_partial,
 )
+from app.wiring.containers import recreate_host
+from app.wiring.instance import build_self_probe, finish_updates
 
 logger = get_logger(__name__)
 
@@ -228,21 +219,6 @@ DRAIN_SECONDS = 15.0
 CLOSE_STEP_SECONDS = 10.0
 DATABASE_SECONDS = 5.0
 MIN_STEP_SECONDS = 1.0
-_RUNTIME_ATTRIBUTES = (
-    "database",
-    "vault",
-    "running_key",
-    "engine",
-    "registries",
-    "scheduler",
-    "engine_events",
-    "engine_event_consumers",
-    "self_identity",
-    "self_identity_resolver",
-    "environment_change_hook",
-    "notification_poker",
-    "update_dispatcher",
-)
 
 
 class RequestsNotDrained(RuntimeError):
@@ -251,13 +227,14 @@ class RequestsNotDrained(RuntimeError):
 
 async def on_startup(app: FastAPI) -> None:
     """Check the data directory, take the instance lock, clear leftovers, build the runtime."""
-    settings: Settings = app.state.settings
+    state = runtime_of_app(app)
+    settings = state.settings
     try:
         await asyncio.to_thread(check_data_directory, settings.data_dir)
     except StartupCheckFailed as failure:
         log_check_failure(failure)
         raise
-    app.state.instance_lock = _take_instance_lock(app)
+    state.instance_lock = _take_instance_lock(settings)
     if settings.key_source == "generated" and not await asyncio.to_thread(
         mount_point, settings.data_dir
     ):
@@ -273,31 +250,22 @@ async def on_startup(app: FastAPI) -> None:
         logger.warning("rate_limit_not_enforced", extra={"listener": listener})
     if not settings.cookie_secure:
         logger.warning("cookie_secure_disabled")
-    await _sweep_leftovers(app)
+    await _sweep_leftovers(settings.data_dir)
     app.url_path_for("index")  # builds the route tree, so the first request does not pay for it
     await start_runtime(app)
 
 
-def _forget_runtime(app: FastAPI) -> None:
-    """Drop what a stopped runtime left on the application, so nothing of it is used again."""
-    for name in _RUNTIME_ATTRIBUTES:
-        if hasattr(app.state, name):
-            delattr(app.state, name)
-
-
-async def _sweep_leftovers(app: FastAPI) -> None:
+async def _sweep_leftovers(data_dir: Path) -> None:
     try:
-        await asyncio.to_thread(sweep_restore_leftovers, app.state.settings.data_dir)
+        await asyncio.to_thread(sweep_restore_leftovers, data_dir)
     except OSError as error:
         logger.error("restore_sweep_failed", extra={"error": type(error).__name__})
     try:
-        await asyncio.to_thread(sweep_import_leftovers, app.state.settings.data_dir)
+        await asyncio.to_thread(sweep_import_leftovers, data_dir)
     except OSError as error:
         logger.error("volume_import_sweep_failed", extra={"error": type(error).__name__})
     try:
-        await asyncio.to_thread(
-            sweep_import_leftovers, app.state.settings.data_dir, STACK_SPOOL_DIRECTORY
-        )
+        await asyncio.to_thread(sweep_import_leftovers, data_dir, STACK_SPOOL_DIRECTORY)
     except OSError as error:
         logger.error("stack_import_sweep_failed", extra={"error": type(error).__name__})
 
@@ -307,80 +275,83 @@ async def start_runtime(app: FastAPI, *, during: StartPhase = "startup") -> None
 
     Must run after the instance lock is taken.
     """
-    _forget_runtime(app)
-    configure(AddressPolicy.from_settings(app.state.settings))
+    state = runtime_of_app(app)
+    state.forget_started()
+    settings = state.settings
+    configure(AddressPolicy.from_settings(settings))
     try:
         await asyncio.to_thread(check_sqlite_tmpdir)
     except StartupCheckFailed as failure:
         raise _reported(failure, during) from failure
     try:
-        app.state.database = await initialise_database(app.state.settings)
+        database = await initialise_database(settings)
     except (MigrationError, sqlite3.Error, OSError) as error:
         raise _reported(from_database_error(error), during) from error
+    state.database = database
     try:
-        await asyncio.to_thread(prepare_engine_workdir, app.state.settings.data_dir)
+        await asyncio.to_thread(prepare_engine_workdir, settings.data_dir)
     except (ValueError, OSError) as error:
         raise _reported(workdir_unusable(), during) from error
     try:
-        keys = await resolve_master_keys(
-            app.state.settings, app.state.database, restore_leftover=restore_leftover
-        )
+        keys = await resolve_master_keys(settings, database, restore_leftover=restore_leftover)
     except ManagedKeyRefused as error:
         raise _reported(from_managed_key_refusal(error), during) from error
     except (sqlite3.Error, DatabaseError) as error:
         raise _reported(from_database_error(error, during_key_check=True), during) from error
     try:
-        app.state.vault = await establish_vault(
-            app.state.database,
+        vault = await establish_vault(
+            database,
             keys,
-            allow_rotation=app.state.settings.allow_key_rotation,
-            key_description=app.state.settings.key_description,
-            previous_key_description=app.state.settings.previous_key_description,
+            allow_rotation=settings.allow_key_rotation,
+            key_description=settings.key_description,
+            previous_key_description=settings.previous_key_description,
         )
     except KeyMismatchError as error:
         raise _reported(from_key_mismatch(error), during) from error
     except (sqlite3.Error, DatabaseError) as error:
         raise _reported(from_database_error(error, during_key_check=True), during) from error
-    app.state.running_key = keys.current
+    state.vault = vault
+    state.running_key = keys.current
     # Registered here because the check needs the database, which exists only after migration.
-    app.state.readiness_checks["database"] = health.database_check(app.state.database)
+    state.readiness_checks["database"] = health.database_check(database)
     # Built now so the first unknown-username login costs the same as every later one.
-    await app.state.auth.hasher.prepare()
-    await _prepare_bootstrap(app)
-    compose = await asyncio.to_thread(_prepare_compose, app, during)
-    await sweep_orphan_directories(app.state.database, compose.files, app.state.auth.clock)
-    app.state.engine = build_engine_runtime(
-        database=app.state.database,
-        vault=app.state.vault,
-        snapshot_interval_seconds=app.state.settings.snapshot_interval_seconds,
-        clock=app.state.auth.clock,
+    await state.auth.hasher.prepare()
+    await _prepare_bootstrap(state.auth, database)
+    compose = await asyncio.to_thread(_prepare_compose, state, during)
+    await sweep_orphan_directories(database, compose.files, state.auth.clock)
+    engine = build_engine_runtime(
+        database=database,
+        vault=vault,
+        snapshot_interval_seconds=settings.snapshot_interval_seconds,
+        clock=state.auth.clock,
         compose=compose,
-        instance_name=app.state.settings.instance_name,
+        instance_name=settings.instance_name,
     )
-    app.state.environment_change_hook = app.state.engine.refresher.poke
-    install_environment_change_hook(app.state.environment_change_hook)
+    state.engine = engine
+    state.environment_change_hook = engine.refresher.poke
+    install_environment_change_hook(state.environment_change_hook)
     await compose.detect()
     if (unusable := check_compose(compose)) is not None:
         log_check_failure(unusable, during=during)
     if (no_buildx := check_buildx(available=compose.buildx.available)) is not None:
         log_check_failure(no_buildx, during=during)
-    app.state.registries = build_registry_runtime(
-        database=app.state.database, vault=app.state.vault, clock=app.state.auth.clock
+    state.registries = build_registry_runtime(
+        database=database, vault=vault, clock=state.auth.clock
     )
-    await _start_self_identity(app)
-    await finish_updates(app)
-    await settle_open_recreates(app)
-    await _start_scheduler(app)
+    await _start_self_identity(state)
+    await finish_updates(state)
+    await settle_open_recreates(recreate_host(state))
+    await _start_scheduler(state)
 
 
-async def _start_self_identity(app: FastAPI) -> None:
+async def _start_self_identity(state: AppRuntime) -> None:
     """Resolve which container the process runs in before any automation can act."""
 
     def publish(identity: SelfIdentity) -> None:
-        app.state.self_identity = identity
+        state.self_identity = identity
 
-    resolver = SelfIdentityResolver(probe=EngineSelfProbe(app), publish=publish)
-    app.state.self_identity_resolver = resolver
+    resolver = SelfIdentityResolver(probe=build_self_probe(state), publish=publish)
+    state.self_identity_resolver = resolver
     identity = await resolver.resolve()
     if identity.containerised:
         logger.info(
@@ -401,9 +372,9 @@ def _reported(failure: StartupCheckFailed, during: StartPhase = "startup") -> St
     return failure
 
 
-def _take_instance_lock(app: FastAPI) -> InstanceLock:
+def _take_instance_lock(settings: Settings) -> InstanceLock:
     """Take the data directory's exclusive lock, which a second process cannot share."""
-    lock = InstanceLock(app.state.settings.data_dir)
+    lock = InstanceLock(settings.data_dir)
     try:
         lock.acquire()
     except (InstanceLocked, OSError) as error:
@@ -411,35 +382,36 @@ def _take_instance_lock(app: FastAPI) -> InstanceLock:
     return lock
 
 
-async def _start_scheduler(app: FastAPI) -> None:
+async def _start_scheduler(state: AppRuntime) -> None:
     """Register the subsystems, ensure the snapshot job, seed suppressions, start the loop.
 
     The Engine event watchers start last: their consumers only ask the running scheduler to move
     a fire, poke a refresh or write activity rows.
     """
-    settings: Settings = app.state.settings
+    settings, database, engine = state.settings, state.require_database(), state.require_engine()
+    clock = state.auth.clock
     if settings.development_checks:
         logger.warning("development_checks_enabled")
     runtime = build_scheduler_runtime(
-        database=app.state.database,
+        database=database,
         settings=settings,
-        clock=app.state.auth.clock,
-        locks=app.state.engine.locks,
+        clock=clock,
+        locks=engine.locks,
     )
-    app.state.scheduler = runtime
+    state.scheduler = runtime
     deps = SubsystemDeps(
-        database=app.state.database,
-        engine=app.state.engine,
-        auth=app.state.auth,
+        database=database,
+        engine=engine,
+        auth=state.auth,
         settings=settings,
         suppressions=runtime.suppressions,
-        registries=getattr(app.state, "registries", None),
-        backup_production=getattr(app.state, "backup_production", None),
-        git_slots=app.state.git_fetch_slots,
+        registries=state.registries,
+        backup_production=state.backup_production,
+        git_slots=state.git_fetch_slots,
     )
     refresher = EnvironmentSnapshotRefresher(deps)
     runtime.handlers.register(refresher)
-    self_identity = source_of(app)
+    self_identity = source_of(state)
     runtime.handlers.register(ContainerHealthChecker(deps, self_identity=self_identity))
     runtime.handlers.register(StackRestarter(deps, self_identity=self_identity))
     runtime.handlers.register(ContainerUpdater(deps, self_identity=self_identity))
@@ -449,10 +421,10 @@ async def _start_scheduler(app: FastAPI) -> None:
     runtime.handlers.register(ContainerLogExporter(deps))
     runtime.handlers.register(BackupSyncer(deps))
     poker = NotificationPoker()
-    app.state.notification_poker = poker
+    state.notification_poker = poker
     sender = NotificationSender(deps, poker=poker)
     runtime.handlers.register(sender)
-    for factory in app.state.extra_subsystems:
+    for factory in state.extra_subsystems:
         runtime.handlers.replace(factory(deps))
     await runtime.scheduler.ensure_infrastructure_job(
         refresher.name,
@@ -471,54 +443,52 @@ async def _start_scheduler(app: FastAPI) -> None:
         failure_threshold=sender.failure_threshold,
     )
     poker.bind(partial(runtime.scheduler.expedite, sending.id))
-    await runtime.suppressions.seed(app.state.database)
-    if await _automation_paused(app):
-        gate: RestoreGate | None = getattr(app.state, "restore_gate", None)
-        if gate is not None:
-            gate.hold_automation()
-        coordinator: RestoreCoordinator | None = getattr(app.state, "restore", None)
-        if coordinator is not None:
-            await coordinator.hold_automation(runtime.scheduler)
+    await runtime.suppressions.seed(database)
+    if await _automation_paused(database, clock):
+        state.restore_gate.hold_automation()
+        await state.restore.hold_automation(runtime.scheduler)
     await runtime.scheduler.start()
     install_notification_hook(poker.poke)
-    clock = app.state.auth.clock
     consumers: list[EventConsumer] = [
-        HealthEventConsumer(database=app.state.database, scheduler=runtime.scheduler, clock=clock)
+        HealthEventConsumer(database=database, scheduler=runtime.scheduler, clock=clock)
     ]
     if settings.engine_events == "all":
-        client_for = database_client_for(app.state.database, app.state.auth, app.state.engine)
-        consumers.append(SnapshotEventConsumer(app.state.engine.refresher))
-        consumers.append(ContainerStateRecorder(app.state.database, clock, client_for=client_for))
-    app.state.engine_event_consumers = tuple(consumers)
-    app.state.engine_events = EngineEventWatchers.for_database(
-        database=app.state.database,
-        auth=app.state.auth,
-        engine=app.state.engine,
+        client_for = database_client_for(database, state.auth, engine)
+        consumers.append(SnapshotEventConsumer(engine.refresher))
+        consumers.append(ContainerStateRecorder(database, clock, client_for=client_for))
+    state.engine_event_consumers = tuple(consumers)
+    watchers = EngineEventWatchers.for_database(
+        database=database,
+        auth=state.auth,
+        engine=engine,
         clock=clock,
         consumers=consumers,
         mode=settings.engine_events,
     )
-    await app.state.engine_events.start()
+    state.engine_events = watchers
+    await watchers.start()
 
 
-async def _automation_paused(app: FastAPI) -> bool:
+async def _automation_paused(database: Database, clock: Clock) -> bool:
     """Report whether the database carries the pause a restore left."""
-    async with app.state.database.session() as db:
-        setting = await SettingRepository(db, app.state.auth.clock).get(
-            RESTORE_AUTOMATION_PAUSED_KEY
-        )
+    async with database.session() as db:
+        setting = await SettingRepository(db, clock).get(RESTORE_AUTOMATION_PAUSED_KEY)
     return setting is not None
 
 
-def _prepare_compose(app: FastAPI, during: StartPhase) -> ComposeRuntime:
+def _prepare_compose(state: AppRuntime, during: StartPhase) -> ComposeRuntime:
     """Create the Compose work and stack directories and locate the binary; it is not run yet."""
-    settings: Settings = app.state.settings
+    settings = state.settings
+
+    def record_version(version: str | None) -> None:
+        state.compose_version = version
+
     try:
         runtime = ComposeRuntime(
             data_dir=settings.data_dir,
             configured=settings.compose_binary,
             timeout_seconds=float(settings.compose_timeout_seconds),
-            on_version=partial(setattr, app.state, "compose_version"),
+            on_version=record_version,
         )
         runtime.find_buildx(settings.buildx_binary)
         return runtime
@@ -528,10 +498,9 @@ def _prepare_compose(app: FastAPI, during: StartPhase) -> ComposeRuntime:
         raise _reported(compose_directories_unusable(), during) from error
 
 
-async def _prepare_bootstrap(app: FastAPI) -> None:
+async def _prepare_bootstrap(runtime: AuthRuntime, database: Database) -> None:
     """Issue and announce a setup token unless an administrator already exists."""
-    runtime: AuthRuntime = app.state.auth
-    async with app.state.database.session() as db:
+    async with database.session() as db:
         has_administrator = await UserRepository(db).count_administrators() > 0
     if has_administrator:
         runtime.setup.complete = True
@@ -567,26 +536,26 @@ async def _drain_requests(gate: RestoreGate) -> None:
 
 def hurry_shutdown(app: FastAPI) -> None:
     """Stop waiting for work in progress; what is open is written down and the rest closes."""
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    engine = runtime_of_app(app).engine
     if engine is not None:
         engine.sections.hurry()
 
 
-def _refuse_new_work(app: FastAPI) -> None:
-    scheduler = getattr(app.state, "scheduler", None)
+def _refuse_new_work(state: AppRuntime) -> None:
+    scheduler = state.scheduler
     if scheduler is not None:
         scheduler.scheduler.refuse_new()
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    engine = state.engine
     if engine is not None:
         engine.image_jobs.refuse_new()
         engine.stack_jobs.refuse_new()
         engine.sections.refuse_new()
 
 
-async def _end_work(app: FastAPI, deadline: float) -> None:
+async def _end_work(state: AppRuntime, deadline: float) -> None:
     """Cancel what may be cancelled, then wait for the rest until the deadline."""
-    scheduler = getattr(app.state, "scheduler", None)
-    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    scheduler = state.scheduler
+    engine = state.engine
     sections = CriticalSections() if engine is None else engine.sections
     clock = asyncio.get_running_loop().time
     closing: list[Awaitable[None]] = []
@@ -620,55 +589,56 @@ async def stop_runtime(app: FastAPI, *, began: float | None = None) -> None:
     RequestsNotDrained is raised if requests remained. `began` is when the stop started, on the
     event loop's clock, when other steps ran before this one.
     """
-    identity: SelfIdentity | None = getattr(app.state, "self_identity", None)
+    state = runtime_of_app(app)
+    identity = state.self_identity
     limit = work_seconds(None if identity is None else identity.stop_timeout)
     clock = asyncio.get_running_loop().time
     deadline = (clock() if began is None else began) + limit
-    _refuse_new_work(app)
-    updates = getattr(app.state, "update_dispatcher", None)
+    _refuse_new_work(state)
+    updates = state.update_dispatcher
     if updates is not None:
         updates.mark_stopping()
         await _attempt("update_dispatcher", updates.aclose())
-    watchers = getattr(app.state, "engine_events", None)
+    watchers = state.engine_events
     if watchers is not None:
         await _attempt("engine_events", watchers.aclose())
-    for consumer in getattr(app.state, "engine_event_consumers", ()):
+    for consumer in state.engine_event_consumers:
         closing = getattr(consumer, "aclose", None)
         if closing is not None:
             await _attempt(f"engine_event_consumer_{type(consumer).__name__}", closing())
-    resolver = getattr(app.state, "self_identity_resolver", None)
+    resolver = state.self_identity_resolver
     if resolver is not None:
         await _attempt("self_identity", resolver.aclose())
-    hook = getattr(app.state, "environment_change_hook", None)
+    hook = state.environment_change_hook
     if hook is not None:
         remove_environment_change_hook(hook)
-    poker = getattr(app.state, "notification_poker", None)
+    poker = state.notification_poker
     if poker is not None:
         remove_notification_hook(poker.poke)
         await _attempt("notification_poker", poker.aclose())
-    await _end_work(app, deadline)
+    await _end_work(state, deadline)
     closing_by = clock() + CLOSING_SECONDS - DATABASE_SECONDS
-    engine = getattr(app.state, "engine", None)
+    engine = state.engine
     if engine is not None and engine.compose is not None:
         await _attempt("compose", engine.compose.aclose(), _left(closing_by))
-    registries = getattr(app.state, "registries", None)
+    registries = state.registries
     if registries is not None:
         await _attempt("registries", registries.aclose(), _left(closing_by))
     if engine is not None:
         await _attempt("engine", engine.aclose(), _left(closing_by))
-    gate = getattr(app.state, "restore_gate", None)
-    swapping = gate is not None and gate.phase == "swapping"
+    gate = state.restore_gate
+    swapping = gate.phase == "swapping"
     drained = True
-    if gate is not None and swapping:
+    if swapping:
         try:
             await _drain_requests(gate)
         except RequestsNotDrained:
             drained = False
-    database = getattr(app.state, "database", None)
+    database = state.database
     if database is not None:
         # A restore replaces the file next, so it must not go on while the database is open.
         await _attempt("database", database.aclose(), None if swapping else DATABASE_SECONDS)
-        del app.state.database
+        state.database = None
     if not drained:
         raise RequestsNotDrained
 
@@ -679,24 +649,17 @@ async def on_shutdown(app: FastAPI) -> None:
     A restore in progress is stopped first. A step that fails does not stop the ones after it,
     and the instance lock is released whatever happens.
     """
+    state = runtime_of_app(app)
     began = asyncio.get_running_loop().time()
     try:
-        dispatcher = getattr(app.state, "restart_dispatcher", None)
-        if dispatcher is not None:
-            dispatcher.mark_stopping()
-        encryption = getattr(app.state, "encryption", None)
-        if encryption is not None:
-            await _attempt("encryption", encryption.aclose(), None)
-        coordinator = getattr(app.state, "restore", None)
-        if coordinator is not None:
-            await _attempt("restore", coordinator.aclose(), None)
+        state.restart_dispatcher.mark_stopping()
+        await _attempt("encryption", state.encryption.aclose(), None)
+        await _attempt("restore", state.restore.aclose(), None)
         await _attempt("runtime", stop_runtime(app, began=began), None)
-        if coordinator is not None:
-            await _attempt("automation_hold", coordinator.release_hold())
+        await _attempt("automation_hold", state.restore.release_hold())
     finally:
-        instance_lock = getattr(app.state, "instance_lock", None)
-        if instance_lock is not None:
-            instance_lock.release()
+        if state.instance_lock is not None:
+            state.instance_lock.release()
 
 
 @asynccontextmanager
@@ -706,10 +669,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await on_startup(app)
     except BaseException as error:
         if isinstance(error, StartupCheckFailed):
-            setattr(app.state, STARTUP_FAILURE_ATTRIBUTE, error)
+            runtime_of_app(app).startup_failure = error
         await on_shutdown(app)
         raise
-    settings: Settings = app.state.settings
+    settings = runtime_of_app(app).settings
     logger.info(
         "application_started",
         extra={
@@ -829,15 +792,15 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> Resp
     return _error_response(request, 500, headers=headers)
 
 
-def _restore_runtime(app: FastAPI) -> RestoreRuntime:
-    engine = app.state.engine
+def _restore_runtime(state: AppRuntime) -> RestoreRuntime:
+    engine = state.require_engine()
     return RestoreRuntime(
-        database=app.state.database,
-        vault=app.state.vault,
-        scheduler=app.state.scheduler.scheduler,
+        database=state.require_database(),
+        vault=state.require_vault(),
+        scheduler=state.require_scheduler().scheduler,
         image_jobs=engine.image_jobs,
         stack_jobs=engine.stack_jobs,
-        running_key=app.state.running_key,
+        running_key=state.require_running_key(),
     )
 
 
@@ -863,44 +826,50 @@ def attach_state(
     templates: Jinja2Templates | None = None,
 ) -> None:
     """Replace every per-instance piece of application state; call it only between lifespans."""
-    app.state = State()
-    app.state.settings = settings
-    app.state.extra_subsystems = tuple(extra_subsystems)
-    app.state.auth = AuthRuntime.from_settings(settings)
-    app.state.boot = ProcessBoot.at(app.state.auth.clock())
-    app.state.restart_dispatcher = RestartDispatcher()
-    app.state.templates = (
-        build_templates(development_checks=settings.development_checks)
-        if templates is None
-        else templates
+    auth = AuthRuntime.from_settings(settings)
+    gate = RestoreGate()
+    production = BackupProduction(settings.data_dir)
+    state = AppRuntime(
+        settings=settings,
+        auth=auth,
+        boot=ProcessBoot.at(auth.clock()),
+        templates=(
+            build_templates(development_checks=settings.development_checks)
+            if templates is None
+            else templates
+        ),
+        flash_key=secrets.token_bytes(FLASH_KEY_BYTES),
+        results=results.ResultStore(),
+        rate_limiter=AddressRateLimiter(),
+        webhook_limiter=WebhookCallLimiter(),
+        git_fetch_slots=new_git_fetch_slots(),
+        container_file_slots=ContainerFileSlots(),
+        suggestion_flights=suggestion_routes.SuggestionFlights(),
+        readiness_checks={"data_dir": health.data_dir_check(settings)},
+        restart_dispatcher=RestartDispatcher(),
+        backup_production=production,
+        restore_gate=gate,
+        extra_subsystems=tuple(extra_subsystems),
     )
-    app.state.flash_key = secrets.token_bytes(FLASH_KEY_BYTES)
-    app.state.results = results.ResultStore()
-    app.state.rate_limiter = AddressRateLimiter()
-    app.state.webhook_limiter = WebhookCallLimiter()
-    app.state.git_fetch_slots = new_git_fetch_slots()
-    app.state.container_file_slots = ContainerFileSlots()
-    app.state.readiness_checks = {"data_dir": health.data_dir_check(settings)}
-    app.state.backup_production = BackupProduction(settings.data_dir)
-    app.state.restore_gate = RestoreGate()
-    app.state.restore = RestoreCoordinator(
-        gate=app.state.restore_gate,
-        production=app.state.backup_production,
+    state.restore = RestoreCoordinator(
+        gate=gate,
+        production=production,
         data_dir=settings.data_dir,
-        runtime=partial(_restore_runtime, app),
+        runtime=partial(_restore_runtime, state),
         stop_runtime=partial(stop_runtime, app),
         start_runtime=partial(start_runtime, app, during="restore"),
-        clock=lambda: app.state.auth.clock(),
-        busy=lambda: app.state.encryption.check_running(),
+        clock=lambda: state.auth.clock(),
+        busy=lambda: state.encryption.check_running(),
     )
-    app.state.encryption = EncryptionService(
-        gate=app.state.restore_gate,
-        production=app.state.backup_production,
+    state.encryption = EncryptionService(
+        gate=gate,
+        production=production,
         data_dir=settings.data_dir,
-        runtime=partial(_restore_runtime, app),
+        runtime=partial(_restore_runtime, state),
         settings=settings,
-        clock=lambda: app.state.auth.clock(),
+        clock=lambda: state.auth.clock(),
     )
+    app.state = State({"runtime": state})
 
 
 @dataclass(frozen=True, slots=True)

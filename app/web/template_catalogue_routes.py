@@ -9,7 +9,6 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ValidationFailed
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
-from app.services.assembly import CatalogueAdmin
 from app.services.template_catalogues import (
     KIND_LABELS,
     KINDS,
@@ -28,6 +27,7 @@ from app.web.object_pages import redirect, route
 from app.web.origins import RequestOrigin
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
 from app.web.templating import is_htmx_request, render_fragment, render_page
+from app.wiring.providers.instance import CatalogueAdmin
 
 router = APIRouter(prefix="/template-catalogues", dependencies=[Depends(require_administrator)])
 

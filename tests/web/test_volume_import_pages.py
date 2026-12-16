@@ -40,7 +40,7 @@ STACK_LABEL = "com.docker.compose.project"
 async def import_host(world: World) -> AsyncIterator[ImportEngine]:
     fake = stock(ImportEngine())
     fake.add_image(IMAGE)
-    engine = world.app.state.engine
+    engine = world.app.state.runtime.engine
     registry = EngineClientRegistry(lambda settings: fake.bundle())
     engine.registry = registry
     yield fake
@@ -78,12 +78,12 @@ async def upload(
 
 
 def spooled(world: World) -> list[Path]:
-    directory = world.app.state.settings.data_dir / SPOOL_DIRECTORY
+    directory = world.app.state.runtime.settings.data_dir / SPOOL_DIRECTORY
     return sorted(directory.glob("*")) if directory.exists() else []
 
 
 async def rows(world: World) -> list[dict[str, object]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if r["action"] == "volume_imported"]
 
 

@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.runtime import attached_runtime
 from app.selfcheck import StartupCheckFailed
 from app.tls import TLS_SELF_SIGNED_SCOPE_KEY
 
@@ -26,7 +27,6 @@ CONTENT_SECURITY_POLICIES: Final[Mapping[PolicyName, str]] = MappingProxyType(
 )
 HSTS_VALUE: Final = "max-age=31536000"
 POLICY_STATE_KEY: Final = "content_security_policy"
-STARTUP_FAILURE_ATTRIBUTE: Final = "startup_failure"
 
 _FIXED_HEADERS: Final = {
     "X-Content-Type-Options": "nosniff",
@@ -89,18 +89,19 @@ class DockminApp(FastAPI):
             await super().__call__(scope, receive, send)
             return
 
-        if hasattr(self.state, STARTUP_FAILURE_ATTRIBUTE):
-            delattr(self.state, STARTUP_FAILURE_ATTRIBUTE)
+        runtime = attached_runtime(self)
+        if runtime is not None:
+            runtime.startup_failure = None
 
         async def quiet_send(message: Message) -> None:
-            failed = getattr(self.state, STARTUP_FAILURE_ATTRIBUTE, None)
-            if message["type"] == "lifespan.startup.failed" and failed is not None:
+            failed = runtime is not None and runtime.startup_failure is not None
+            if message["type"] == "lifespan.startup.failed" and failed:
                 message = {**message, "message": ""}
             await send(message)
 
         try:
             await super().__call__(scope, receive, quiet_send)
         except StartupCheckFailed as error:
-            if getattr(self.state, STARTUP_FAILURE_ATTRIBUTE, None) is not error:
+            if runtime is None or runtime.startup_failure is not error:
                 raise
-            delattr(self.state, STARTUP_FAILURE_ATTRIBUTE)
+            runtime.startup_failure = None

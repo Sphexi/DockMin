@@ -70,7 +70,7 @@ def bench(settings: Settings, clock: Ticker) -> Any:
 
 
 def read(app: Any, value: str, *, session_token: str = "") -> tuple[Flash, ...]:
-    settings: Settings = app.state.settings
+    settings: Settings = app.state.runtime.settings
     cookies = {flash_cookie_name(settings): value}
     if session_token:
         cookies[session_cookie_name(settings)] = session_token
@@ -116,7 +116,7 @@ def test_a_cookie_that_is_not_a_signed_payload_yields_no_notices(bench: Any, val
 
 
 def test_a_cookie_that_was_read_and_found_invalid_is_expired_on_the_response(bench: Any) -> None:
-    settings: Settings = bench.state.settings
+    settings: Settings = bench.state.runtime.settings
     request = request_with(bench, {flash_cookie_name(settings): "garbage"})
     response = Response()
 
@@ -220,7 +220,9 @@ def test_a_notice_older_than_the_maximum_age_is_ignored(
 
 def forged(app: FastAPI, client: AsyncClient, flashes: list[Flash], session_token: str) -> None:
     _, value = issue_flash(app, flashes, session_token=session_token)
-    client.cookies.set(flash_cookie_name(app.state.settings), value, domain=SERVER_DOMAIN, path="/")
+    client.cookies.set(
+        flash_cookie_name(app.state.runtime.settings), value, domain=SERVER_DOMAIN, path="/"
+    )
 
 
 async def test_a_page_shows_a_notice_escaped_and_expires_its_cookie_so_the_next_page_has_none(

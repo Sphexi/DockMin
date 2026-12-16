@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from httpx import AsyncClient, Response
 
-import app.services.stack_dismissal_assembly as assembly
 import app.services.swarm_stacks as swarm_stacks
+import app.wiring.stack_records as stack_records
 from app.db.repositories.stack_dismissal import StackDismissalRepository
 from app.services.stack_dismissal_views import HostMembers
 from app.services.stack_dismissals import MAX_DISMISSED_OBJECTS
@@ -113,8 +113,8 @@ async def stored_dismissals(world: World) -> int:
 
 
 async def seed_dismissal(world: World, kind: Any, name: str, objects: list[str]) -> None:
-    async with world.app.state.database.session() as db:
-        await StackDismissalRepository(db, world.app.state.auth.clock).put_dismissal(
+    async with world.app.state.runtime.database.session() as db:
+        await StackDismissalRepository(db, world.app.state.runtime.auth.clock).put_dismissal(
             world.remote_id, kind, name, objects, None
         )
 
@@ -256,7 +256,7 @@ async def test_a_project_with_a_container_a_stale_digest_or_too_many_objects_is_
     async def flood(environment_id: int, key: str) -> HostMembers:
         return HostMembers(0, tuple(f"network:{n}" for n in range(MAX_DISMISSED_OBJECTS + 1)))
 
-    monkeypatch.setattr(assembly, "_compose_reader", lambda hosts: flood)
+    monkeypatch.setattr(stack_records, "_compose_reader", lambda hosts: flood)
     many = await post_form(admin_client, dismiss_path(base, GONE), expected_objects=digest)
 
     assert with_container.status_code == CONFLICT

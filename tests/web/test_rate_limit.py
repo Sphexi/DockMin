@@ -191,13 +191,13 @@ class CountingLimiter(AddressRateLimiter):
 @pytest.fixture
 def frozen_limiter(started_app: FastAPI) -> CountingLimiter:
     limiter = CountingLimiter()
-    started_app.state.rate_limiter = limiter
+    started_app.state.runtime.rate_limiter = limiter
     return limiter
 
 
 @pytest.fixture
 def direct_clients(started_app: FastAPI) -> None:
-    started_app.state.settings = started_app.state.settings.model_copy(
+    started_app.state.runtime.settings = started_app.state.runtime.settings.model_copy(
         update={"direct_clients": True}
     )
 
@@ -336,7 +336,7 @@ async def test_arriving_on_the_https_listener_alone_refuses_nothing(
 async def test_behind_trusted_proxies_the_limit_applies_without_the_listener_mark(
     started_app: FastAPI, anonymous_client: AsyncClient
 ) -> None:
-    started_app.state.settings = started_app.state.settings.model_copy(
+    started_app.state.runtime.settings = started_app.state.runtime.settings.model_copy(
         update={"trusted_proxies": ["127.0.0.0/8", "203.0.113.0/24"]}
     )
 

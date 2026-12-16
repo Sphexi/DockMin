@@ -22,7 +22,7 @@ async def test_nothing_is_read_verified_or_fetched_while_the_feature_is_off(
     started_app: FastAPI, browsers: Browsers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signer = ec_signer()
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET external_identity = ? WHERE id = ?", (EMAIL, STANDARD_ID))
     monkeypatch.setattr(JwtVerifier, "verify", _tripwire)
     monkeypatch.setattr(JwksFetcher, "fetch", _tripwire)
@@ -35,7 +35,7 @@ async def test_nothing_is_read_verified_or_fetched_while_the_feature_is_off(
     login = await client.get("/login", headers={HEADER: signer.token()})
     public = await client.get("/api/settings/public")
 
-    assert started_app.state.auth.platform is None
+    assert started_app.state.runtime.auth.platform is None
     assert (page.status_code, page.headers["location"]) == (SEE_OTHER, "/login?next=%2Faccount")
     assert "Continue as" not in login.text
     assert public.json()["authentication_methods"] == ["internal"]

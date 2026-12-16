@@ -17,9 +17,9 @@ from app.docker_engine.registry import EngineClientRegistry
 from app.services.export_manifest import parse_manifest
 from app.services.export_sealing import MINIMUM_COST, open_sealed
 from app.services.stack_export import review_digest
-from app.services.stack_export_assembly import open_stack_export_service
 from app.services.volume_export import ExportSlots
 from app.web.stack_export_routes import _ExportResponse
+from app.wiring.stack_records import open_stack_export_service
 from tests.auth_support import csrf_form
 from tests.environment_support import activity_rows
 from tests.object_support import add_container, hidden_values, visible_text, volume_mount
@@ -58,7 +58,7 @@ def cheap_sealing(monkeypatch: pytest.MonkeyPatch) -> None:
 async def export_host(world: World) -> AsyncIterator[SwarmVolumeEngine]:
     fake = stocked(SwarmVolumeEngine())
     registry = EngineClientRegistry(lambda settings: fake.bundle())
-    world.app.state.engine.registry = registry
+    world.app.state.runtime.engine.registry = registry
     yield fake
     fake.release_gates()
     await registry.aclose()
@@ -67,7 +67,7 @@ async def export_host(world: World) -> AsyncIterator[SwarmVolumeEngine]:
 @pytest.fixture
 async def swarm_manager(world: World, export_host: SwarmVolumeEngine) -> SwarmVolumeEngine:
     export_host.volume_labels[VOLUME] = {SWARM_LABEL: STACK}
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(
             "UPDATE environment SET type = 'swarm', swarm_state = 'active', "
             "swarm_control_available = 1 WHERE id = ?",
@@ -77,11 +77,11 @@ async def swarm_manager(world: World, export_host: SwarmVolumeEngine) -> SwarmVo
 
 
 async def seed(world: World, kind: str = "compose", **options: Any) -> str:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         stack = await seed_export_stack(
             db,
-            world.app.state.vault,
-            world.app.state.auth.clock,
+            world.app.state.runtime.vault,
+            world.app.state.runtime.auth.clock,
             environment_id=world.remote_id,
             kind=kind,  # type: ignore[arg-type]
             **options,
@@ -103,7 +103,7 @@ def detail_path(world: World, kind: str = "compose") -> str:
 
 
 async def export_rows(world: World) -> list[dict[str, Any]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         return [r for r in await activity_rows(db) if str(r["action"]).startswith("stack_export")]
 
 
@@ -360,7 +360,7 @@ async def test_dockmins_own_stack_and_volume_are_refused(
     digest = await seed(world)
     export_host.add_volume(SELF_VOLUME, labels={COMPOSE_LABEL: STACK})
     known = {world.remote_id: frozenset({"/srv"})}
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id, volumes=(SELF_VOLUME,)), mount_sources=known
     )
 
@@ -368,7 +368,7 @@ async def test_dockmins_own_stack_and_volume_are_refused(
     refused = await admin_client.post(
         export_path(world), data=sealed_form(admin_client, digest, volume=[SELF_VOLUME])
     )
-    world.app.state.self_identity = dataclasses.replace(
+    world.app.state.runtime.self_identity = dataclasses.replace(
         home_identity(world.remote_id, compose_project=STACK), mount_sources=known
     )
     own = await admin_client.get(export_path(world))
@@ -389,7 +389,7 @@ async def test_a_response_that_the_client_abandons_releases_the_export(
     export_host.serve_volume(VOLUME, volume_tar({"big": b"x" * (1 << 20)}))
     slots = ExportSlots()
     holder = AsyncExitStack()
-    service = await holder.enter_async_context(open_stack_export_service(world.app))
+    service = await holder.enter_async_context(open_stack_export_service(world.app.state.runtime))
     service._slots = slots
     stream = await service.export(
         ADMIN, world.remote_id, "compose", STACK, digest, PASSPHRASE, [VOLUME]

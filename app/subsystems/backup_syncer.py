@@ -29,6 +29,7 @@ from app.scheduler.model import RunFailed, RunResult
 from app.services.activity import completed
 from app.services.authorisation import Authoriser
 from app.services.backups import BackupProduction
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_storage import (
     BACKUP_KEY_NAME,
     CredentialUnreadable,
@@ -143,7 +144,7 @@ class BackupSyncer(Subsystem):
     async def authorise_target(
         self,
         principal: Principal,
-        environment_id: int | None,
+        environment_id: EnvironmentPass | None,
         selector: str,
         authoriser: Authoriser,
     ) -> None:

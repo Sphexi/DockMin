@@ -6,12 +6,13 @@ import socket
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal, Protocol
-
-from starlette.applications import Starlette
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from app.db.repositories.environment import ConnectionKind
 from app.logging import get_logger
+
+if TYPE_CHECKING:
+    from app.runtime import AppRuntime
 
 logger = get_logger(__name__)
 
@@ -154,12 +155,12 @@ def no_identity() -> SelfIdentity:
     return NOT_CONTAINERISED
 
 
-def source_of(app: Starlette) -> SelfIdentitySource:
-    """Return a reader of the identity the application currently holds."""
+def source_of(runtime: "AppRuntime") -> SelfIdentitySource:
+    """Return a reader of the identity the running application currently holds."""
 
     def current() -> SelfIdentity:
-        held = getattr(app.state, "self_identity", None)
-        return held if isinstance(held, SelfIdentity) else NOT_CONTAINERISED
+        held = runtime.self_identity
+        return NOT_CONTAINERISED if held is None else held
 
     return current
 

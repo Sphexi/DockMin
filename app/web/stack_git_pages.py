@@ -6,7 +6,6 @@ from typing import Final
 
 from fastapi import Request
 
-from app.services.assembly import StackServices
 from app.services.containers import ContainerListTooLarge
 from app.services.git_source import GIT_MESSAGES, GitSourceUnavailable
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
@@ -14,6 +13,7 @@ from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.stack_views import GitSourceView, StackDetail
 from app.web.object_pages import Failure, read_form, route
 from app.web.stack_pages import StackForm, VariableRow, padded, rows_from_form
+from app.wiring.stacks import StackServices
 
 DEFAULT_COMPOSE_PATH: Final = "compose.yaml"
 GIT_FIELDS: Final = frozenset(

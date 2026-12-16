@@ -40,7 +40,7 @@ async def test_an_action_on_dockmins_container_answers_409_with_the_stable_reaso
     container_host: ContainerEngine,
     action: str,
 ) -> None:
-    world.app.state.self_identity = home_identity(world.remote_id, container=WEB)
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, container=WEB)
 
     refused = await admin_api.post(f"{base(world)}/{WEB}/{action}")
 
@@ -58,7 +58,7 @@ async def test_starting_dockmins_container_is_not_refused(
     world: World,
     container_host: ContainerEngine,
 ) -> None:
-    world.app.state.self_identity = home_identity(world.remote_id, container=WEB)
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, container=WEB)
 
     started = await admin_api.post(f"{base(world)}/{WEB}/start")
 
@@ -73,7 +73,7 @@ async def test_recreating_dockmins_container_answers_409_and_leaves_it_in_place(
 ) -> None:
     container_host.add_image(IMAGE)
     seed_recreatable(container_host, name=RECREATED)
-    world.app.state.self_identity = home_identity(world.remote_id, container=OLD)
+    world.app.state.runtime.self_identity = home_identity(world.remote_id, container=OLD)
 
     refused = await admin_api.post(recreate_url(world), json={"expected_name": RECREATED})
 
@@ -93,11 +93,13 @@ class TestStacks:
         tmp_path: Path,
     ) -> ContainerEngine:
         container_host.add_image(IMAGE)
-        await install_scripted_compose(world.app.state.engine.compose, container_host)
+        await install_scripted_compose(world.app.state.runtime.engine.compose, container_host)
         text = scripted(WEB_SERVICE, record=str(tmp_path / "calls.jsonl"))
         created = await admin_api.post(stack_base(world), json=stack(STACK_NAME, text))
         assert created.status_code == CREATED
-        world.app.state.self_identity = home_identity(world.remote_id, compose_project=STACK_NAME)
+        world.app.state.runtime.self_identity = home_identity(
+            world.remote_id, compose_project=STACK_NAME
+        )
         return container_host
 
     async def test_stopping_the_stack_dockmin_belongs_to_answers_409_with_the_stable_reason(

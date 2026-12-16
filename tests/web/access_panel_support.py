@@ -54,7 +54,7 @@ async def create_team(client: AsyncClient, name: str) -> None:
 
 async def activity_details(app: FastAPI, action: str, result: str) -> list[dict[str, Any]]:
     """Return the stored detail of each activity row of the action and result, oldest first."""
-    async with app.state.database.session() as db:
+    async with app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT detail FROM activity_event WHERE action = ? AND result = ? ORDER BY id",
             (action, result),

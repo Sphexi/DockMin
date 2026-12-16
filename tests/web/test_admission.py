@@ -157,8 +157,8 @@ async def test_requests_cancelled_while_checked_or_served_give_their_places_back
 
 
 async def issue_token(app: FastAPI) -> str:
-    async with app.state.database.session() as db:
-        tokens = build_token_service(db, app.state.auth, ActivityRecorder(db))
+    async with app.state.runtime.database.session() as db:
+        tokens = build_token_service(db, app.state.runtime.auth, ActivityRecorder(db))
         issued = await tokens.create(
             Principal(STANDARD_ID, STANDARD_USERNAME, "standard"),
             label="probe",
@@ -169,7 +169,9 @@ async def issue_token(app: FastAPI) -> str:
 
 
 def cookie(app: FastAPI, value: str) -> tuple[tuple[bytes, bytes], ...]:
-    return ((b"cookie", f"{session_cookie_name(app.state.settings)}={value}".encode("latin-1")),)
+    return (
+        (b"cookie", f"{session_cookie_name(app.state.runtime.settings)}={value}".encode("latin-1")),
+    )
 
 
 def bearer(value: str) -> tuple[tuple[bytes, bytes], ...]:
@@ -235,7 +237,7 @@ async def test_the_check_accepts_live_credentials_without_recording_use_and_noth
         return await credential_is_valid(HTTPConnection(scope))
 
     async def used_at() -> Any:
-        async with started_app.state.database.session() as db:
+        async with started_app.state.runtime.database.session() as db:
             row = await db.fetch_one("SELECT last_used_at FROM api_token", ())
         return row[0]
 
@@ -252,10 +254,10 @@ async def test_the_check_accepts_live_credentials_without_recording_use_and_noth
         await valid(bearer(token), path="/users"),
         await valid((*bearer("not-a-token"), *cookie(started_app, ADMIN_SESSION_TOKEN))),
     ]
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE api_token SET expires_at = '2000-01-01T00:00:00Z'", ())
     expired = await valid(bearer(token))
-    async with started_app.state.database.session() as db:
+    async with started_app.state.runtime.database.session() as db:
         await db.execute("UPDATE api_token SET expires_at = NULL", ())
         await db.execute("UPDATE user SET is_enabled = 0 WHERE id = ?", (STANDARD_ID,))
     disabled = await valid(bearer(token))
@@ -269,7 +271,7 @@ async def test_the_check_accepts_live_credentials_without_recording_use_and_noth
 @pytest.mark.usefixtures("started_app")
 async def test_a_closed_database_verifies_nobody(app: FastAPI) -> None:
     scope = http_scope(extra_headers=cookie(app, ADMIN_SESSION_TOKEN), app=app)
-    await app.state.database.aclose()
+    await app.state.runtime.database.aclose()
 
     assert await credential_is_valid(HTTPConnection(scope)) is False
 

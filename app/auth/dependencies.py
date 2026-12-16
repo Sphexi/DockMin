@@ -30,6 +30,7 @@ from app.config import Settings, get_settings
 from app.db.engine import Database, DatabaseClosed, Session, get_session
 from app.db.repositories.user import UserRepository
 from app.paths import FAVICON_PATH, HEALTH_PATH, READY_PATH
+from app.runtime import runtime_of
 from app.services.activity import ActivityRecorder
 from app.web.admission import mark_signed_in
 from app.web.csrf import attach_csrf_cookie, is_webhook_call, new_token
@@ -47,8 +48,7 @@ PASSWORD_SIGN_IN_DISABLED = "password_sign_in_disabled"
 
 def get_runtime(connection: HTTPConnection) -> AuthRuntime:
     """Return the authentication state the application was constructed with."""
-    runtime: AuthRuntime = connection.app.state.auth
-    return runtime
+    return runtime_of(connection).auth
 
 
 async def get_activity(
@@ -79,8 +79,7 @@ def remote_address(request: HTTPConnection) -> str:
 
 
 def _database_of(connection: HTTPConnection) -> Database | None:
-    database: Database | None = getattr(connection.app.state, "database", None)
-    return database
+    return runtime_of(connection).database
 
 
 async def gate_setup(connection: HTTPConnection) -> None:
@@ -127,7 +126,7 @@ async def resolve_principal(connection: HTTPConnection) -> None:
     """
     connection.state.principal = None
     connection.state.authenticated_user_id = None
-    settings: Settings = connection.app.state.settings
+    settings = runtime_of(connection).settings
     if connection.scope["path"] in SETUP_EXEMPT_PATHS or is_webhook_call(connection):
         return
     runtime = get_runtime(connection)
@@ -222,8 +221,7 @@ async def _session_principal(
 
 def accounts_may_be_created(connection: HTTPConnection) -> bool:
     """Report whether the instance is open, so a first sign-in may write a new account."""
-    gate = getattr(connection.app.state, "restore_gate", None)
-    return gate is None or bool(gate.phase == "open")
+    return runtime_of(connection).restore_gate.phase == "open"
 
 
 def _queue_session_cookies(

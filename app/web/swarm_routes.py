@@ -10,14 +10,9 @@ from fastapi.responses import HTMLResponse, Response
 from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.services.assembly import Access, get_object_inspector
 from app.services.authorisation import ObjectInspector
 from app.services.container_actions import EngineRefused
-from app.services.host_objects import (
-    NetworkListTooLarge,
-    ServiceListTooLarge,
-    VolumeListTooLarge,
-)
+from app.services.host_objects import NetworkListTooLarge, ServiceListTooLarge, VolumeListTooLarge
 from app.services.object_inspector import (
     SWARM_OBJECT_ID,
     EngineObjectInspector,
@@ -25,17 +20,9 @@ from app.services.object_inspector import (
     ObjectTooLarge,
 )
 from app.services.object_locks import ObjectBusy
-from app.services.pull_credentials import (
-    CredentialChoiceRequired,
-)
+from app.services.pull_credentials import CredentialChoiceRequired
 from app.services.registry_resolution import CredentialSetUnavailable
-from app.services.swarm import (
-    NodeChangedSinceReview,
-    NodeGone,
-    NodeRefused,
-    SwarmListTooLarge,
-)
-from app.services.swarm_assembly import Swarm, SwarmServices
+from app.services.swarm import NodeChangedSinceReview, NodeGone, NodeRefused, SwarmListTooLarge
 from app.services.swarm_configs import (
     SwarmObjectChangedSinceReview,
     SwarmObjectGone,
@@ -65,6 +52,9 @@ from app.web.object_pages import (
     unavailable_page,
 )
 from app.web.problems import unreachable_copy
+from app.wiring.providers.hosts import Swarm
+from app.wiring.providers.request import Access, get_object_inspector
+from app.wiring.swarm import SwarmServices
 
 SEGMENT_MAX: Final = 128
 MAX_DIGITS: Final = 19

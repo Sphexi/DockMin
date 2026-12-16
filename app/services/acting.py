@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from app.auth.principal import Principal
 from app.services.activity import Actor, SubsystemActor, UserActor
+from app.services.environment_pass import EnvironmentPass
 from app.services.object_locks import ObjectKey
 
 
@@ -13,22 +14,25 @@ from app.services.object_locks import ObjectKey
 class AutomationAuthority:
     """What a subsystem run may do on a service's behalf: act as itself, check the rule owner.
 
-    `authorise` raises PermissionDenied or ResourceNotFound
-    unless the rule's owner may write to the object; `authorise_read` does the same for read. `hold`
-    takes the object's lock, waiting up to `lock_wait`, and raises ObjectBusy or
-    RunSkipped("suppressed") on entry. `owner_is_administrator` is the owner's role when the run
-    started and is only meaningful after a successful `authorise`, which refuses once the role
-    changes. `authorise_credential_set` raises CredentialSetUnavailable unless the owner may pull
-    with the credential set on the rule's environment.
+    `authorise` returns a pass for the object's environment, and raises PermissionDenied or
+    ResourceNotFound unless the rule's owner may write to the object; `authorise_read` does the
+    same for read. `hold` takes the object's lock, waiting up to `lock_wait`, and raises
+    ObjectBusy or RunSkipped("suppressed") on entry. `owner_is_administrator` is the owner's role
+    when the run started and is only meaningful after a successful `authorise`, which refuses once
+    the role changes. `authorise_credential_set` raises CredentialSetUnavailable unless the owner
+    may pull with the credential set on the rule's environment. `environment_pass` returns a pass
+    for the rule's environment; PermissionDenied for another, unless the owner is an
+    administrator.
     """
 
     actor: SubsystemActor
-    authorise: Callable[[ObjectKey], Awaitable[None]]
+    authorise: Callable[[ObjectKey], Awaitable[EnvironmentPass]]
     hold: Callable[[ObjectKey, str], AbstractAsyncContextManager[None]]
     lock_wait: float
-    authorise_read: Callable[[ObjectKey], Awaitable[None]]
+    authorise_read: Callable[[ObjectKey], Awaitable[EnvironmentPass]]
     owner_is_administrator: bool
     authorise_credential_set: Callable[[int], Awaitable[None]]
+    environment_pass: Callable[[int], EnvironmentPass]
 
     @property
     def subsystem_actor(self) -> SubsystemActor:

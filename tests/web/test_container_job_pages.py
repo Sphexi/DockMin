@@ -11,6 +11,7 @@ from httpx import AsyncClient, Response
 
 from app.auth.errors import PermissionDenied
 from app.services import container_jobs
+from app.wiring.containers import container_job_host
 from tests.access_support import ADMIN, STANDARD
 from tests.auth_support import csrf_form
 from tests.docker_engine.container_engine import ContainerEngine, created_id
@@ -69,12 +70,12 @@ async def start_recreate(client: AsyncClient, world: World, container: str = OLD
 
 
 async def settled(world: World, job_id: str) -> None:
-    task = world.app.state.engine.image_jobs._jobs[job_id].task
+    task = world.app.state.runtime.engine.image_jobs._jobs[job_id].task
     await asyncio.wait_for(asyncio.wait({task}), WAIT_SECONDS)
 
 
 async def event_rows(world: World, action: str) -> list[tuple[str, dict[str, Any]]]:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         rows = await db.fetch_limited(
             "SELECT result, detail FROM activity_event WHERE action = ? ORDER BY id",
             (action,),
@@ -88,7 +89,7 @@ async def stopped_jobs(world: World, container_host: ContainerEngine) -> AsyncIt
     """Release the daemon and end every job still running before the application closes."""
     yield
     container_host.release_gates()
-    registry = world.app.state.engine.image_jobs
+    registry = world.app.state.runtime.engine.image_jobs
     tasks = [job.task for job in registry._jobs.values() if job.task and not job.task.done()]
     for task in tasks:
         task.cancel()
@@ -133,7 +134,7 @@ async def test_a_pulling_create_writes_one_row_with_the_detail_a_synchronous_cre
 ) -> None:
     container_host.add_image(IMAGE)
     synchronous = await start_create(admin_client, world, IMAGE)
-    jobs_after_synchronous = len(world.app.state.engine.image_jobs)
+    jobs_after_synchronous = len(world.app.state.runtime.engine.image_jobs)
     pulling = await start_create(admin_client, world, PULLED_IMAGE)
     await settled(world, job_of(pulling))
 
@@ -174,7 +175,7 @@ async def test_a_create_that_does_not_pull_stays_synchronous(
     assert posted.status_code == SEE_OTHER
     assert "/jobs/" not in posted.headers["location"]
     assert posted.headers["location"].startswith(f"{containers_path(world)}/{NEW}?created=started")
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0
     assert container_host.verbs() == ["create", "start"]
 
 
@@ -187,7 +188,7 @@ async def test_a_refused_pulling_create_shows_the_form_in_place_and_starts_no_jo
     )
 
     assert posted.status_code == 400 and invalid.status_code == 400
-    assert len(world.app.state.engine.image_jobs) == 0
+    assert len(world.app.state.runtime.engine.image_jobs) == 0
     assert container_host.mutations() == []
 
 
@@ -242,7 +243,7 @@ async def test_cancelling_after_the_pull_changes_nothing_and_the_container_is_cr
     cancelled = await admin_client.post(
         job_url(world, job_id, "/cancel"), data=csrf_form(admin_client)
     )
-    still_running = world.app.state.engine.image_jobs.view(job_id, ADMIN).state
+    still_running = world.app.state.runtime.engine.image_jobs.view(job_id, ADMIN).state
     gate.release.set()
     await settled(world, job_id)
 
@@ -279,13 +280,13 @@ async def test_a_starter_disabled_during_the_pull_ends_the_job_before_the_contai
     job_id = job_of(await start_create(admin_client, world))
     await asyncio.wait_for(gate.entered.wait(), WAIT_SECONDS)
 
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET is_enabled = 0 WHERE id = ?", (ADMIN.user_id,))
     await asyncio.wait_for(revoked.wait(), WAIT_SECONDS)
     gate.release.set()
     await settled(world, job_id)
 
-    view = world.app.state.engine.image_jobs.view(job_id, ADMIN)
+    view = world.app.state.runtime.engine.image_jobs.view(job_id, ADMIN)
     assert (view.state, view.outcome.reason) == ("failed", "forbidden")
     assert view.outcome.message == "You no longer have permission for this action."
     assert NEW not in container_host.boxes
@@ -301,18 +302,20 @@ async def test_a_starter_disabled_during_the_pull_ends_the_job_before_the_contai
 async def test_a_job_whose_starter_is_disabled_or_demoted_is_refused_at_its_start(
     world: World, change: str
 ) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute(f"UPDATE user SET {change} WHERE id = ?", (ADMIN.user_id,))
 
     with pytest.raises(PermissionDenied):
-        await container_jobs._current_principal(world.app, ADMIN)
+        await container_jobs._current_principal(container_job_host(world.app.state.runtime), ADMIN)
 
 
 async def test_a_job_starts_as_the_account_stands_now(world: World) -> None:
-    async with world.app.state.database.session() as db:
+    async with world.app.state.runtime.database.session() as db:
         await db.execute("UPDATE user SET role = 'administrator' WHERE id = ?", (STANDARD.user_id,))
 
-    current = await container_jobs._current_principal(world.app, STANDARD)
+    current = await container_jobs._current_principal(
+        container_job_host(world.app.state.runtime), STANDARD
+    )
 
     assert current.is_administrator
 
@@ -393,7 +396,7 @@ async def test_a_standard_user_cannot_see_stream_or_cancel_another_users_job(
 
     assert (page.status_code, stream.status_code, cancel.status_code) == (NOT_FOUND,) * 3
     assert by_owner.status_code == 200
-    assert world.app.state.engine.image_jobs.running_count() == 1
+    assert world.app.state.runtime.engine.image_jobs.running_count() == 1
 
 
 async def test_a_job_page_answers_404_for_another_environment_a_pull_job_and_a_bad_id(
@@ -438,7 +441,7 @@ async def test_the_user_limit_is_shared_by_pull_and_create_jobs_and_a_refused_cr
     assert first != second
     assert refused.status_code == TOO_MANY
     assert "transfers running" in text_of(refused)
-    assert world.app.state.engine.image_jobs.running_count() == 2
+    assert world.app.state.runtime.engine.image_jobs.running_count() == 2
 
 
 async def test_a_running_job_page_works_without_script(
