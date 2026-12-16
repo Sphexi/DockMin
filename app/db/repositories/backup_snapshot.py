@@ -87,14 +87,17 @@ def schema_version(connection: sqlite3.Connection) -> int:
 
 
 def strip_ephemeral(connection: sqlite3.Connection) -> None:
-    """Delete every browser session and login throttle row, overwriting their content on disk.
+    """Delete sessions, login throttle rows and open recreates, overwriting them on disk.
 
+    An open recreate describes the host at this moment, which a later restore must not act on.
     Leaves secure_delete switched on for the connection.
     """
     connection.execute("PRAGMA secure_delete = ON")
     with _savepoint(connection):
         connection.execute("DELETE FROM session")
         connection.execute("DELETE FROM login_throttle")
+        if _table_exists(connection, "open_recreate"):
+            connection.execute("DELETE FROM open_recreate")
 
 
 def integrity_findings(connection: sqlite3.Connection, *, limit: int) -> list[str]:

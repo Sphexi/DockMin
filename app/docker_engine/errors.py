@@ -28,7 +28,10 @@ class EnvironmentUnreachable(EngineError):
 
 
 class RequestOutcomeUnknown(EnvironmentUnreachable):
-    """The request was sent and the host stopped answering, so the change may have happened."""
+    """The request may have reached the host and no usable answer came back.
+
+    A change that fails in any way but a refused connection ends like this: it may have happened.
+    """
 
 
 class ResponseTooLarge(EngineError):

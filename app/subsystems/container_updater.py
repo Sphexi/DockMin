@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
@@ -16,11 +17,11 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
-from app.db.repositories.activity_event import ActivityEventRepository, DetailValue
-from app.db.repositories.clocked import parse_timestamp
+from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.job_run import MAX_RUN_DETAIL_KEYS
 from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.db.repositories.stack import StackKind, StackRepository
+from app.db.repositories.updater_hold import Hold, HoldTargetType
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError
 from app.docker_engine.models import ContainerSummary
@@ -47,6 +48,7 @@ from app.services.containers import display_name
 from app.services.image_bindings import bare_image_id, parse_pull_reference
 from app.services.image_queries import automation_plan
 from app.services.image_updates import (
+    BUSY_REASON,
     MAX_CHECK_REFERENCES,
     ImageUpdateService,
     UpdateStatus,
@@ -82,7 +84,6 @@ from app.subsystems.acting_run import (
     forecast_busy,
     listing,
     permitted,
-    rechecking,
     record_unwritable,
 )
 from app.subsystems.base import (
@@ -95,7 +96,7 @@ from app.subsystems.base import (
     TargetPreview,
     environment_outcome,
 )
-from app.subsystems.container_rollbacks import ROLLED_BACK_ACTION, record_rollback
+from app.subsystems.container_rollbacks import record_rollback
 from app.subsystems.pattern_targets import (
     match_services,
     match_stacks,
@@ -104,6 +105,7 @@ from app.subsystems.pattern_targets import (
     visible_service_names,
     visible_stack_names,
 )
+from app.subsystems.run_listing import ProjectContainer, RunListing, guarding
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     ContainerPatternTarget,
@@ -121,6 +123,14 @@ from app.subsystems.selectors import (
     only_name,
     parse_selector_text,
 )
+from app.subsystems.updater_holds import (
+    COMPOSE_REFUSED_FOR_GOOD,
+    PERMANENT_REFUSALS,
+    REFUSED_ACTION,
+    SIGNATURE_LIMIT,
+    HoldKeeper,
+    refusal_signature,
+)
 from app.subsystems.updater_targets import (
     TARGET_MISSING,
     Verdict,
@@ -137,9 +147,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 NAME: Final = "container-updater"
-REFUSED_ACTION: Final = "image_update_refused"
-RECREATED_ACTION: Final = "container_recreated"
-REDEPLOYED_ACTION: Final = "stack_redeployed"
 TRIGGER: Final = "update"
 COMPOSE_UNAVAILABLE: Final = "Compose is not available."
 MAX_EXAMINED: Final = 200
@@ -149,22 +156,19 @@ MAX_PULLS: Final = 25
 MAX_PREVIEW_NAMES: Final = 20
 ALL_STACK_KINDS: Final[frozenset[StackKind]] = frozenset({"compose", "swarm"})
 START_BUDGET: Final = timedelta(minutes=30)
-SIGNATURE_LIMIT: Final = 400
 STACK_SKIPS: Final = frozenset({"pending_changes", "partly_stopped", "not_running", "not_deployed"})
 REFRESHED: Final = "refreshed"
 DEFERRED: Final = "deferred"
-PERMANENT_REFUSALS: Final = frozenset({"restricted_option", "not_recreatable", "invalid"})
 CHECK_REFUSALS: Final = {
     "authentication_required": "authentication_required",
     "private_address": "private_address",
     "credential_mismatch": "credential_mismatch",
     "credential_not_available": "credential_unavailable",
 }
-UNCHECKABLE: Final = frozenset({"no_local_digest"})
-# Refusal reasons that stored rows may still carry; no current run produces them.
+UNCHECKABLE: Final = frozenset({"no_local_digest", BUSY_REASON})
+# Refusal reasons that stored holds may still carry; no current run produces them.
 RETIRED_REFUSALS: Final = frozenset({"not_bound", "credential_missing"})
 
-COMPOSE_REFUSED_FOR_GOOD: Final = frozenset({"restricted", "refused_construct", "invalid"})
 CREDENTIAL_REJECTIONS: Final = {"credential_unavailable": "credential_unavailable"}
 
 type PlanReason = Verdict | Literal["redeploy"]
@@ -174,13 +178,11 @@ type PlanReason = Verdict | Literal["redeploy"]
 class PassSettings:
     """Who a pass acts as and what it leaves out.
 
-    `subsystem` and `trigger` name the actor whose holds are read and the trigger noted on every
-    row; `notes` are added to each note. `redeploy` recreates the targets from their own
-    configuration with no registry request. `detail` is added to the result; `mode` replaces the
-    parameters' action in it.
+    `trigger` is noted on every row; `notes` are added to each note. `redeploy` recreates the
+    targets from their own configuration with no registry request. `detail` is added to the
+    result; `mode` replaces the parameters' action in it.
     """
 
-    subsystem: str = NAME
     trigger: str = TRIGGER
     notes: Mapping[str, DetailValue] = field(default_factory=dict)
     refresh: bool = True
@@ -353,13 +355,6 @@ class _Pulled:
     error: BaseException | None = None
 
 
-def refusal_signature(refusals: Sequence[tuple[str, str]]) -> str:
-    """Return the text that says which references were refused and why; equal text, same refusal."""
-    return ",".join(f"{reference}={reason}" for reference, reason in sorted(refusals))[
-        :SIGNATURE_LIMIT
-    ]
-
-
 async def record_refusal(
     activity: ActivityRecorder,
     authority: AutomationAuthority,
@@ -372,7 +367,7 @@ async def record_refusal(
     reason: str,
     refused: str | None = None,
 ) -> None:
-    """Write the row that holds an object whose bound credentials cannot pull its image."""
+    """Write the row of an object whose bound credentials cannot pull its image."""
     await activity.record_failure(
         authority.actor,
         action=REFUSED_ACTION,
@@ -442,6 +437,7 @@ class _Pass:
     rotation: int
     cursors: FallbackCursors
     started: datetime
+    holds: HoldKeeper
     settings: PassSettings = field(default_factory=PassSettings)
     tally: _Tally = field(default_factory=_Tally)
     counts: Counter[str] = field(default_factory=Counter)
@@ -450,6 +446,8 @@ class _Pass:
     pulled: dict[str, _Pulled] = field(default_factory=dict)
     available: list[str] = field(default_factory=list)
     would_pull: list[str] = field(default_factory=list)
+    listing: RunListing | None = None
+    settled: bool = False
     matched: int = 0
     dynamic: bool = False
     stack_kinds: frozenset[StackKind] = ALL_STACK_KINDS
@@ -539,6 +537,13 @@ class _Pass:
         whole = self.selector
         tally.track_targets()
         self.name_count = len(names)
+        self.listing = RunListing(
+            self.context,
+            self.services.hosts,
+            self.environment_id,
+            names,
+            self.deps.engine.refresher.poke,
+        )
         for name in names:
             self.selector = make(name)
             tally.begin(name)
@@ -603,9 +608,19 @@ class _Pass:
     def planning_update(self) -> bool:
         return self.params.action == "update" or self.settings.redeploy or self.context.dry_run
 
+    async def _settle_left_open(self) -> None:
+        """Settle, once a run, what earlier recreates of this rule left open on the host."""
+        if self.settled or not self.planning_update or self.context.dry_run:
+            return
+        self.settled = True
+        await self.recreation.settle_left_open(self.environment_id, rule_id=self.rule_id)
+
     async def plan_containers(self) -> None:
         """Decide, for each matched running container, whether and how it is updated."""
+        await self._settle_left_open()
         rows = await self._matched()
+        if not self.context.dry_run:
+            await self.holds.drop_gone(await self.services.hosts.client(self.environment_id))
         candidates = await self._visible(rows)
         if rows and not candidates and self.explicit:
             raise RunFailed("target_missing", TARGET_MISSING)
@@ -633,16 +648,15 @@ class _Pass:
         key = ObjectKey(environment_id, "stack", canonical_stack_key(row.name))
         if await context.standing(key) == "hidden":
             raise RunFailed("target_missing", TARGET_MISSING)
+        assert self.listing is not None
         try:
-            client = await self.services.hosts.client(environment_id)
-            listed = await read_project_containers(client)
+            project = await self.listing.projects.members(key.object_id)
         except EngineError as error:
             raise unavailable_from(error) from None
         except ObjectTooLarge as error:
             self.matched += 1
             tally.count("failed", reason=failure_reason(error))
             return
-        project = [c for c in listed if in_project(c.labels, key.object_id)]
         members = tuple(
             ObjectKey(environment_id, "container", c.id)
             for c in project
@@ -691,13 +705,7 @@ class _Pass:
     async def _plan_stack_redeploy(
         self, stack_name: str, key: ObjectKey, members: tuple[ObjectKey, ...]
     ) -> None:
-        if await self.refused_for_good(
-            "stack",
-            stack_name,
-            REDEPLOYED_ACTION,
-            COMPOSE_REFUSED_FOR_GOOD,
-            members=[("container", member.object_id) for member in members],
-        ):
+        if await self._redeploy_refused(stack_name, members):
             self.tally.count("held")
             return
         self.plans.append(
@@ -999,6 +1007,7 @@ class _Pass:
     ) -> dict[str, UpdateStatus]:
         """Check the references against their registries, or the digests `deployed` gives."""
         found: dict[str, UpdateStatus] = {}
+        rule = self.context.rule
         for start in range(0, len(references), MAX_CHECK_REFERENCES):
             chunk = list(references[start : start + MAX_CHECK_REFERENCES])
             extra = {} if deployed is None else {"deployed": {r: deployed[r] for r in chunk}}
@@ -1008,6 +1017,7 @@ class _Pass:
                     self.environment_id,
                     chunk,
                     authorise_set=self.context.authority().authorise_credential_set,
+                    owner_id=None if rule is None else rule.created_by_user_id,
                     **extra,
                 )
             except EnvironmentUnavailable:
@@ -1064,7 +1074,7 @@ class _Pass:
                 tally.count("failed", name=item.name, reason=refusal)
                 return
             refusals = ((item.reference, refusal),)
-            if await self._refusal_held("container", item.container_id, refusals):
+            if await self._refused_as("container", item.container_id, refusals):
                 tally.count("held")
                 return
             self.plans.append(
@@ -1128,7 +1138,7 @@ class _Pass:
         stack_name: str,
         key: ObjectKey,
         members: tuple[ObjectKey, ...],
-        project: Sequence[ContainerSummary],
+        project: Sequence[ProjectContainer],
     ) -> None:
         tally, counts = self.tally, self.counts
         inspector = self.services.inspector
@@ -1202,20 +1212,14 @@ class _Pass:
         if not self.planning_update:
             return
         owed = tuple(sorted(refusals.items()))
-        held = bool(owed) and await self._refusal_held("stack", stack_name, owed)
+        held = bool(owed) and await self._refused_as("stack", stack_name, owed)
         if held:
             owed = ()
         if not pulls and not local and not owed:
             if held:
                 tally.count("held")
             return
-        if not owed and await self.refused_for_good(
-            "stack",
-            stack_name,
-            REDEPLOYED_ACTION,
-            COMPOSE_REFUSED_FOR_GOOD,
-            members=[("container", member.object_id) for member in members],
-        ):
+        if not owed and await self._redeploy_refused(stack_name, members):
             tally.count("held")
             return
         changed = {*pulls, *local}
@@ -1233,72 +1237,22 @@ class _Pass:
             )
         )
 
-    async def _refusal_held(
-        self, target_type: str, target_id: str, refusals: Sequence[tuple[str, str]]
+    async def _refused_as(
+        self, target_type: HoldTargetType, target_id: str, refusals: Sequence[tuple[str, str]]
     ) -> bool:
-        """Report whether the newest row on the target already says what this run would say."""
-        return await self.refusal_held(
-            target_type,
-            target_id,
-            {REFUSED_ACTION, RECREATED_ACTION, REDEPLOYED_ACTION},
-            lambda detail: detail.get("refused") == refusal_signature(refusals),
+        return await self.holds.refuses(self.holds.target(target_type, target_id), refusals)
+
+    async def _recreate_refused(self, container_id: str) -> bool:
+        return await self.holds.refused_for_good(
+            self.holds.target("container", container_id), "recreate_refusal", PERMANENT_REFUSALS
         )
 
-    async def refusal_held(
-        self,
-        target_type: str,
-        target_id: str,
-        actions: Collection[str],
-        says_the_same: Callable[[Mapping[str, DetailValue]], bool],
-    ) -> bool:
-        """Report whether this rule's newest row of `actions` on the target is a standing refusal.
-
-        `says_the_same` judges the refusal row's detail; a user's action on the target or a save
-        of the rule after the row releases it.
-        """
-        events = ActivityEventRepository(self.context.db)
-        newest = await events.latest_subsystem_event(
-            self.environment_id,
-            target_type,
-            target_id,
-            subsystem=self.settings.subsystem,
-            rule_id=self.rule_id,
-            actions=actions,
-        )
-        if newest is None or newest.action != REFUSED_ACTION:
-            return False
-        if not says_the_same(newest.detail or {}):
-            return False
-        return not await self.released(events, target_type, target_id, newest.occurred_at)
-
-    async def refused_for_good(
-        self,
-        target_type: str,
-        target_id: str,
-        action: str,
-        reasons: frozenset[str],
-        *,
-        members: Sequence[tuple[str, str]] = (),
-    ) -> bool:
-        """Report whether the rule's newest `action` on the target failed for a repeating reason.
-
-        A user's action on the target, or on a `members` object given as (type, id), releases it.
-        """
-        events = ActivityEventRepository(self.context.db)
-        newest = await events.latest_subsystem_event(
-            self.environment_id,
-            target_type,
-            target_id,
-            subsystem=self.settings.subsystem,
-            rule_id=self.rule_id,
-            actions={action},
-        )
-        if newest is None or newest.result != "failure":
-            return False
-        if (newest.detail or {}).get("reason") not in reasons:
-            return False
-        return not await self.released(
-            events, target_type, target_id, newest.occurred_at, also=members
+    async def _redeploy_refused(self, stack_name: str, members: Sequence[ObjectKey]) -> bool:
+        return await self.holds.refused_for_good(
+            self.holds.target("stack", stack_name),
+            "redeploy_refusal",
+            COMPOSE_REFUSED_FOR_GOOD,
+            members=[("container", member.object_id) for member in members],
         )
 
     async def _rollback_held(
@@ -1309,75 +1263,12 @@ class _Pass:
         A newer remote digest is compared by digest; a newer local image by image id, since the
         local tag's digest need not be the one the failed update recorded.
         """
+        target = self.holds.target("container", container_id)
         if verdict == "update_available":
-            field_name, wanted = "digest_after", status.remote_digest
-        else:
-            field_name, wanted = "image_after", status.local_image_id
-        if wanted is None:
-            return False
-        if field_name == "image_after":
-            wanted = bare_image_id(wanted)
-        events = ActivityEventRepository(self.context.db)
-        newest = await events.latest_subsystem_event(
-            self.environment_id,
-            "container",
-            container_id,
-            subsystem=self.settings.subsystem,
-            rule_id=self.rule_id,
-            actions={ROLLED_BACK_ACTION, RECREATED_ACTION},
+            return await self.holds.rolled_back(target, digest=status.remote_digest)
+        return await self.holds.rolled_back(
+            target, image_id=bare_image_id(status.local_image_id or "")
         )
-        if newest is None or newest.action != ROLLED_BACK_ACTION:
-            return False
-        if (newest.detail or {}).get("verify_failure") == INTERRUPTED_FAILURE:
-            return False
-        recorded = (newest.detail or {}).get(field_name)
-        if field_name == "image_after" and isinstance(recorded, str):
-            recorded = bare_image_id(recorded)
-        if recorded is None or recorded != wanted:
-            return False
-        return not await self.released(events, "container", container_id, newest.occurred_at)
-
-    async def _recreate_refused(self, container_id: str) -> bool:
-        """Report whether the newest recreate by this rule failed for a reason a retry repeats."""
-        events = ActivityEventRepository(self.context.db)
-        newest = await events.latest_subsystem_event(
-            self.environment_id,
-            "container",
-            container_id,
-            subsystem=self.settings.subsystem,
-            rule_id=self.rule_id,
-            actions={RECREATED_ACTION},
-        )
-        if newest is None or newest.result != "failure":
-            return False
-        if (newest.detail or {}).get("reason") not in PERMANENT_REFUSALS:
-            return False
-        return not await self.released(events, "container", container_id, newest.occurred_at)
-
-    async def released(
-        self,
-        events: ActivityEventRepository,
-        target_type: str,
-        target_id: str,
-        at_text: str,
-        *,
-        also: Sequence[tuple[str, str]] = (),
-    ) -> bool:
-        """Report whether the rule was saved, or a user acted on the target or an `also` object.
-
-        The time is the row's; `also` names objects, as (type, id), whose user actions release
-        the row like the target's own.
-        """
-        rule = self.context.rule
-        assert rule is not None
-        at = parse_timestamp(at_text)
-        if parse_timestamp(rule.updated_at) > at:
-            return True
-        for kind, identifier in ((target_type, target_id), *also):
-            acted = await events.latest_user_action(self.environment_id, kind, identifier, at_text)
-            if acted is not None and parse_timestamp(acted) > at:
-                return True
-        return False
 
     def _forecast(self, plan: _Plan) -> None:
         """Say what a real run would do with the plan, taking no lock."""
@@ -1420,6 +1311,29 @@ class _Pass:
                     **failure.evidence,
                 }
 
+            undone = Hold("rollback", digest=digest, image_id=bare_image_id(image_after or ""))
+            target = self.holds.target("container", plan.target_id)
+
+            async def settle_rollback(
+                failure: RecreateFailed,
+                activity: ActivityRecorder,
+                detail: Mapping[str, DetailValue],
+            ) -> None:
+                tried = failure.rolled_back or failure.rollback_failed
+                # An unanswered step says the host was slow, not the image bad.
+                unanswered = failure.cause == "outcome_unknown"
+                undecided = unanswered or failure.verify_failure == INTERRUPTED_FAILURE
+                holds = tried and not undecided
+                async with self.holds.holding(target, undone) if holds else nullcontext():
+                    await record_rollback(
+                        activity,
+                        authority,
+                        failure,
+                        environment_id=self.environment_id,
+                        container_id=plan.target_id,
+                        detail=detail,
+                    )
+
             images: dict[str, DetailValue] = {
                 key: value
                 for key, value in (
@@ -1441,14 +1355,7 @@ class _Pass:
                 detail = {**rollback_detail(failure), "interrupted": True}
                 if failure.settled_late:
                     detail["settled_late"] = True
-                await record_rollback(
-                    activity,
-                    authority,
-                    failure,
-                    environment_id=self.environment_id,
-                    container_id=plan.target_id,
-                    detail=detail,
-                )
+                await settle_rollback(failure, activity, detail)
 
             actions = self.services.container_actions
             if self.joiner_wait is None:
@@ -1477,14 +1384,7 @@ class _Pass:
                     on_recreated=follower.planned,
                 )
             except RecreateFailed as failure:
-                await record_rollback(
-                    self.context.activity,
-                    authority,
-                    failure,
-                    environment_id=self.environment_id,
-                    container_id=plan.target_id,
-                    detail=rollback_detail(failure),
-                )
+                await settle_rollback(failure, self.context.activity, rollback_detail(failure))
                 if failure.rolled_back:
                     self.counts["rolled_back"] += 1
                 elif failure.rollback_failed:
@@ -1501,6 +1401,8 @@ class _Pass:
         self.counts["joiners_recreated"] += len(report.recreated)
         self.counts["joiners_restarted"] += len(report.restarted)
         self.counts["joiners_omitted"] += report.omitted
+        self.counts["rolled_back"] += report.rolled_back
+        self.counts["rollback_failed"] += report.rollback_failed
         for name, reason in report.failed:
             self.tally.record("failed", attempted=True, name=name, reason=reason)
 
@@ -1552,7 +1454,7 @@ class _Pass:
                 before = await replaced.stack_images(self.environment_id, plan.target_id)
             try:
                 await stacks.redeploy(
-                    rechecking(self.context, authority, plan.members),
+                    guarding(self.context, authority, plan.members),
                     self.environment_id,
                     plan.target_id,
                     pull=False,
@@ -1583,23 +1485,27 @@ class _Pass:
     async def refuse(
         self,
         authority: AutomationAuthority,
-        target_type: str,
+        target_type: HoldTargetType,
         target_id: str,
         name: str,
         refusals: Sequence[tuple[str, str]],
     ) -> None:
-        """Write the row that holds an object whose references cannot be used."""
-        await record_refusal(
-            self.context.activity,
-            authority,
-            environment_id=self.environment_id,
-            target_type=target_type,
-            target_id=target_id,
-            name=name,
-            reference=",".join(reference for reference, _ in sorted(refusals)),
-            reason=sorted(refusals)[0][1],
-            refused=refusal_signature(refusals),
-        )
+        """Hold an object whose references cannot be used, and write the row that says so."""
+        ordered = tuple(sorted(refusals))
+        async with self.holds.holding(
+            self.holds.target(target_type, target_id), Hold("credential_refusal", refusals=ordered)
+        ):
+            await record_refusal(
+                self.context.activity,
+                authority,
+                environment_id=self.environment_id,
+                target_type=target_type,
+                target_id=target_id,
+                name=name,
+                reference=",".join(reference for reference, _ in ordered),
+                reason=ordered[0][1],
+                refused=refusal_signature(ordered),
+            )
         self.counts["refused"] += 1
 
     async def _pull_or_refuse(
@@ -1908,6 +1814,8 @@ async def run_pass(
     updates, recreation = services.updates, services.recreation
     if services.image_actions is None or updates is None or recreation is None:
         raise RunFailed("registry_runtime_missing", "The registry runtime is not available.")
+    holds = HoldKeeper(context, deps.database, rule.id, environment_id)
+    holds.follow_run()
     run = _Pass(
         context=context,
         deps=deps,
@@ -1921,6 +1829,7 @@ async def run_pass(
         rotation=context.dispatch.run.id,
         cursors=cursors,
         started=context.clock(),
+        holds=holds,
         settings=settings,
         tally=_Tally(done_name="redeployed", plan_name="would_redeploy")
         if settings.redeploy

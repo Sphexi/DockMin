@@ -5,6 +5,7 @@ import math
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Final
 
@@ -13,13 +14,15 @@ import anyio
 from app.auth.errors import SELF_PROTECTED_REASON, ProductError, ResourceNotFound, SelfProtected
 from app.auth.principal import Principal
 from app.db.repositories.activity_event import DetailValue
+from app.db.repositories.open_recreate import OpenRecreate
 from app.docker_engine.client import EngineClient
-from app.docker_engine.errors import EngineError
+from app.docker_engine.errors import Conflict as EngineConflict
+from app.docker_engine.errors import EngineError, EnvironmentUnreachable, RequestOutcomeUnknown
 from app.docker_engine.errors import NotFound as EngineNotFound
 from app.docker_engine.models import ContainerInspect
 from app.logging import get_logger
 from app.registry_client.references import ImageReference, parse_reference
-from app.services.access import ResourceKey, is_canonical_id
+from app.services.access import COMPOSE_PROJECT_LABEL, ResourceKey, is_canonical_id
 from app.services.acting import (
     Acting,
     AutomationAuthority,
@@ -49,6 +52,7 @@ from app.services.container_derivation import (
     recreate_blockers,
 )
 from app.services.container_evidence import exit_evidence, health_evidence
+from app.services.container_names import parse_engine_time
 from app.services.container_provisioning import (
     MAX_VERIFY_SECONDS,
     ControlStep,
@@ -74,6 +78,12 @@ from app.services.container_provisioning import (
     settle_seconds,
     step_kind,
 )
+from app.services.container_recovery import (
+    RecreateRecovery,
+    left_detail,
+    owned_by,
+    recreate_key,
+)
 from app.services.container_restrictions import option_label, refused_options, require_no_self_reach
 from app.services.container_review import (
     UNREADABLE_CHANGES,
@@ -86,6 +96,7 @@ from app.services.container_review import (
     image_document,
 )
 from app.services.containers import display_name, short_id
+from app.services.critical_sections import ShuttingDown
 from app.services.host_objects import settled
 from app.services.image_bindings import observe_image
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -96,6 +107,7 @@ from app.services.pull_credentials import (
     CredentialSetMismatch,
     PullCredentials,
 )
+from app.services.recreate_settlement import Settlement
 from app.services.registry_resolution import CredentialSetUnavailable
 
 __all__ = ["INTERRUPTED_FAILURE", "PARKED_INFIX", "ContainerRecreateService", "RecreatedHook"]
@@ -122,6 +134,10 @@ RECREATE_REFUSED: Final = "Docker refused to recreate the container; nothing was
 
 RECREATE_RESTORED: Final = (
     "Docker could not recreate the container. The original container was restored."
+)
+
+RECREATE_UNANSWERED_RESTORED: Final = (
+    "The Docker host did not answer in time. The original container was restored."
 )
 
 RECREATE_IMAGE_MISSING: Final = (
@@ -171,6 +187,8 @@ class _RecreatePlan:
     image: str
     old_image_id: str
     old_document: Mapping[str, Any]
+    started_at: str
+    stack: str | None
     client: EngineClient
     pull: bool
     credentials: PullCredentials
@@ -247,11 +265,42 @@ def _original_name(plan: _RecreatePlan, run: RecreateRun) -> str:
     return plan.parked if run.renamed else plan.name
 
 
+def _refused(error: EngineError) -> bool:
+    """Report whether Docker answered that it did nothing; an error of its own does not say so."""
+    return error.status_code is not None and 400 <= error.status_code < 500
+
+
+def _stored_time(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _entry_of(plan: _RecreatePlan, stop_sent_at: str | None) -> OpenRecreate:
+    entry = OpenRecreate(
+        environment_id=plan.environment_id,
+        container_id=plan.old_id,
+        name=plan.name,
+        parked_name=plan.parked,
+        was_live=plan.was_live,
+        started_at=plan.started_at,
+        stop_timeout=plan.stop_wait,
+        stop_sent_at=stop_sent_at,
+        stack=plan.stack,
+    )
+    return owned_by(entry, actor_of(plan.actor))
+
+
+def _left_name(plan: _RecreatePlan, run: RecreateRun, left: Settlement | None) -> str:
+    """Return the name the original was last seen under, or the one the sequence gave it."""
+    if left is not None and left.reading is not None and left.reading.original is not None:
+        return left.reading.original.name
+    return _original_name(plan, run)
+
+
 def _names_image(error: EngineError) -> bool:
     return "image" in (error.engine_message or "").casefold()
 
 
-class ContainerRecreateService(ProvisioningBase):
+class ContainerRecreateService(RecreateRecovery, ProvisioningBase):
     """Recreate containers, with the restrictions enforced on the body."""
 
     async def recreate_confirmation(
@@ -400,8 +449,15 @@ class ContainerRecreateService(ProvisioningBase):
             )
             plan = replace(plan, on_rolled_back=on_rolled_back)
             run = RecreateRun(feed=progress)
+            try:
+                held.enter_context(self._sections.enter(f"recreate of {plan.name}"))
+            except ShuttingDown:
+                audit.reason = "shutting_down"
+                raise
             task: asyncio.Future[None] = asyncio.ensure_future(self._recreate_sequence(plan, run))
             task.add_done_callback(retrieve_exception)
+            key = recreate_key(environment_id, container_id)
+            self._track_sequence(task, run, f"recreate of {plan.name}", key)
             try:
                 await self._sequence_result(task, run)
             except asyncio.CancelledError:
@@ -425,7 +481,7 @@ class ContainerRecreateService(ProvisioningBase):
             try:
                 control_moved, old_control_kept = await self._carry_control(step, new_key, bind)
             except asyncio.CancelledError:
-                await self._write_interrupted(
+                if await self._write_interrupted(
                     actor,
                     action="container_recreated",
                     environment_id=environment_id,
@@ -433,8 +489,10 @@ class ContainerRecreateService(ProvisioningBase):
                     detail={**audit.detail, "interrupted": True},
                     failure=None,
                     control=step,
-                )
+                ):
+                    await self._close_entry(run)
                 raise
+            await self._close_entry(run)
         self._inspector.forget(environment_id, container_id)
         self._locks.note(ObjectKey(environment_id, "container", new_id), holder)
         outcome = RecreateOutcome(
@@ -666,6 +724,8 @@ class ContainerRecreateService(ProvisioningBase):
             image=derivation.image,
             old_image_id=inspected.image,
             old_document=document,
+            started_at=inspected.state.started_at,
+            stack=inspected.config.labels.get(COMPOSE_PROJECT_LABEL) or None,
             client=client,
             pull=pull,
             credentials=credentials,
@@ -689,6 +749,8 @@ class ContainerRecreateService(ProvisioningBase):
                 run.digest = (await observe_image(client, plan.reference))[1]
             if run.abandoned:
                 return
+        stop_sent_at = await self._stop_time(client, run) if plan.was_live else None
+        await self._open_entry(run, _entry_of(plan, stop_sent_at))
         if plan.was_live:
             note_stage(run, "stop")
             try:
@@ -710,6 +772,7 @@ class ContainerRecreateService(ProvisioningBase):
                 raise await self._failed(plan, run, "create", error) from None
             run.new_id = new_id
             audit.detail["new_container_id"] = new_id
+            await self._note_replacement(run, new_id, start_sent_at=self._start_time(plan, run))
             try:
                 await held.enter_async_context(
                     self._locks.hold(
@@ -734,6 +797,7 @@ class ContainerRecreateService(ProvisioningBase):
                     await self._verify(plan, run, new_id)
                 finally:
                     run.verifying = False
+            await self._note_replacement(run, new_id, replaced=True)
             try:
                 await client.containers.remove(plan.old_id, force=False, volumes=False)
             except EngineError as error:
@@ -746,14 +810,42 @@ class ContainerRecreateService(ProvisioningBase):
                         "status": error.status_code,
                     },
                 )
-                audit.detail["kept_as"] = _original_name(plan, run)
-                if step_kind(error) == "unknown":
-                    run.remove_outcome_unknown = True
-                    audit.detail["remove_outcome_unknown"] = True
+                if step_kind(error) == "unknown" and await self._is_gone(client, plan.old_id):
+                    run.old_removed = True
+                else:
+                    audit.detail["kept_as"] = _original_name(plan, run)
+                    if step_kind(error) == "unknown":
+                        run.unsure = run.remove_outcome_unknown = True
+                        audit.detail["remove_outcome_unknown"] = True
             else:
                 run.old_removed = True
             audit.detail["old_removed"] = run.old_removed
             await self._describe_change(plan, run, new_id)
+
+    async def _is_gone(self, client: EngineClient, container_id: str) -> bool:
+        try:
+            await client.containers.inspect(container_id)
+        except EngineNotFound:
+            return True
+        except EngineError:
+            return False
+        return False
+
+    async def _stop_time(self, client: EngineClient, run: RecreateRun) -> str | None:
+        """Return the time on the host just before the stop, or None when it cannot be read."""
+        try:
+            reported = parse_engine_time((await client.system.info()).system_time)
+        except EngineError:
+            return None
+        if reported is None:
+            return None
+        run.host_offset = reported - self._clock()
+        return _stored_time(reported)
+
+    def _start_time(self, plan: _RecreatePlan, run: RecreateRun) -> str | None:
+        if not plan.was_live or run.host_offset is None:
+            return None
+        return _stored_time(self._clock() + run.host_offset)
 
     async def _verify(self, plan: _RecreatePlan, run: RecreateRun, new_id: str) -> None:
         policy = plan.verify
@@ -861,7 +953,8 @@ class ContainerRecreateService(ProvisioningBase):
             },
         )
         audit.reason = "verification_failed"
-        if await self._rollback(plan, run):
+        restored, left = await self._rollback(plan, run)
+        if restored:
             audit.detail["rolled_back"] = True
             return RecreateFailed(
                 VERIFICATION_INTERRUPTED
@@ -872,7 +965,7 @@ class ContainerRecreateService(ProvisioningBase):
                 failed_container_id=failed_id,
                 verify_failure=failure,
             )
-        kept = _original_name(plan, run)
+        kept = _left_name(plan, run, left)
         audit.detail["rollback_failed"] = True
         audit.detail["kept_as"] = kept
         return RecreateFailed(
@@ -912,6 +1005,12 @@ class ContainerRecreateService(ProvisioningBase):
         failed = await self._undone(plan, run, stage, error)
         if isinstance(failed, RecreateFailed):
             failed.cause = audit.reason
+            left: dict[str, DetailValue] = {
+                key: audit.detail[key]
+                for key in ("containers_left", "recovery")
+                if key in audit.detail
+            }
+            failed.evidence = {**failed.evidence, **left}
         return failed
 
     async def _undone(
@@ -929,26 +1028,16 @@ class ContainerRecreateService(ProvisioningBase):
                 "status": error.status_code,
             },
         )
-        if kind == "unknown":
-            audit.reason = "outcome_unknown"
-            note = ""
-            if run.renamed:
-                audit.detail["kept_as"] = plan.parked
-                note = f" The original is kept as {plan.parked}."
-            elif stage == "rename":
-                note = f" The original may have been renamed to {plan.parked}."
-            message = (
-                f"The Docker host did not answer in time, so the state of {plan.name} is unknown."
-                + note
-            )
-            return RecreateFailed(
-                message, outcome_unknown=True, stage=stage, failed_container_id=run.new_id
-            )
+        if kind == "unknown" or (
+            kind == "rejected" and stage in ("stop", "rename") and not _refused(error)
+        ):
+            return await self._unanswered(plan, run, stage, error)
         if stage == "stop" or (stage == "rename" and kind == "not_found"):
+            await self._close_entry(run)
             return self._unchanged(plan, kind, error)
         failed_id = run.new_id
         detail = engine_detail(error)
-        rolled_back = await self._rollback(plan, run)
+        rolled_back, left = await self._rollback(plan, run)
         missing = stage == "create" and kind == "not_found"
         if missing:
             audit.reason = "image_missing" if _names_image(error) else "reference_missing"
@@ -978,7 +1067,7 @@ class ContainerRecreateService(ProvisioningBase):
                 failed_container_id=failed_id,
                 engine_detail=detail,
             )
-        kept = _original_name(plan, run)
+        kept = _left_name(plan, run, left)
         audit.detail["rollback_failed"] = True
         audit.detail["kept_as"] = kept
         if run.new_id is not None:
@@ -992,6 +1081,87 @@ class ContainerRecreateService(ProvisioningBase):
             kept_as=kept,
             rollback_step=run.rollback_step,
         )
+
+    async def _unanswered(
+        self, plan: _RecreatePlan, run: RecreateRun, stage: Stage, error: EngineError
+    ) -> RecreateFailed:
+        """Read the host after a step that may have had an effect, and restore the original.
+
+        The step got no answer, or an error of Docker's own, which does not say what was done.
+        """
+        audit = current_audit()
+        answered = step_kind(error) != "unknown"
+        audit.reason = "engine_rejected" if answered else "outcome_unknown"
+        failed_id = run.new_id
+        run.unsure = True
+        note_stage(run, "rollback")
+        settlement = await self._settle_run(plan, run, stop_age=0.0 if stage == "stop" else None)
+        if settlement.end == "restored":
+            if answered and stage == "stop" and not settlement.acted:
+                return RecreateFailed(RECREATE_REFUSED, engine_detail=engine_detail(error))
+            audit.detail["rolled_back"] = True
+            return RecreateFailed(
+                RECREATE_RESTORED if answered else RECREATE_UNANSWERED_RESTORED,
+                rolled_back=True,
+                stage=stage,
+                failed_container_id=failed_id,
+                engine_detail=engine_detail(error) if answered else None,
+            )
+        left = settlement
+        kept = _left_name(plan, run, left)
+        audit.detail["rollback_failed"] = True
+        audit.detail["kept_as"] = kept
+        if left.own_left:
+            note = f" Left on the host: {left.own_left}."
+            if left.finding == "name_taken":
+                note += f" The name {plan.name} is taken."
+        elif stage == "rename":
+            note = f" The original may have been renamed to {plan.parked}."
+        else:
+            note = f" The original is kept as {kept}."
+        why = (
+            f"Docker answered with an error, so the state of {plan.name} is unknown."
+            if answered
+            else f"The Docker host did not answer in time, so the state of {plan.name} is unknown."
+        )
+        return RecreateFailed(
+            why + note,
+            outcome_unknown=True,
+            engine_detail=engine_detail(error) if answered else None,
+            stage=stage,
+            failed_container_id=failed_id,
+            kept_as=kept,
+            rollback_step=run.rollback_step,
+        )
+
+    async def _settle_run(
+        self, plan: _RecreatePlan, run: RecreateRun, *, stop_age: float | None
+    ) -> Settlement:
+        """Recover the running recreate and close its entry when the original is back."""
+        if run.entry is None:
+            raise RuntimeError("a recreate changes nothing before its entry is written")
+        settlement = await self._settler(plan.client, run.entry, stop_age=stop_age).settle()
+        if settlement.end == "restored":
+            run.new_id = None
+            run.renamed = run.stopped = False
+            run.unsure = run.unsure or settlement.unsure
+            await self._close_entry(run)
+            return settlement
+        run.rollback_step = settlement.step
+        await self._left(run.entry, settlement)
+        return settlement
+
+    async def _refused_run(self, plan: _RecreatePlan, run: RecreateRun) -> Settlement:
+        """Read once what a rollback step Docker refused has left."""
+        if run.entry is None:
+            raise RuntimeError("a recreate changes nothing before its entry is written")
+        settlement = await self._settler(plan.client, run.entry).look(run.rollback_step)
+        await self._left(run.entry, settlement)
+        return settlement
+
+    async def _left(self, entry: OpenRecreate, settlement: Settlement) -> None:
+        current_audit().detail.update(left_detail(settlement))
+        await self._note_reported(entry, settlement)
 
     def _unchanged(self, plan: _RecreatePlan, kind: StepKind, error: EngineError) -> ProductError:
         audit = current_audit()
@@ -1009,7 +1179,13 @@ class ContainerRecreateService(ProvisioningBase):
                 audit.reason = "engine_rejected"
                 return RecreateFailed(RECREATE_REFUSED, engine_detail=engine_detail(error))
 
-    async def _rollback(self, plan: _RecreatePlan, run: RecreateRun) -> bool:
+    async def _rollback(
+        self, plan: _RecreatePlan, run: RecreateRun
+    ) -> tuple[bool, Settlement | None]:
+        """Restore the original; a step the host does not answer is settled by reading it.
+
+        Returns whether it was restored and, when it was not, what was left.
+        """
         client = plan.client
         note_stage(run, "rollback")
         try:
@@ -1036,8 +1212,14 @@ class ContainerRecreateService(ProvisioningBase):
                 },
                 exc_info=error,
             )
-            return False
-        return True
+            run.unsure = run.unsure or isinstance(error, RequestOutcomeUnknown)
+            if isinstance(error, EnvironmentUnreachable | EngineConflict):
+                left = await self._settle_run(plan, run, stop_age=None)
+            else:
+                left = await self._refused_run(plan, run)
+            return left.end == "restored", left
+        await self._close_entry(run)
+        return True, None
 
     async def _interrupted_recreate(
         self, plan: _RecreatePlan, task: asyncio.Future[None], run: RecreateRun
@@ -1062,7 +1244,7 @@ class ContainerRecreateService(ProvisioningBase):
             elif run.pulled:
                 failure = Failure("interrupted", RECREATE_INTERRUPTED)
             if failure is not None or control is not None:
-                await self._write_interrupted(
+                written = await self._write_interrupted(
                     plan.actor,
                     action="container_recreated",
                     environment_id=plan.environment_id,
@@ -1072,7 +1254,45 @@ class ContainerRecreateService(ProvisioningBase):
                     control=control,
                     then=then,
                 )
+                if written and control is not None:
+                    await self._close_entry(run)
         self._inspector.forget(plan.environment_id, plan.old_id)
+
+    async def _write_late_success(
+        self,
+        plan: _RecreatePlan,
+        run: RecreateRun,
+        detail: dict[str, DetailValue],
+        control: ControlStep,
+    ) -> None:
+        if await self._write_interrupted(
+            plan.actor,
+            action="container_recreated",
+            environment_id=plan.environment_id,
+            target_id=plan.old_id,
+            detail=detail,
+            failure=None,
+            control=control,
+        ):
+            await self._close_entry(run)
+
+    async def _write_late_failure(
+        self,
+        plan: _RecreatePlan,
+        detail: dict[str, DetailValue],
+        failure: Failure,
+        then: Callable[[ActivityRecorder], Awaitable[None]] | None,
+    ) -> None:
+        await self._write_interrupted(
+            plan.actor,
+            action="container_recreated",
+            environment_id=plan.environment_id,
+            target_id=plan.old_id,
+            detail=detail,
+            failure=failure,
+            control=None,
+            then=then,
+        )
 
     def _late_control(self, plan: _RecreatePlan, run: RecreateRun, new_id: str) -> ControlStep:
         return _control_step(
@@ -1091,31 +1311,15 @@ class ContainerRecreateService(ProvisioningBase):
         if task.cancelled():
             return
         error = task.exception()
+        key = recreate_key(plan.environment_id, plan.old_id)
         detail: dict[str, DetailValue] = {**audit.detail, "interrupted": True, "settled_late": True}
         if error is None and run.new_id is not None:
-            self._spawn(
-                self._write_interrupted(
-                    plan.actor,
-                    action="container_recreated",
-                    environment_id=plan.environment_id,
-                    target_id=plan.old_id,
-                    detail=detail,
-                    failure=None,
-                    control=self._late_control(plan, run, run.new_id),
-                )
-            )
+            control = self._late_control(plan, run, run.new_id)
+            self._spawn(self._write_late_success(plan, run, detail, control), key)
         elif isinstance(error, RecreateFailed):
             error.settled_late = True
+            failure = failure_of(error, audit.reason)
             self._spawn(
-                self._write_interrupted(
-                    plan.actor,
-                    action="container_recreated",
-                    environment_id=plan.environment_id,
-                    target_id=plan.old_id,
-                    detail=detail,
-                    failure=failure_of(error, audit.reason),
-                    control=None,
-                    then=_rolled_back_call(plan, error),
-                )
+                self._write_late_failure(plan, detail, failure, _rolled_back_call(plan, error)), key
             )
         self._inspector.forget(plan.environment_id, plan.old_id)

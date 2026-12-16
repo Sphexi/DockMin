@@ -71,6 +71,7 @@ class EngineSelfProbe:
                 compose_project=labels.get(COMPOSE_PROJECT_LABEL) or None,
                 swarm_service_id=labels.get(SWARM_SERVICE_LABEL) or None,
                 swarm_node_id=labels.get(SWARM_NODE_LABEL) or None,
+                stop_timeout=found.config.stop_timeout,
             )
         if not ref.is_swarm:
             return None

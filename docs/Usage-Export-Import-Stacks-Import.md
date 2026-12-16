@@ -29,6 +29,7 @@ The whole archive is read once before the review is shown. The checks:
 | Shared limits | 2,000,000 entries and 64 GiB of file data across every volume together ([Limits](Reference-Limits-Export-and-Import#import-limits)) |
 | Stack file | The checks of a [create](Usage-Stacks-Compose-File-Checks#checks) run when the review is made, not at upload |
 | Build contexts | Verified against their digests at upload |
+| Integrity record | Format version 2: each volume's data matches its digest in `integrity.json`, the last member ([Integrity record](Reference-Archive-Formats#integrity-record)) |
 | Free space | At least 256 MiB must remain free on the data volume after the upload |
 
 - The entry named in a message is shown with unprintable characters replaced by `?`, cut to 80 characters.
@@ -45,7 +46,9 @@ The review creates and records nothing. It reads the held upload and the host.
 |---|---|
 | Heading | `Review the import`. Subtitle: `Nothing has been created yet. Check everything the archive will create, then confirm.` |
 | `The archive` | Environment; Kind (`Compose stack`); Format version (`{N}, written by dockmin {version}`); Exported (time); Source stack (the name in the manifest); Size as uploaded; Volume data in the archive (`{size} in {N} volumes`); Integrity; SHA-256 of the uploaded file |
-| Alert `This archive has no integrity protection` | Shown when the archive has no MAC: secrets left out, or none marked |
+| Alert `This archive has no integrity protection` | Shown when secrets were left out, or none were marked. Nothing in the archive can be verified as unmodified |
+| Alert `This archive has not been verified` | Shown when the archive is sealed and the passphrase has not opened it, also when the secrets are entered by hand |
+| Alert `The passphrase does not cover the volume data` | Shown for a sealed archive of format version 1 with a volume. Export it again to cover the data |
 | `The stack file` | The stack file as it will be stored. Always shown |
 | `Sealed values` | Shown when the archive's secrets are sealed: [Secret values](#secret-values) |
 | `The stack this creates` | Field `Name`, the collisions, and the warnings of the checks |
@@ -57,8 +60,7 @@ The review creates and records nothing. It reads the held upload and the host.
 | `Images` | [Images and credentials](Usage-Export-Import-Stacks-Import-Resources#images-and-credentials) |
 | `What happens` | Three statements, below |
 
-- Alert text: `Nothing in it can be verified as unmodified: not the stack file below, not the volume data, not the variables. Read the stack file before importing.`
-- `Integrity` reads `Protected by a MAC that opening the sealed values verifies`, or `None`.
+- `Integrity` reads `Verified with the passphrase`, `Verified with the passphrase, except the volume data`, `Not verified: the passphrase has not opened the archive` or `None: the archive has no passphrase`.
 - `Import stack` is absent while a name collides, while the file is not checked, or when volume data is to be written and the host has no image. `Check the choices`, `Back to stacks` and `Discard the upload` are always present.
 
 | Element | Text |
@@ -127,7 +129,8 @@ Each name the import would create is compared with the host.
 | Panel text, opened | `The sealed values were opened with the passphrase. They are held until you confirm, discard the upload or it expires, and are never shown.` |
 | Field | `Passphrase`, a password field. Never put back into a page |
 | Open | The passphrase is used once. The opened values are held in memory with the upload. The review shows the notice `The sealed values were opened.` |
-| Wrong passphrase | A wrong passphrase, a sealed value that was altered and a modified archive all read as a wrong passphrase. The sealed values stay unopened |
+| Wrong passphrase | A wrong passphrase, a sealed value that was altered and a modified manifest all read as a wrong passphrase. The sealed values stay unopened |
+| Changed volume data | With the right passphrase, the page `The archive was changed` is shown and the upload is discarded. The attempt is returned |
 | Wrong passphrase text | `The passphrase did not open the archive. {N} attempts left in this session.` beside `Passphrase`. One attempt reads `The passphrase did not open the archive. 1 attempt left in this session.` |
 | Attempt limit | 5 attempts for each sign-in, counted for the life of the process, whatever the upload, and shared with container import. A failure keeps the attempt; a success returns it. Signing in again starts a new count: [Limits](Reference-Limits-Export-and-Import#held-uploads) |
 | Limit reached | `Too many wrong passphrases in this session. Sign in again to try more, or enter the secret values by hand.` |

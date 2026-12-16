@@ -158,7 +158,9 @@ def install_registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
     """Answer every registry read from a script and record it; nothing touches a network."""
     script = Registry()
 
-    async def head(self: ManifestClient, target: Any, reference: ImageReference, login: Any) -> str:
+    async def head(
+        self: ManifestClient, target: Any, reference: ImageReference, login: Any, **_: Any
+    ) -> str:
         script.calls.append(f"head {reference.path}:{reference.tag}")
         return script.digest_of(reference)
 

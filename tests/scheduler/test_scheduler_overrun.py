@@ -114,13 +114,28 @@ async def test_a_gate_write_drops_the_queued_fire_and_the_next_pass_records_it(r
     rig.clock.set(at(SECOND_FIRE))
     await scheduler.tick()
 
-    scheduler.wake()
+    scheduler.wake([job])
     gate.set()
     await scheduler.idle()
     rig.clock.set(at(SECOND_FIRE + 5))
     await scheduler.tick()
 
     assert rig.outcomes(job) == [("success", None), ("skipped", "queue_dropped")]
+    assert [row["trigger"] for row in rig.runs(job)] == ["schedule", "queued"]
+
+
+async def test_a_wake_for_another_job_keeps_the_queued_fire(rig: Rig) -> None:
+    gate = asyncio.Event()
+    handler = ScriptedHandler()
+    job, _, scheduler = await start_first_run(rig, handler, policy="queue", gate=gate)
+    rig.clock.set(at(SECOND_FIRE))
+    await scheduler.tick()
+
+    scheduler.wake([job + 1])
+    gate.set()
+    await scheduler.idle()
+
+    assert rig.outcomes(job) == [("success", None), ("success", None)]
     assert [row["trigger"] for row in rig.runs(job)] == ["schedule", "queued"]
 
 

@@ -3,6 +3,7 @@
 from collections import deque
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Final, Literal
 
 from app.auth.errors import ProductError
@@ -23,9 +24,10 @@ from app.services.container_actions import (
     WaitBudget,
 )
 from app.services.container_names import display_name, short_id
-from app.services.container_provisioning import ProvisionFeed, VerifyPolicy
+from app.services.container_provisioning import ProvisionFeed, RecreateFailed, VerifyPolicy
 from app.services.container_recreate import ContainerRecreateService
 from app.services.container_review import RecreateOutcome
+from app.services.container_rollbacks import record_rollback
 from app.services.network_joiners import (
     CONTAINER_MODE,
     MAX_JOINER_CHAIN,
@@ -66,13 +68,16 @@ type PlannedAction = Literal["recreate", "restart", "blocked"]
 class JoinerReport:
     """What happened to the containers that share a recreated container's network.
 
-    omitted counts the containers the chain limit left out.
+    omitted counts the containers the chain limit left out. rolled_back counts the failed ones an
+    automation put back, and rollback_failed those it could not.
     """
 
     recreated: list[str] = field(default_factory=list)
     restarted: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     omitted: int = 0
+    rolled_back: int = 0
+    rollback_failed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,18 +279,34 @@ class JoinerFollower:
         if reason is not None:
             await self._refuse(owner, RECREATED_ACTION, row.id, name, reason, report)
             return None
+        verify = self._verify if running else None
+        undone = None
+        if isinstance(self._actor, AutomationAuthority) and verify is not None:
+            undone = partial(
+                self._record_interrupted_rollback, self._actor, row.id, name, owner.name
+            )
         try:
             renewed = await self._recreation.recreate(
                 self._actor,
                 self._environment_id,
                 row.id,
                 expected_name=name,
-                verify=self._verify if running else None,
+                verify=verify,
+                on_rolled_back=undone,
                 note={**self._note, "joined": owner.name},
                 network_mode=f"{CONTAINER_MODE}{owner.new_id}",
             )
         except (RunSkipped, ObjectBusy) as skipped:
             await self._skipped(owner, RECREATED_ACTION, row.id, name, skipped, report)
+            return None
+        except RecreateFailed as failure:
+            report.failed.append((name, _reason(failure)))
+            if isinstance(self._actor, AutomationAuthority):
+                report.rolled_back += failure.rolled_back
+                report.rollback_failed += failure.rollback_failed
+                await self._record_rollback(
+                    self._actor, row.id, name, owner.name, failure, self._activity
+                )
             return None
         except ProductError as error:
             report.failed.append((name, _reason(error)))
@@ -296,6 +317,50 @@ class JoinerFollower:
             return None
         report.recreated.append(name)
         return _Owner(row.id, renewed.name, renewed.new_id, renewed.started, owner.depth + 1)
+
+    async def _record_interrupted_rollback(
+        self,
+        authority: AutomationAuthority,
+        container_id: str,
+        name: str,
+        joined: str,
+        failure: RecreateFailed,
+        activity: ActivityRecorder,
+    ) -> None:
+        more: dict[str, DetailValue] = {"interrupted": True}
+        if failure.settled_late:
+            more["settled_late"] = True
+        await self._record_rollback(authority, container_id, name, joined, failure, activity, more)
+
+    async def _record_rollback(
+        self,
+        authority: AutomationAuthority,
+        container_id: str,
+        name: str,
+        joined: str,
+        failure: RecreateFailed,
+        activity: ActivityRecorder,
+        more: Mapping[str, DetailValue] | None = None,
+    ) -> None:
+        """Write the row of a joiner's undone or failed update, as for the one it follows."""
+        await record_rollback(
+            activity,
+            authority,
+            failure,
+            environment_id=self._environment_id,
+            container_id=container_id,
+            detail={
+                **self._note,
+                "name": name,
+                "joined": joined,
+                "failed_container_id": failure.failed_container_id,
+                "stage": failure.stage,
+                "verify_failure": failure.verify_failure,
+                "reason": failure.cause,
+                **failure.evidence,
+                **(more or {}),
+            },
+        )
 
     async def _restart(
         self,

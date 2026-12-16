@@ -187,15 +187,22 @@ def test_raising_the_activity_sequence_creates_the_counter_when_none_exists(tmp_
         connection.close()
 
 
-def test_stripping_clears_sessions_and_throttles_and_leaves_secure_delete_on(
+def test_stripping_clears_sessions_throttles_and_open_recreates_and_leaves_secure_delete_on(
     copy: sqlite3.Connection,
 ) -> None:
+    copy.execute(
+        "INSERT INTO open_recreate (environment_id, container_id, name, parked_name, was_live, "
+        "started_at, subsystem, opened_at) "
+        "SELECT id, ?, 'web', 'web-old', 1, '', 'container-updater', '' FROM environment LIMIT 1",
+        ("a" * 64,),
+    )
     backup_snapshot.strip_ephemeral(copy)
 
     remaining = copy.execute(
-        "SELECT (SELECT count(*) FROM session), (SELECT count(*) FROM login_throttle)"
+        "SELECT (SELECT count(*) FROM session), (SELECT count(*) FROM login_throttle), "
+        "(SELECT count(*) FROM open_recreate)"
     ).fetchone()
-    assert tuple(remaining) == (0, 0)
+    assert tuple(remaining) == (0, 0, 0)
     assert copy.execute("PRAGMA secure_delete").fetchone()[0] == 1
 
 

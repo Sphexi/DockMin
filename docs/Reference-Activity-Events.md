@@ -98,11 +98,11 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 | `engine_error`, `conflict` | Docker refused the call |
 | `not_found` | The object no longer exists |
 | `interrupted` | The request ended before the operation finished |
-| `unreachable` | The Docker host could not be reached: the connection failed or timed out |
+| `unreachable` | The Docker host could not be reached: the connection failed or timed out. A change was not sent |
 | `unsupported` | The Docker host runs an Engine API version dockmin does not support |
 | `credentials` | The TLS material stored for the environment cannot be used |
 | `engine` | Any other Engine failure |
-| `outcome_unknown` | The host did not answer in time. The action may still complete |
+| `outcome_unknown` | A change was sent and no usable answer came back: the host did not answer in time, or the connection was lost. The action may still complete |
 | `too_large` | A reply from the host exceeded the read limit |
 
 A failure of an unexpected kind during an import or export records the name of its class as the reason.

@@ -37,6 +37,25 @@ _SELECT = (
     "FROM activity_event"
 )
 
+# What a subsystem records when it changed a container or a stack, not when it only looked at one.
+_CHANGING_ACTIONS: Final = (
+    "container_killed",
+    "container_paused",
+    "container_recreated",
+    "container_removed",
+    "container_restarted",
+    "container_started",
+    "container_stopped",
+    "container_unpaused",
+    "container_update_rolled_back",
+    "stack_redeployed",
+    "stack_removed",
+    "stack_restarted",
+    "stack_started",
+    "stack_stopped",
+    "stack_updated",
+)
+
 # Whether anchor `a` names an object that no longer exists. Container and service ids are never
 # reused, so one later removal is enough; a stack name is, so the removal must be its last event.
 # Anything the log cannot prove counts as present: an anchor is what keeps a hold in force.
@@ -529,6 +548,46 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
                 (environment_id, target_type, target_id, since),
             )
         return None if row is None or row["at"] is None else str(row["at"])
+
+    async def acted_on_since(
+        self,
+        environment_id: int,
+        *,
+        original: str,
+        replacement: str | None,
+        stack: str | None,
+        since: str,
+        own_user_id: int | None,
+        own_subsystem: str | None,
+        own_rule_id: int | None,
+    ) -> bool:
+        """Report whether anybody acted on a recreate's containers or their stack since a time.
+
+        Counts every user action, tried or done, and what a subsystem did. The rows of the recreate
+        itself, named by its actor, do not count, nor does what a subsystem only observed.
+        """
+        row = await self._session.fetch_one(
+            "SELECT 1 FROM activity_event WHERE environment_id = ? AND occurred_at >= ? "
+            "AND ((target_type = 'container' AND target_id IN (?, ?)) "
+            "OR (target_type = 'stack' AND lower(target_id) = lower(?))) "
+            "AND (category = 'user_action' OR action IN (SELECT value FROM json_each(?))) "
+            "AND NOT (target_id = ? "
+            "AND action IN ('container_recreated', 'container_update_rolled_back') "
+            "AND actor_user_id IS ? AND actor_subsystem IS ? AND rule_id IS ?) LIMIT 1",
+            (
+                environment_id,
+                since,
+                original,
+                replacement,
+                stack,
+                json.dumps(_CHANGING_ACTIONS),
+                original,
+                own_user_id,
+                own_subsystem,
+                own_rule_id,
+            ),
+        )
+        return row is not None
 
     async def recent_lifecycle_targets(
         self, since: str, *, limit: int, actions: Collection[str], excluding: str

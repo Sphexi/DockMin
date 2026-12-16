@@ -13,15 +13,14 @@ A refusal is written in update mode only. Report mode counts these objects as fa
 
 - A refusal fails the object in the run that writes it: `image_update_refused`, result `failure`, reason as above.
 - A reference with no binding, and a `credential_missing` binding, are checked and pulled anonymously. They are refused only with `authentication_required` and `private_address`.
-- The registry failures (`dns`, `tcp`, `tls`, `certificate`, `authentication`, `address_refused`, `not_found`, `rate_limited`, `no_digest`, `protocol`, `timeout`, `busy`) are not refusals. They fail the object with the check's reason in every mode and write nothing.
-- An `image_update_refused` row that names `not_bound` or `credential_missing` holds nothing.
+- The registry failures (`dns`, `tcp`, `tls`, `certificate`, `authentication`, `address_refused`, `not_found`, `rate_limited`, `no_digest`, `protocol`, `timeout`) are not refusals. They fail the object with the check's reason in every mode and write nothing.
 
-A hold stops an object from being tried again. A held object is counted `held`. Nothing is written and it is not a failure, so it does not disable the automation.
+A hold stops an object from being tried again. A held object is counted `held`. Nothing is written and it is not a failure, so it does not disable the automation. Holds are stored per automation, environment and object, apart from the activity log, and apply to `webhook-receiver` as well.
 
 | Hold | Starts with | Held while | Applies to |
 |---|---|---|---|
 | Refusal | `image_update_refused` row of the automation | The object would be refused for the same references and reasons | Containers, Compose stacks, Swarm services, Swarm stacks |
-| Rollback | `container_update_rolled_back` row of the automation, except one with `verify_failure` `interrupted` | The automation would deploy the same thing again: for `update_available`, the registry's digest equals the row's `digest_after`; for `local_newer`, the local image id equals the row's `image_after` | Containers |
+| Rollback | `container_update_rolled_back` row of the automation, except one with `verify_failure` `interrupted`, and one that restored the original because the host did not answer (`outcome_unknown`) | The automation would deploy the same thing again: for `update_available`, the registry's digest equals the digest that failed; for `local_newer`, the local image id equals the image that failed | Containers |
 | Permanent recreate refusal | A `container_recreated` failure row of the automation with reason `restricted_option`, `not_recreatable` or `invalid` | That row is the newest recreate row of the automation on the container | Containers |
 | Service rolled back | The newest `service_updated` or `service_rolled_back` row of the automation on the service is one of the rows listed below the table | The registry's digest equals the digest that failed. A new digest is a new attempt | Swarm services |
 | Stack rolled back by Swarm | A member service shows a Swarm rollback that completed or paused after the automation's newest `stack_redeployed` row | A member would be sent the digest that failed. A failed digest that cannot be read holds the stack | Swarm stacks |
@@ -46,7 +45,11 @@ The update failed and the original container could not be restored.
 | Notification | `update_rolled_back` or `webhook_rolled_back`, titled as a failed rollback ([Event types](Administration-Notifications-Event-Types#event-types)) |
 | Action | Remove a replacement that is left, rename the container in `kept_as` back and start it |
 
-An update step that timed out is recorded `outcome_unknown`. No rollback is tried: it is not counted `rollback_failed` and writes no `container_update_rolled_back` row.
+An update step that timed out is recorded with the reason `outcome_unknown`. The host is read again, and the original is restored when the state is certain: counted `rolled_back`. Otherwise it is counted `rollback_failed`. No hold starts in either case, so a later run tries again once the original is back ([Interrupted recreates](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates)).
+
+An update that failed its verification keeps its hold, also when its rollback is finished later. The hold of a container that is no longer on the host is deleted at the next run.
+
+A container that shares the network of the updated one and cannot be put back writes the same `container_update_rolled_back` row, with the updated container in `joined`.
 
 ## Releasing a hold
 
@@ -55,14 +58,16 @@ A hold ends when any of these happens:
 | Release | Detail |
 |---|---|
 | A user acts on the object | Any user action recorded for it after the row. For a Swarm stack, an action on any of its services releases as well. An action in the same second as the row does not release |
-| The automation is written to | An edit, disable then enable, pause then resume, after the row. An automation cannot release its own holds |
+| The verification settings change | An edit of `verify_seconds` ends the rollback holds on containers and Swarm services; an edit of `require_healthy` ends those on containers |
 | A newer row of the automation | A later `container_recreated` (container), `stack_redeployed` (stack) or, for a Swarm service, `service_updated` or `service_credentials_refreshed` row of the automation on the object |
 | The cause changes | A different refusal reason or reference; causes by hold are listed below the table |
 
 - The cause changes: for `authentication_required`, the image is bound to a credential set; for `private_address`, a registry entry is granted to the environment at the registry address; for the rollback holds, the registry has a new digest or the local image differs.
 - A hold on a Compose stack with a refusal does not stop the stack's other references from being updated. A Swarm stack with a refused reference is not redeployed ([Swarm stacks](Operations-Automation-Container-Updater-Swarm#swarm-stacks)).
 - A report run ignores holds. A dry run applies them.
-- Holds are read from the activity log. A removed row no longer holds.
+- No other edit of the automation ends a hold: not its name, target, schedule, action or image removal, nor a pause, resume, disable or enable. Deleting the automation deletes its holds.
+- Activity retention does not end a hold.
+- A hold whose content could not be read when dockmin was upgraded holds the object until a user acts on it or a newer row of the automation replaces it.
 - A refusal that depends on a reference the update check does not look at holds a Swarm stack while that reference's binding would still be refused. The redeploy resolves every reference of the stack's file; the hold is judged again from the bindings without reading any secret.
 
 ## Removal of replaced images

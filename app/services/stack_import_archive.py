@@ -4,10 +4,10 @@ import gzip
 import hashlib
 import tarfile
 import zlib
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Final
 
@@ -17,6 +17,15 @@ from app.services.build_context_archive import (
     ContextRefused,
     InspectedContext,
     inspect_context,
+)
+from app.services.export_integrity import (
+    INTEGRITY_MAX_BYTES,
+    INTEGRITY_NAME,
+    DigestingSource,
+    IntegrityRecord,
+    IntegrityRecordInvalid,
+    VolumeDigest,
+    parse_integrity_record,
 )
 from app.services.export_manifest import (
     MANIFEST_MAX_BYTES,
@@ -29,7 +38,7 @@ from app.services.export_manifest import (
     MemberRef,
     parse_manifest,
 )
-from app.services.volume_export_writer import ChunkSource, ReadEntry, StreamMalformed, TarReader
+from app.services.volume_export_writer import ReadEntry, StreamMalformed, TarReader
 from app.services.volume_import_archive import (
     MAX_EXTRACTED_BYTES,
     MAX_MEMBERS,
@@ -102,6 +111,7 @@ class StackLimits:
             self.volumes.ceiling
             + _DOCUMENTS_ALLOWANCE
             + MANIFEST_MAX_BYTES
+            + INTEGRITY_MAX_BYTES
             + 64 * (_VOLUME_MANIFEST_MAX + _SKIPPED_MAX)
         )
 
@@ -126,13 +136,19 @@ class ContextFacts:
 
 @dataclass(frozen=True, slots=True)
 class StackArchiveSummary:
-    """What a validated stack archive holds. File contents and the stack file are kept here."""
+    """What a validated stack archive holds. File contents and the stack file are kept here.
+
+    `digests` are those of the data that was read, equal to the ones in `integrity`; its MAC has
+    not been checked. `integrity` is None for a version that ends without a record.
+    """
 
     manifest: ExportManifest
     compose_text: str = field(repr=False)
     files: dict[str, str] = field(repr=False)
     volumes: tuple[VolumeSummary, ...]
     contexts: Mapping[str, ContextFacts] = field(default_factory=dict)
+    digests: tuple[VolumeDigest, ...] = ()
+    integrity: IntegrityRecord | None = None
 
     @property
     def data_bytes(self) -> int:
@@ -144,31 +160,57 @@ def _display(name: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in name)[:_DISPLAY_CHARS]
 
 
-def _entries(path: Path, limits: StackLimits) -> Generator[ReadEntry, None, None]:
-    """Yield each tar entry of the archive in order; its body must be read before the next."""
-    produced = 0
-    try:
-        with path.open("rb") as raw:
-            if raw.read(len(_GZIP_MAGIC)) != _GZIP_MAGIC:
-                raise StackArchiveRefused("The file is not a gzip archive.")
-            raw.seek(0)
-            with gzip.GzipFile(fileobj=raw, mode="rb") as unzipped:
+class _Entries(Iterator[ReadEntry]):
+    """Each tar entry of the archive in order; its body must be read before the next.
 
-                def pull() -> bytes | None:
-                    nonlocal produced
-                    chunk = unzipped.read(_READ_BYTES)
-                    produced += len(chunk)
-                    if produced > limits.ceiling:
-                        raise StackArchiveRefused("The archive extracts to more than the limit.")
-                    return chunk or None
+    The digest of a volume covers its entries once the entry after them has been taken.
+    """
 
-                source = ChunkSource(pull)
-                reader = TarReader(source)
-                while (entry := reader.next()) is not None:
-                    yield entry
-                source.finish()
-    except (OSError, EOFError, zlib.error, StreamMalformed):
-        raise StackArchiveRefused("The file is not a readable export archive.") from None
+    def __init__(self, path: Path, limits: StackLimits) -> None:
+        self._limits = limits
+        self._produced = 0
+        self._unzipped: gzip.GzipFile | None = None
+        self._source = DigestingSource(self._pull)
+        self._read = self._walk(path)
+
+    def __next__(self) -> ReadEntry:
+        return next(self._read)
+
+    def close(self) -> None:
+        """Release the archive file."""
+        self._read.close()
+
+    def digest_of(self, prefix: str) -> VolumeDigest | None:
+        """Return the digest of what was read of a volume; None when nothing was."""
+        return self._source.digest_of(prefix)
+
+    def _pull(self) -> bytes | None:
+        if self._unzipped is None:
+            return None
+        chunk = self._unzipped.read(_READ_BYTES)
+        self._produced += len(chunk)
+        if self._produced > self._limits.ceiling:
+            raise StackArchiveRefused("The archive extracts to more than the limit.")
+        return chunk or None
+
+    def _walk(self, path: Path) -> Generator[ReadEntry, None, None]:
+        try:
+            with path.open("rb") as raw:
+                if raw.read(len(_GZIP_MAGIC)) != _GZIP_MAGIC:
+                    raise StackArchiveRefused("The file is not a gzip archive.")
+                raw.seek(0)
+                with gzip.GzipFile(fileobj=raw, mode="rb") as self._unzipped:
+                    reader = TarReader(self._source)
+                    self._source.begin()
+                    while (entry := reader.next()) is not None:
+                        self._source.assign(entry.info.name)
+                        yield entry
+                        entry.body.drain()
+                        self._source.begin()
+                    self._source.assign(None)
+                    self._source.finish()
+        except (OSError, EOFError, zlib.error, StreamMalformed):
+            raise StackArchiveRefused("The file is not a readable export archive.") from None
 
 
 def _from_format(error: ExportFormatError) -> StackArchiveRefused:
@@ -192,7 +234,8 @@ def _read_whole(entry: ReadEntry, limit: int, name: str) -> bytes:
         raise StackArchiveRefused("The file is not a readable export archive.") from None
 
 
-def _read_manifest(entries: Iterator[ReadEntry]) -> ExportManifest:
+def _read_manifest(entries: Iterator[ReadEntry]) -> tuple[ExportManifest, str]:
+    """Return the manifest and the SHA-256 of its bytes in the archive."""
     first = next(entries, None)
     if first is None or first.info.name != MANIFEST_NAME or not _regular(first):
         raise StackArchiveRefused("The archive does not start with manifest.json.")
@@ -200,7 +243,7 @@ def _read_manifest(entries: Iterator[ReadEntry]) -> ExportManifest:
         raise StackArchiveRefused("The archive's manifest.json is too large.")
     raw = _read_whole(first, MANIFEST_MAX_BYTES, MANIFEST_NAME)
     try:
-        return parse_manifest(raw)
+        return parse_manifest(raw), hashlib.sha256(raw).hexdigest()
     except ExportFormatError as error:
         raise _from_format(error) from None
 
@@ -254,8 +297,8 @@ def _read_documents(
 ) -> tuple[str, dict[str, str], dict[str, ContextFacts], ReadEntry | None]:
     """Read the stack file and plain companion files; check every declared document is there.
 
-    Each build context is inspected as an upload would be. Returns the first entry below
-    `volumes/`, which ended the documents, or None.
+    Each build context is inspected as an upload would be. Returns the entry that ended the
+    documents, the first one below `volumes/` or the integrity record, or None.
     """
     declared = manifest.documents()
     if manifest.stack is None and manifest.kind != "container":
@@ -267,7 +310,7 @@ def _read_documents(
     pending: ReadEntry | None = None
     for entry in entries:
         name = entry.info.name
-        if name.startswith(_VOLUMES_PREFIX):
+        if name.startswith(_VOLUMES_PREFIX) or _is_record(manifest, entry):
             pending = entry
             break
         ref = declared.get(name)
@@ -285,6 +328,10 @@ def _read_documents(
     if seen != declared.keys():
         raise StackArchiveRefused("The archive's members do not match its manifest.")
     return compose, files, contexts, pending
+
+
+def _is_record(manifest: ExportManifest, entry: ReadEntry) -> bool:
+    return manifest.has_integrity_record and entry.info.name == INTEGRITY_NAME
 
 
 def _split(name: str) -> tuple[str, str]:
@@ -330,7 +377,8 @@ def _check_volumes(
     pending: ReadEntry | None,
     entries: Iterator[ReadEntry],
     limits: StackLimits,
-) -> tuple[VolumeSummary, ...]:
+) -> tuple[tuple[VolumeSummary, ...], ReadEntry | None]:
+    """Check every volume; return them with the integrity record's entry, which ended them."""
     order = [section.prefix for section in manifest.volumes]
     ordinals = [_ordinal(prefix) for prefix in order]
     # The importer reads the archive once and serves volumes by ascending index.
@@ -341,6 +389,7 @@ def _check_volumes(
     current: _Current | None = None
     used_members = 0
     used_bytes = 0
+    record: ReadEntry | None = None
 
     def finish(volume: _Current) -> None:
         nonlocal used_members, used_bytes
@@ -357,12 +406,10 @@ def _check_volumes(
         used_bytes += summary.bytes
         done.append(VolumeSummary(volume.prefix, volume.manifest, summary))
 
-    def chained() -> Iterator[ReadEntry]:
-        if pending is not None:
-            yield pending
-        yield from entries
-
-    for entry in chained():
+    for entry in chain([] if pending is None else [pending], entries):
+        if _is_record(manifest, entry):
+            record = entry
+            break
         prefix, rest = _split(entry.info.name)
         if prefix not in sections:
             raise StackArchiveRefused(
@@ -403,21 +450,68 @@ def _check_volumes(
         finish(current)
     if [item.prefix for item in done] != order:
         raise StackArchiveRefused("The archive's members do not match its manifest.")
-    return tuple(done)
+    return tuple(done), record
+
+
+def _check_integrity(
+    manifest: ExportManifest, manifest_sha256: str, entry: ReadEntry | None, entries: _Entries
+) -> tuple[tuple[VolumeDigest, ...], IntegrityRecord | None]:
+    """Compare the record with what was read and check that it ends the archive.
+
+    Returns the digests of the volumes and the record, whose MAC is left to the passphrase.
+    """
+    digests = tuple(
+        digest
+        for section in manifest.volumes
+        if (digest := entries.digest_of(section.prefix)) is not None
+    )
+    if not manifest.has_integrity_record:
+        return digests, None
+    if entry is None:
+        raise StackArchiveRefused(
+            "The archive ends without its integrity record. It is incomplete or was changed."
+        )
+    try:
+        record = parse_integrity_record(_read_whole(entry, INTEGRITY_MAX_BYTES, INTEGRITY_NAME))
+    except IntegrityRecordInvalid:
+        raise StackArchiveRefused("The archive's integrity record is not valid.") from None
+    if (
+        record.format_version != manifest.format_version
+        or record.archive_id != manifest.archive_id
+        or record.manifest_sha256 != manifest_sha256
+        or [item.prefix for item in record.volumes] != [item.prefix for item in digests]
+        or (record.mac is None) != (manifest.sealed is None)
+    ):
+        raise StackArchiveRefused("The archive's integrity record does not match its manifest.")
+    for recorded, found in zip(record.volumes, digests, strict=True):
+        _require_digest(found, recorded)
+    if next(entries, None) is not None:
+        raise StackArchiveRefused("The archive has a member after its integrity record.")
+    return digests, record
+
+
+def _require_digest(found: VolumeDigest | None, expected: VolumeDigest) -> None:
+    if found != expected:
+        raise StackArchiveRefused(
+            f"Volume {expected.prefix.rpartition('/')[2]}: the data does not match the digest "
+            "taken of it. The archive is damaged or was changed."
+        )
 
 
 def inspect_stack_archive(path: Path, limits: StackLimits | None = None) -> StackArchiveSummary:
     """Read the whole archive and return what it holds, or raise StackArchiveRefused.
 
-    Every member passes the volume importer's rules, each volume under its own prefix, and every
-    document its declared size and SHA-256. Nothing is extracted.
+    Every member passes the volume importer's rules, each volume under its own prefix, every
+    document its declared size and SHA-256, and every volume its digest in the integrity record.
+    Nothing is extracted.
     """
     bounds = limits or StackLimits()
-    with closing(_entries(path, bounds)) as entries:
-        manifest = _read_manifest(entries)
+    with closing(_Entries(path, bounds)) as entries:
+        manifest, sha256 = _read_manifest(entries)
         compose, files, contexts, pending = _read_documents(manifest, entries)
-        volumes = _check_volumes(manifest, pending, entries, bounds)
-    return StackArchiveSummary(manifest, compose, files, volumes, contexts)
+        volumes, last = _check_volumes(manifest, pending, entries, bounds)
+        digests, record = _check_integrity(manifest, sha256, last, entries)
+    return StackArchiveSummary(manifest, compose, files, volumes, contexts, digests, record)
 
 
 def inspect_container_archive(path: Path, limits: StackLimits | None = None) -> StackArchiveSummary:
@@ -427,13 +521,14 @@ def inspect_container_archive(path: Path, limits: StackLimits | None = None) -> 
     files. StackArchiveRefused when the archive does not hold a container.
     """
     bounds = limits or StackLimits()
-    with closing(_entries(path, bounds)) as entries:
-        manifest = _read_manifest(entries)
+    with closing(_Entries(path, bounds)) as entries:
+        manifest, sha256 = _read_manifest(entries)
         if manifest.kind != "container":
             raise StackArchiveRefused("The archive holds a stack, not a container.")
         _, _, _, pending = _read_documents(manifest, entries)
-        volumes = _check_volumes(manifest, pending, entries, bounds)
-    return StackArchiveSummary(manifest, "", {}, volumes)
+        volumes, last = _check_volumes(manifest, pending, entries, bounds)
+        digests, record = _check_integrity(manifest, sha256, last, entries)
+    return StackArchiveSummary(manifest, "", {}, volumes, digests=digests, integrity=record)
 
 
 def read_contexts(
@@ -445,7 +540,7 @@ def read_contexts(
         return {}
     wanted = {context.member: context for context in manifest.stack.contexts}
     found: dict[str, InspectedContext] = {}
-    with closing(_entries(path, bounds)) as entries:
+    with closing(_Entries(path, bounds)) as entries:
         _read_manifest(entries)
         for entry in entries:
             name = entry.info.name
@@ -470,12 +565,20 @@ class VolumeFeed:
     """One read of the archive that serves each volume's data once, in the archive's order.
 
     The archive is decompressed once however many volumes are served. A volume asked for after a
-    later one has been served is refused, as is a volume asked for twice.
+    later one has been served is refused, as is a volume asked for twice. With `digests`, a volume
+    whose data is no longer what was inspected is refused before its tar ends.
     """
 
-    def __init__(self, path: Path, limits: StackLimits | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        limits: StackLimits | None = None,
+        *,
+        digests: Sequence[VolumeDigest] = (),
+    ) -> None:
         self._limits = limits or StackLimits()
-        self._entries = _entries(path, self._limits)
+        self._entries = _Entries(path, self._limits)
+        self._digests = {item.prefix: item for item in digests}
         self._pending: ReadEntry | None = None
         self._served = -1
 
@@ -503,6 +606,12 @@ class VolumeFeed:
         return next(self._entries, None)
 
     def _members(self, prefix: str, ordinal: int) -> Iterator[Member]:
+        yield from self._checked(prefix, ordinal)
+        expected = self._digests.get(prefix)
+        if expected is not None:
+            _require_digest(self._entries.digest_of(prefix), expected)
+
+    def _checked(self, prefix: str, ordinal: int) -> Iterator[Member]:
         index = prefix.rpartition("/")[2]
         checker = VolumeChecker(self._limits.volumes)
         while (entry := self._next()) is not None:

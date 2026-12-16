@@ -41,7 +41,7 @@ services:
           cpus: "2"
           memory: 1g
           pids: 512
-    stop_grace_period: 45s
+    stop_grace_period: 150s
     logging:
       driver: json-file
       options:

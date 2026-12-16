@@ -431,6 +431,17 @@ class ScheduledJobRepository(ClockedRepository[ScheduledJob]):
         )
         return [self._map_row(row) for row in rows]
 
+    async def unscheduled_ids(self, after_id: int, *, limit: int) -> list[int]:
+        """List up to limit enabled scheduled jobs without a next fire, above after_id, by id."""
+        validate_limit(limit)
+        rows = await self._session.fetch_limited(
+            "SELECT id FROM scheduled_job WHERE is_enabled = 1 AND next_run_at IS NULL "
+            "AND schedule_kind != 'webhook' AND id > ? ORDER BY id LIMIT ?",
+            (after_id, limit),
+            limit=limit,
+        )
+        return [int(row["id"]) for row in rows]
+
     async def ids_for_subsystem(self, subsystem: str) -> list[int]:
         """List the id of every job a subsystem owns."""
         ids: list[int] = []

@@ -1,5 +1,6 @@
 """The Swarm paths of container-updater: one service, or the services of a Swarm stack."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from app.db.repositories.activity_event import ActivityEventRepository, DetailVa
 from app.db.repositories.clocked import parse_timestamp
 from app.db.repositories.image_binding import ImageBindingRepository
 from app.db.repositories.stack import StoredStack
+from app.db.repositories.updater_hold import Hold, HoldKind, HoldTargetType
 from app.docker_engine.client import EngineClient
 from app.docker_engine.models import SwarmService
 from app.scheduler.model import RunFailed, RunSkipped, reason_of
@@ -51,19 +53,15 @@ from app.subsystems.base import TargetPreview
 from app.subsystems.container_updater import (
     COMPOSE_UNAVAILABLE,
     MAX_REDEPLOYS,
-    REDEPLOYED_ACTION,
     REFRESHED,
     REFUSALS,
-    REFUSED_ACTION,
     RETIRED_REFUSALS,
-    SIGNATURE_LIMIT,
     _Pass,
     _pull_refusal,
     _Refusal,
     _refusal_reason,
     check_failure,
     credential_refusals,
-    refusal_signature,
 )
 from app.subsystems.run_services import REGISTRY_RUNTIME_MESSAGE, REGISTRY_RUNTIME_MISSING
 from app.subsystems.selectors import (
@@ -73,12 +71,17 @@ from app.subsystems.selectors import (
     StackTarget,
     find_service,
 )
+from app.subsystems.updater_holds import (
+    REFRESH_REFUSED_FOR_GOOD,
+    REFRESHED_ACTION,
+    SERVICE_REFUSED_FOR_GOOD,
+    SERVICE_UPDATED_ACTION,
+    SIGNATURE_LIMIT,
+    STACK_REFUSED_FOR_GOOD,
+)
 from app.subsystems.updater_targets import TARGET_MISSING
 
-UPDATED_ACTION: Final = "service_updated"
-FORCE_UPDATED_ACTION: Final = "service_force_updated"
 ROLLED_BACK_ACTION: Final = "service_rolled_back"
-REFRESHED_ACTION: Final = "service_credentials_refreshed"
 REFRESH_INTERVAL: Final = timedelta(hours=6)
 MAX_SERVICES: Final = 200
 MAX_REFRESHES: Final = 25
@@ -88,10 +91,6 @@ ROLLBACK_NOT_STARTED_MESSAGE: Final = "The service could not be read, so it was 
 ROLLED_BACK_BY_SWARM: Final = frozenset({"rolled_back_by_swarm", "rollback_paused"})
 IN_PROGRESS: Final = frozenset({"updating", "rollback_started"})
 PAUSED: Final = frozenset({"paused", "rollback_paused"})
-SERVICE_HOLD_ACTIONS: Final = frozenset({REFUSED_ACTION, UPDATED_ACTION, REFRESHED_ACTION})
-STACK_HOLD_ACTIONS: Final = frozenset({REFUSED_ACTION, REDEPLOYED_ACTION})
-STACK_REFUSED_FOR_GOOD: Final = frozenset({"would_remove", "would_create", "drifted", "restricted"})
-REFRESH_REFUSED_FOR_GOOD: Final = frozenset({"legacy_networks"})
 ROLLBACK_STATES: Final = frozenset({"rollback_completed", "rollback_paused"})
 _DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -233,15 +232,13 @@ class SwarmPass:
         key = ObjectKey(environment_id, "stack", canonical_stack_key(row.name))
         if await context.standing(key) == "hidden":
             raise RunFailed("target_missing", TARGET_MISSING)
+        assert host.listing is not None
         try:
-            client = await host.services.hosts.client(environment_id)
-            namespace = await read_namespace(
-                client, environment_id, host.deps.engine.refresher.poke, key.object_id
-            )
+            found = await host.listing.namespaces.members(key.object_id)
         except ObjectTooLarge as error:
             tally.count("failed", reason=reason_of(error))
             return
-        services = sorted(namespace.services, key=lambda service: service.spec.name)
+        services = sorted(found, key=lambda service: service.spec.name)
         if len(services) > MAX_SERVICES:
             tally.count("deferred")
             return
@@ -418,9 +415,7 @@ class SwarmPass:
         """Plan a force update of the service, or count it held."""
         host = self.host
         service_id = member.service.id
-        if await self._refused_for_good(
-            "service", service_id, FORCE_UPDATED_ACTION, frozenset({"restricted"})
-        ):
+        if await self._service_refused(service_id, "force_update_refusal"):
             host.tally.count("held")
             return
         self.updates.append(
@@ -444,13 +439,7 @@ class SwarmPass:
     ) -> None:
         """Plan the stack's redeploy, or count it held."""
         host = self.host
-        if await self._refused_for_good(
-            "stack",
-            stack_name,
-            REDEPLOYED_ACTION,
-            STACK_REFUSED_FOR_GOOD,
-            members=[member.service.id for member in members],
-        ):
+        if await self._stack_refused(stack_name, members):
             host.tally.count("held")
             return
         self.updates.append(
@@ -473,13 +462,7 @@ class SwarmPass:
         name = f"service {member.name}"
         if item.refusal is not None:
             refusals = ((item.reference, item.refusal),)
-            held = await host.refusal_held(
-                "service",
-                service_id,
-                SERVICE_HOLD_ACTIONS,
-                lambda detail: detail.get("refused") == refusal_signature(refusals),
-            )
-            if held:
+            if await host.holds.refuses(host.holds.target("service", service_id), refusals):
                 host.tally.count("held")
                 return
             self.updates.append(
@@ -496,8 +479,8 @@ class SwarmPass:
             )
             return
         digest = item.status.remote_digest or ""
-        if await self._rolled_back(member, digest) or await self._refused_for_good(
-            "service", service_id, UPDATED_ACTION, frozenset({"restricted"})
+        if await self._rolled_back(member, digest) or await self._service_refused(
+            service_id, "update_refusal"
         ):
             host.tally.count("held")
             return
@@ -534,13 +517,7 @@ class SwarmPass:
             return None
         if refused:
             owed = tuple(sorted(refused.items()))
-            held = await host.refusal_held(
-                "stack",
-                stack_name,
-                STACK_HOLD_ACTIONS,
-                lambda detail: detail.get("refused") == refusal_signature(owed),
-            )
-            if held:
+            if await host.holds.refuses(host.holds.target("stack", stack_name), owed):
                 host.tally.count("held")
                 return None
             self.updates.append(
@@ -549,13 +526,9 @@ class SwarmPass:
             return "refusal"
         if not updatable:
             return None
-        if await self._refused_for_good(
-            "stack",
-            stack_name,
-            REDEPLOYED_ACTION,
-            STACK_REFUSED_FOR_GOOD,
-            members=[member.service.id for member in members],
-        ) or await self._undone_by_swarm(stack_name, members, judged):
+        if await self._stack_refused(stack_name, members) or await self._undone_by_swarm(
+            stack_name, members, judged
+        ):
             host.tally.count("held")
             return None
         self.updates.append(
@@ -589,28 +562,17 @@ class SwarmPass:
         again = [item for item in judged if item.available and item.member.service.id in rolled_at]
         if not again:
             return False
-        events = ActivityEventRepository(host.context.db)
-        newest = await events.latest_subsystem_event(
-            host.environment_id,
-            "stack",
-            stack_name,
-            subsystem=host.settings.subsystem,
-            rule_id=host.rule_id,
-            actions={REDEPLOYED_ACTION},
-        )
-        if newest is None:
+        target = host.holds.target("stack", stack_name)
+        last = await host.holds.redeployed(target)
+        if last is None:
             return False
-        sent_at = parse_timestamp(newest.occurred_at)
+        sent_at = parse_timestamp(last.held_at)
         after = [item for item in again if rolled_at[item.member.service.id] > sent_at]
         failed = await self._failed_digests(after)
         if not any(failed[item.reference] in (None, item.status.remote_digest) for item in after):
             return False
-        return not await host.released(
-            events,
-            "stack",
-            stack_name,
-            newest.occurred_at,
-            also=[("service", member.service.id) for member in members],
+        return not await host.holds.released_by_user(
+            target, last, [("service", member.service.id) for member in members]
         )
 
     async def _failed_digests(self, items: Sequence[_Judged]) -> dict[str, str | None]:
@@ -640,30 +602,11 @@ class SwarmPass:
         """Report whether a refusal the redeploy itself raised still holds the stack.
 
         The redeploy resolves every reference of the stack's file, including ones the update check
-        never sees, so the references it refused are read back from the refusal row and judged
-        again from the bindings.
+        never sees, so the references it refused are judged again from the bindings.
         """
-        host = self.host
-        events = ActivityEventRepository(host.context.db)
-        newest = await events.latest_subsystem_event(
-            host.environment_id,
-            "stack",
-            stack_name,
-            subsystem=host.settings.subsystem,
-            rule_id=host.rule_id,
-            actions=STACK_HOLD_ACTIONS,
-        )
-        if newest is None or newest.action != REFUSED_ACTION:
-            return False
-        if await host.released(events, "stack", stack_name, newest.occurred_at):
-            return False
-        signature = (newest.detail or {}).get("refused")
-        if not isinstance(signature, str):
-            return False
-        if len(signature) >= SIGNATURE_LIMIT:
-            return True
-        for item in signature.split(","):
-            reference, _, reason = item.rpartition("=")
+        holds = self.host.holds
+        refused = await holds.standing_refusal(holds.target("stack", stack_name))
+        for reference, reason in refused or ():
             if reason in RETIRED_REFUSALS:
                 continue
             if not reference or reason not in REFUSALS or await self._still_refused(reference):
@@ -690,54 +633,28 @@ class SwarmPass:
 
     async def _rolled_back(self, member: _Member, remote_digest: str) -> bool:
         """Report whether the newest update of this digest was undone, by this rule or by Swarm."""
-        host = self.host
-        service_id = member.service.id
-        events = ActivityEventRepository(host.context.db)
-        newest = await events.latest_subsystem_event(
-            host.environment_id,
-            "service",
-            service_id,
-            subsystem=host.settings.subsystem,
-            rule_id=host.rule_id,
-            actions={UPDATED_ACTION, ROLLED_BACK_ACTION},
+        holds = self.host.holds
+        return await holds.rolled_back(
+            holds.target("service", member.service.id),
+            digest=remote_digest,
+            in_swarm_rollback=member.state in ROLLBACK_STATES,
         )
-        if newest is None:
-            return False
-        detail = newest.detail or {}
-        if newest.action == ROLLED_BACK_ACTION:
-            same = detail.get("failed_digest") == remote_digest
-        elif newest.result == "failure":
-            same = (
-                detail.get("verify_failure") in ROLLED_BACK_BY_SWARM
-                and detail.get("digest_after") == remote_digest
-            )
-        else:
-            same = (
-                detail.get("verify_failure") == "still_updating"
-                and detail.get("digest_after") == remote_digest
-                and member.state in ROLLBACK_STATES
-            )
-        return same and not await host.released(events, "service", service_id, newest.occurred_at)
 
-    async def _refused_for_good(
-        self,
-        target_type: str,
-        target_id: str,
-        action: str,
-        reasons: frozenset[str],
-        *,
-        members: Sequence[str] = (),
-    ) -> bool:
-        """Report whether the rule's newest `action` on the target failed for a repeating reason.
+    async def _stack_refused(self, stack_name: str, members: Sequence[_Member]) -> bool:
+        holds = self.host.holds
+        return await holds.refused_for_good(
+            holds.target("stack", stack_name),
+            "redeploy_refusal",
+            STACK_REFUSED_FOR_GOOD,
+            members=[("service", member.service.id) for member in members],
+        )
 
-        A user's action on one of the member services releases it like one on the target.
-        """
-        return await self.host.refused_for_good(
-            target_type,
-            target_id,
-            action,
-            reasons,
-            members=[("service", member) for member in members],
+    async def _service_refused(self, service_id: str, kind: HoldKind) -> bool:
+        holds = self.host.holds
+        return await holds.refused_for_good(
+            holds.target("service", service_id),
+            kind,
+            REFRESH_REFUSED_FOR_GOOD if kind == "renewal_refusal" else SERVICE_REFUSED_FOR_GOOD,
         )
 
     async def _plan_refresh(
@@ -774,16 +691,14 @@ class SwarmPass:
                 or binding.credential_provider != "ecr"
             ):
                 continue
-            if await self._refused_for_good(
-                "service", service_id, REFRESHED_ACTION, REFRESH_REFUSED_FOR_GOOD
-            ):
+            if await self._service_refused(service_id, "renewal_refusal"):
                 tally.count("held")
                 continue
             if not await self._refresh_due(service_id):
                 tally.skip("refresh_not_due")
                 continue
-            if await host.refusal_held(
-                "service", service_id, SERVICE_HOLD_ACTIONS, _names(reference)
+            if await host.holds.refuses_reference(
+                host.holds.target("service", service_id), reference
             ):
                 tally.count("held")
                 continue
@@ -795,9 +710,9 @@ class SwarmPass:
             host.environment_id,
             "service",
             service_id,
-            subsystem=host.settings.subsystem,
+            subsystem=host.context.actor.name,
             rule_id=None,
-            actions={REFRESHED_ACTION, UPDATED_ACTION},
+            actions={REFRESHED_ACTION, SERVICE_UPDATED_ACTION},
         )
         if newest is None or newest.result != "success":
             return True
@@ -864,8 +779,9 @@ class SwarmPass:
                 return
             credentials = await self._credentials_or_refuse(authority, "service", plan)
             host.require_time()
+            target = host.holds.target("service", plan.target_id)
             try:
-                await actions.update_image(
+                updated = await actions.update_image(
                     authority,
                     host.environment_id,
                     plan.target_id,
@@ -878,8 +794,15 @@ class SwarmPass:
                 )
             except ServiceUpdateFailed as failure:
                 if failure.reason in ROLLBACK_REASONS:
-                    await self._roll_back(authority, plan, failure)
+                    async with host.holds.holding(target, Hold("rollback", digest=plan.digest)):
+                        await self._roll_back(authority, plan, failure)
+                elif failure.reason in ROLLED_BACK_BY_SWARM:
+                    await host.holds.start_hold(target, Hold("rollback", digest=plan.digest))
                 raise
+            if updated.verified is False and updated.update_state == "updating":
+                await host.holds.start_hold(
+                    target, Hold("rollback", digest=plan.digest, awaits_swarm_rollback=True)
+                )
 
         return work
 
@@ -925,7 +848,7 @@ class SwarmPass:
             host.environment_id,
             "service",
             service_id,
-            subsystem=host.settings.subsystem,
+            subsystem=host.context.actor.name,
             rule_id=host.rule_id,
             actions={ROLLED_BACK_ACTION},
         )
@@ -963,6 +886,7 @@ class SwarmPass:
             host.require_time()
             for held in (plan.key, *plan.members):
                 await check_suppressed(host.context, held, single=True)
+            host.holds.awaits_rollback |= {plan.target_id}
             try:
                 await actions.redeploy(
                     rechecking(host.context, authority, plan.members),
@@ -975,6 +899,12 @@ class SwarmPass:
                         updated_references=listing(plan.updated, EVENT_NAMES_LIMIT),
                     ),
                 )
+            except asyncio.CancelledError:
+                await host.holds.start_hold(
+                    host.holds.target("stack", plan.target_id),
+                    Hold("rollback", awaits_swarm_rollback=True),
+                )
+                raise
             except StackRejected as rejected:
                 refusals = credential_refusals(rejected)
                 if not refusals:
@@ -1018,7 +948,7 @@ class SwarmPass:
         return work
 
     async def _credentials_or_refuse(
-        self, authority: AutomationAuthority, target_type: str, plan: _Update
+        self, authority: AutomationAuthority, target_type: HoldTargetType, plan: _Update
     ) -> PullCredentials:
         try:
             return await self._credentials(authority, plan.reference)
@@ -1029,7 +959,7 @@ class SwarmPass:
     async def _refuse(
         self,
         authority: AutomationAuthority,
-        target_type: str,
+        target_type: HoldTargetType,
         plan: _Update,
         refusals: Sequence[tuple[str, str]],
     ) -> None:
@@ -1119,10 +1049,6 @@ def _stack_skip(members: Sequence[_Member]) -> str | None:
     if not any(member.running > 0 for member in members):
         return "not_running"
     return None
-
-
-def _names(reference: str) -> Callable[[Mapping[str, DetailValue]], bool]:
-    return lambda detail: detail.get("reference") == reference[:SIGNATURE_LIMIT]
 
 
 def _is_checked(member: _Member) -> bool:

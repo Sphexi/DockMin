@@ -27,6 +27,7 @@ from app.registry_client.references import (
     digests_for,
     parse_reference,
 )
+from app.registry_client.reuse import CallReuse, SetReuse
 from app.services.authorisation import Authoriser
 from app.services.image_bindings import bare_image_id, canonical_keys, public_target
 from app.services.image_listing import read_images
@@ -69,13 +70,13 @@ class UpdateStatus:
     `reference` is the canonical key and `display` the form people write. `reason` explains an
     unknown: no_local_digest, no_digest, credential_not_available, credential_mismatch,
     invalid_reference, image_id_reference (the text names an image id, not a registry
-    reference), busy (no check slot came free in time), authentication_required (the registry
-    refused an anonymous check), or a registry failure (dns, tcp, tls, certificate,
-    authentication, not_found, rate_limited, protocol, timeout). `local_image_id` is the bare
-    64-hex id of the local image carrying the tag, None when no image does, and for a reference
-    checked against a deployed digest. `anonymous_fallback` is true when the reference's bound
-    set is gone and the check ran anonymously instead; `missing_reason` then says whether the set
-    was deleted or the registry address changed.
+    reference), busy (not checked: no check slot came free in time), authentication_required
+    (the registry refused an anonymous check), or a registry failure (dns, tcp, tls,
+    certificate, authentication, not_found, rate_limited, protocol, timeout). `local_image_id`
+    is the bare 64-hex id of the local image carrying the tag, None when no image does, and for
+    a reference checked against a deployed digest. `anonymous_fallback` is true when the
+    reference's bound set is gone and the check ran anonymously instead; `missing_reason` then
+    says whether the set was deleted or the registry address changed.
     """
 
     reference: str
@@ -103,11 +104,78 @@ class _Verdict:
     remote_digest: str | None
 
 
+type _Waiter = tuple[asyncio.Future[None], int | None]
+
+
+class _Slots:
+    """A fixed number of slots; each queue serves its owners in turn, and each owner in order.
+
+    Users go first, and scheduled checks never hold every slot; when they hold none, a waiting one
+    takes the next free slot.
+    """
+
+    def __init__(self, total: int) -> None:
+        self._total = total
+        self._scheduled_limit = max(1, total - 1)
+        self._held = {False: 0, True: 0}
+        self._waiting: dict[bool, list[_Waiter]] = {False: [], True: []}
+        self._grants = 0
+        self._last_grant: dict[int | None, int] = {}
+
+    async def acquire(self, *, scheduled: bool, owner_id: int | None = None) -> None:
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiting[scheduled].append((turn, owner_id))
+        self._grant()
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                self.release(scheduled=scheduled)
+            raise
+
+    def release(self, *, scheduled: bool) -> None:
+        self._held[scheduled] -= 1
+        self._grant()
+
+    def _grant(self) -> None:
+        while sum(self._held.values()) < self._total:
+            scheduled = self._next()
+            if scheduled is None:
+                return
+            self._held[scheduled] += 1
+            queue = self._waiting[scheduled]
+            chosen = min(queue, key=lambda waiter: self._last_grant.get(waiter[1], 0))
+            queue.remove(chosen)
+            self._grants += 1
+            self._last_grant[chosen[1]] = self._grants
+            chosen[0].set_result(None)
+
+    def _next(self) -> bool | None:
+        for queue in self._waiting.values():
+            queue[:] = [waiter for waiter in queue if not waiter[0].done()]
+        if not any(self._waiting.values()) and not any(self._held.values()):
+            self._last_grant.clear()
+        users, runs = bool(self._waiting[False]), bool(self._waiting[True])
+        held = self._held[True]
+        runs_turn = not users or (held == 0 and self._total > 1)
+        if runs and runs_turn and held < self._scheduled_limit:
+            return True
+        return False if users else None
+
+
+@dataclass(slots=True, eq=False)
+class _Flight:
+    task: asyncio.Future[_Verdict]
+    started: asyncio.Event
+    waiters: int = 0
+
+
 class UpdateCheckState:
     """Process-wide state of update checks: the concurrency cap, the cache and single flight.
 
-    Results are held in memory only, every one for the same short time. A check that finds no
-    free slot within ten seconds is unknown with reason busy and is not kept.
+    Results are held in memory only, every one for the same short time. A user's check that finds
+    no free slot within ten seconds is unknown with reason busy and is not kept; a scheduled one
+    waits until its caller gives up.
     """
 
     def __init__(
@@ -120,12 +188,12 @@ class UpdateCheckState:
         slot_wait: float = SLOT_WAIT_SECONDS,
     ) -> None:
         self._clock = clock
-        self._gate = asyncio.Semaphore(concurrency)
+        self._slots = _Slots(concurrency)
         self._slot_wait = slot_wait
         self._per_user = per_user
         self._ttl = ttl
         self._cache: dict[_Key, tuple[datetime, _Verdict]] = {}
-        self._inflight: dict[_Key, asyncio.Future[_Verdict]] = {}
+        self._inflight: dict[tuple[_Key, bool], _Flight] = {}
         self._requests: dict[int, int] = {}
 
     @contextmanager
@@ -146,38 +214,89 @@ class UpdateCheckState:
             else:
                 del self._requests[user_id]
 
-    async def verdict(self, key: _Key, work: Callable[[], Awaitable[_Verdict]]) -> _Verdict:
-        """Return the cached answer for the key, or run `work` once however many ask at once."""
-        now = self._clock()
-        cached = self._cache.get(key)
-        if cached is not None and cached[0] > now:
-            return cached[1]
-        running = self._inflight.get(key)
-        if running is None:
-            running = asyncio.ensure_future(self._gated(key, work))
-            self._inflight[key] = running
-            running.add_done_callback(partial(self._finished, key))
-        return await asyncio.shield(running)
+    async def verdict(
+        self,
+        key: _Key,
+        work: Callable[[], Awaitable[_Verdict]],
+        *,
+        scheduled: bool = False,
+        owner_id: int | None = None,
+    ) -> _Verdict:
+        """Return the cached answer for the key, or run `work` once however many ask at once.
+
+        A check nobody waits for any more leaves the queue; one already running finishes.
+        """
+        cached = self._cached(key)
+        if cached is not None:
+            return cached
+        flight = self._joinable(key, scheduled)
+        if flight is None:
+            flight = self._launch(key, work, scheduled, owner_id)
+        flight.waiters += 1
+        try:
+            return await asyncio.shield(flight.task)
+        finally:
+            flight.waiters -= 1
+            if not flight.waiters and not flight.started.is_set() and not flight.task.done():
+                self._forget((key, scheduled), flight)
+                flight.task.cancel()
 
     async def aclose(self) -> None:
         """Cancel the checks still running; none survives."""
-        pending = [task for task in self._inflight.values() if not task.done()]
+        pending = [f.task for f in self._inflight.values() if not f.task.done()]
         for task in pending:
             task.cancel()
         if pending:
             await asyncio.wait(pending, timeout=5.0)
         self._cache.clear()
 
-    async def _gated(self, key: _Key, work: Callable[[], Awaitable[_Verdict]]) -> _Verdict:
+    def _cached(self, key: _Key) -> _Verdict | None:
+        cached = self._cache.get(key)
+        return cached[1] if cached is not None and cached[0] > self._clock() else None
+
+    def _joinable(self, key: _Key, scheduled: bool) -> _Flight | None:
+        """Return a check of the same question that waits under the same limit or has started."""
+        own = self._inflight.get((key, scheduled))
+        if own is not None:
+            return own
+        other = self._inflight.get((key, not scheduled))
+        return other if other is not None and other.started.is_set() else None
+
+    def _launch(
+        self,
+        key: _Key,
+        work: Callable[[], Awaitable[_Verdict]],
+        scheduled: bool,
+        owner_id: int | None,
+    ) -> _Flight:
+        started = asyncio.Event()
+        task = asyncio.ensure_future(self._gated(key, work, scheduled, owner_id, started))
+        flight = _Flight(task, started)
+        self._inflight[(key, scheduled)] = flight
+        task.add_done_callback(lambda _: self._finished((key, scheduled), flight))
+        return flight
+
+    async def _gated(
+        self,
+        key: _Key,
+        work: Callable[[], Awaitable[_Verdict]],
+        scheduled: bool,
+        owner_id: int | None,
+        started: asyncio.Event,
+    ) -> _Verdict:
         try:
-            async with asyncio.timeout(self._slot_wait):
-                await self._gate.acquire()
+            async with asyncio.timeout(None if scheduled else self._slot_wait):
+                await self._slots.acquire(scheduled=scheduled, owner_id=owner_id)
         except TimeoutError:
             return _Verdict("unknown", BUSY_REASON, None)
+        started.set()
         try:
+            cached = self._cached(key)
+            if cached is not None:
+                return cached
             outcome = await work()
         finally:
-            self._gate.release()
+            self._slots.release(scheduled=scheduled)
         now = self._clock()
         if len(self._cache) >= MAX_CACHED_RESULTS:
             self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
@@ -186,10 +305,14 @@ class UpdateCheckState:
         self._cache[key] = (now + self._ttl, outcome)
         return outcome
 
-    def _finished(self, key: _Key, task: asyncio.Future[_Verdict]) -> None:
-        self._inflight.pop(key, None)
-        if not task.cancelled():
-            task.exception()
+    def _finished(self, slot: tuple[_Key, bool], flight: _Flight) -> None:
+        self._forget(slot, flight)
+        if not flight.task.cancelled():
+            flight.task.exception()
+
+    def _forget(self, slot: tuple[_Key, bool], flight: _Flight) -> None:
+        if self._inflight.get(slot) is flight:
+            del self._inflight[slot]
 
 
 class ImageUpdateService:
@@ -229,10 +352,13 @@ class ImageUpdateService:
         *,
         authorise_set: Callable[[int], Awaitable[None]] | None = None,
         deployed: Mapping[str, str] | None = None,
+        owner_id: int | None = None,
     ) -> tuple[UpdateStatus, ...]:
         """Check up to 25 references of an environment, in the order given.
 
-        None for the principal is the scheduler, which has no user to rate-limit. A standard
+        None for the principal is the scheduler, which has no user to rate-limit and waits for a
+        check slot until the caller cancels, in turn with the checks for other `owner_id`s; a
+        user's check waits ten seconds. A standard
         user needs the environment, and uses only a bound set they hold a grant on. Raises
         ValidationFailed, TooManyUpdateChecks, EnvironmentUnavailable and ImageListTooLarge;
         every failure of one reference is that reference's unknown, never up to date. Results
@@ -266,8 +392,9 @@ class ImageUpdateService:
             local = await self._local_images(environment_id) if reads_host else {}
             stored = await self._bindings.for_references(environment_id, [r.key for r in valid])
             scoped: set[str] = set()
-            statuses = await asyncio.gather(
-                *(
+            reuse = CallReuse()
+            checks = [
+                asyncio.ensure_future(
                     self._status(
                         principal,
                         environment_id,
@@ -276,11 +403,19 @@ class ImageUpdateService:
                         local,
                         authorise_set,
                         scoped if text not in running else set(),
+                        reuse,
                         running.get(text),
+                        owner_id,
                     )
-                    for text, p in zip(distinct, parsed, strict=True)
                 )
-            )
+                for text, p in zip(distinct, parsed, strict=True)
+            ]
+            try:
+                statuses = await asyncio.gather(*checks)
+            finally:
+                for unfinished in checks:
+                    unfinished.cancel()
+                reuse.close()
         counts = {name: sum(1 for s in statuses if s.state == name) for name in _STATE_NAMES}
         logger.info("image_update_checked", extra={"environment_id": environment_id, **counts})
         hosted = [s for text, s in zip(distinct, statuses, strict=True) if text not in running]
@@ -351,7 +486,9 @@ class ImageUpdateService:
         local: dict[str, _LocalImage],
         authorise_set: Callable[[int], Awaitable[None]] | None,
         scoped: set[str],
+        reuse: CallReuse,
         deployed: str | None = None,
+        owner_id: int | None = None,
     ) -> UpdateStatus:
         now = self._clock()
         if isinstance(parsed, str):
@@ -419,7 +556,10 @@ class ImageUpdateService:
             target, login = public_target(reference.registry_address, public_only=not entry), None
         key: _Key = (environment_id, reference.key, set_id, tuple(sorted(digests)))
         verdict = await self._state.verdict(
-            key, partial(self._compare, target, reference, login, digests)
+            key,
+            partial(self._compare, target, reference, login, digests, reuse.for_set(set_id)),
+            scheduled=principal is None,
+            owner_id=owner_id,
         )
         refusal = verdict.reason
         if set_id is None and refusal == ManifestCheckKind.AUTHENTICATION.value:
@@ -436,9 +576,10 @@ class ImageUpdateService:
         reference: ImageReference,
         login: RegistryLogin | None,
         digests: tuple[str, ...],
+        reuse: SetReuse,
     ) -> _Verdict:
         try:
-            remote = await self._manifests.head_digest(target, reference, login)
+            remote = await self._manifests.head_digest(target, reference, login, reuse=reuse)
         except ManifestCheckFailed as failure:
             return _Verdict("unknown", failure.kind.value, None)
         except Exception as error:

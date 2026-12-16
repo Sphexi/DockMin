@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.services.export_manifest import FORMAT_VERSION
 from app.services.stack_import_archive import (
     StackArchiveRefused,
     StackLimits,
@@ -203,7 +204,7 @@ async def test_a_newer_format_version_is_refused_naming_it(tmp_path: Path) -> No
     def newer(members: Members) -> Members:
         info, data = members[0]
         document = json.loads(data)
-        document["format_version"] = 2
+        document["format_version"] = FORMAT_VERSION + 1
         raw = json.dumps(document).encode()
         info.size = len(raw)
         return [(info, raw), *members[1:]]
@@ -213,7 +214,8 @@ async def test_a_newer_format_version_is_refused_naming_it(tmp_path: Path) -> No
     with pytest.raises(StackArchiveRefused) as refused:
         inspect_stack_archive(stored(tmp_path, archive))
 
-    assert refused.value.version == 2 and "version is 2" in refused.value.message
+    assert refused.value.version == FORMAT_VERSION + 1
+    assert f"version is {FORMAT_VERSION + 1}" in refused.value.message
 
 
 async def test_a_document_that_differs_from_its_manifest_is_refused(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import re
+import socket
 import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from app.registry_client.auth_config import basic_token
 from app.registry_client.errors import RegistryClientError
 from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
+from app.registry_client.reuse import Connection, Partition, SetReuse, TokenSlot
 from app.registry_client.tls import SystemTrustUnavailable, registry_context
 from app.registry_client.token_flow import (
     TOKEN_SERVICE_REFUSED,
@@ -145,7 +147,12 @@ class ManifestClient:
         self._closed = False
 
     async def head_digest(
-        self, target: RegistryTarget, reference: ImageReference, login: RegistryLogin | None
+        self,
+        target: RegistryTarget,
+        reference: ImageReference,
+        login: RegistryLogin | None,
+        *,
+        reuse: SetReuse | None = None,
     ) -> str:
         """Return the `sha256:` digest the registry reports for the reference's tag.
 
@@ -154,12 +161,15 @@ class ManifestClient:
         registry. Raises ManifestCheckFailed with a product-written message when the digest
         cannot be read, ValueError if the arguments are inconsistent (a pinned reference, a
         target at another registry, or credentials without certificate verification).
+
+        `reuse` shares connections and bearer tokens with the other checks of the same call; the
+        login must be the one of its credential set.
         """
         if self._closed:
             raise RuntimeError("the manifest client is closed")
         _validate(target, reference, login)
         attempt = RegistryAttempt(
-            self._timeouts, self._resolver, self._context_for, target, reference, login
+            self._timeouts, self._resolver, self._context_for, target, reference, login, reuse
         )
         digest: str | None = None
         failure: ManifestCheckKind | None = None
@@ -175,6 +185,8 @@ class ManifestClient:
                 "manifest_check_crashed", extra={"error": type(error).__name__}, exc_info=error
             )
             failure = ManifestCheckKind.PROTOCOL
+        finally:
+            attempt.close()
         if failure is not None:
             _log.debug("manifest_check_failed", extra={"kind": failure.value})
             raise ManifestCheckFailed(failure)
@@ -186,7 +198,8 @@ class ManifestClient:
     ) -> "RegistryAttempt":
         """Return an attempt on this client's resolver, timeouts and TLS context cache.
 
-        Arguments are not validated. Raises RuntimeError once the client is closed.
+        Arguments are not validated, and the caller closes the attempt. Raises RuntimeError once
+        the client is closed.
         """
         if self._closed:
             raise RuntimeError("the manifest client is closed")
@@ -234,7 +247,10 @@ type ContextSource = Callable[[RegistryTarget], Awaitable[ssl.SSLContext]]
 
 
 class RegistryAttempt:
-    """One bounded conversation with a registry: connect, authenticate, exchange."""
+    """One bounded conversation with a registry: connect, authenticate, exchange, close.
+
+    A host is resolved and checked once; every connection of the attempt goes to that address.
+    """
 
     def __init__(
         self,
@@ -244,6 +260,7 @@ class RegistryAttempt:
         target: RegistryTarget,
         reference: ImageReference,
         login: RegistryLogin | None,
+        reuse: SetReuse | None = None,
     ) -> None:
         self._timeouts = timeouts
         self._resolver = resolver
@@ -253,6 +270,9 @@ class RegistryAttempt:
         self._login = login
         self._deadline = asyncio.get_running_loop().time() + timeouts.total
         self._context: ssl.SSLContext | None = None
+        self._private = reuse is None
+        self._shared = Partition() if reuse is None else reuse.partition(target, login)
+        self._held: dict[tuple[str, int], socket.socket | Connection] = {}
 
     @property
     def timeouts(self) -> ManifestTimeouts:
@@ -266,26 +286,72 @@ class RegistryAttempt:
         self._context = await self._context_source(self._target)
         return await self._endpoint(host, port)
 
+    def close(self) -> None:
+        """Hand the attempt's connections back for reuse, or drop them."""
+        for host, port in list(self._held):
+            self._release(host, port)
+        if self._private:
+            self._shared.close()
+
+    def _release(self, host: str, port: int) -> None:
+        held = self._held.pop((host, port), None)
+        if isinstance(held, Connection):
+            self._shared.give(held)
+        elif held is not None:
+            held.close()
+
     async def run(self) -> str:
         endpoint = await self.connect()
-        path = f"/v2/{self._reference.path}/manifests/{self._reference.tag}"
-        headers = {"Accept": MANIFEST_ACCEPT}
-        reply = await self.exchange(endpoint, "HEAD", path, headers)
+        slot = self._shared.token_slot(endpoint, pull_scope(self._reference.path))
+        sent = slot.token
+        reply = await self._head(endpoint, None if sent is None else f"Bearer {sent}")
         if reply.status == 401:
-            authorization = await self.authorise(endpoint, reply)
-            reply = await self.exchange(
-                endpoint, "HEAD", path, {**headers, "Authorization": authorization}
-            )
+            authorization, fetched = await self._answer(endpoint, reply, slot, rejected=sent)
+            reply = await self._head(endpoint, authorization)
+            if reply.status == 401 and not fetched:
+                authorization, _ = await self._answer(endpoint, reply, slot, fetch=True)
+                reply = await self._head(endpoint, authorization)
         return _digest_of(reply)
 
+    async def _answer(
+        self,
+        endpoint: Endpoint,
+        challenged: wire.WireResponse,
+        slot: TokenSlot,
+        *,
+        rejected: str | None = None,
+        fetch: bool = False,
+    ) -> tuple[str, bool]:
+        """Return the Authorization value for a 401 reply and whether it was newly made.
+
+        A token another check fetched meanwhile is used unless it is the rejected one or `fetch`
+        is set.
+        """
+        async with slot.lock:
+            if slot.token is not None and slot.token != rejected and not fetch:
+                return f"Bearer {slot.token}", False
+            slot.token = None
+            return await self.authorise(endpoint, challenged), True
+
+    async def _head(self, endpoint: Endpoint, authorization: str | None) -> wire.WireResponse:
+        path = f"/v2/{self._reference.path}/manifests/{self._reference.tag}"
+        headers = {"Accept": MANIFEST_ACCEPT}
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        return await self.exchange(endpoint, "HEAD", path, headers)
+
     async def authorise(self, endpoint: Endpoint, challenged: wire.WireResponse) -> str:
-        """Return the Authorization value that answers a 401 reply, fetching a token if needed."""
+        """Return the Authorization value that answers a 401 reply, fetching a token if needed.
+
+        A fetched token is kept for the other requests that share this attempt's scope.
+        """
         challenge = choose_challenge(challenged)
         if isinstance(challenge, str):
             raise AttemptFailed(ManifestCheckKind.AUTHENTICATION)
         if challenge.scheme == "basic":
             return self._basic()
-        realm = realm_of(challenge, scope=pull_scope(self._reference.path))
+        scope = pull_scope(self._reference.path)
+        realm = realm_of(challenge, scope=scope)
         if isinstance(realm, str):
             raise AttemptFailed(
                 ManifestCheckKind.ADDRESS_REFUSED
@@ -300,12 +366,15 @@ class RegistryAttempt:
         reply = await self.exchange(
             service, "GET", realm.target, headers, max_body=wire.MAX_BODY_BYTES
         )
+        if service is not endpoint:
+            self._release(service.host, service.port)
         if reply.status == 404:
             raise AttemptFailed(ManifestCheckKind.PROTOCOL)
         refuse_status(reply.status)
         token = token_from(reply.body)
         if token is None:
             raise AttemptFailed(ManifestCheckKind.PROTOCOL)
+        self._shared.token_slot(endpoint, scope).token = token
         return f"Bearer {token}"
 
     def _basic(self) -> str:
@@ -319,6 +388,10 @@ class RegistryAttempt:
             raise AttemptFailed(ManifestCheckKind.AUTHENTICATION) from None
 
     async def _endpoint(self, host: str, port: int) -> Endpoint:
+        idle = self._shared.take(host, port)
+        if idle is not None:
+            self._held[(host, port)] = idle
+            return idle.endpoint
         literal = ip_literal(host)
         if literal is not None:
             addresses = [literal_address(literal, port)]
@@ -335,9 +408,8 @@ class RegistryAttempt:
             if result.kinds == ("address_refused",):
                 raise AttemptFailed(ManifestCheckKind.ADDRESS_REFUSED)
             raise AttemptFailed(ManifestCheckKind.TCP)
-        family = result.sock.family
-        result.sock.close()
-        return Endpoint(host, port, family, result.sockaddr)
+        self._held[(host, port)] = result.sock
+        return Endpoint(host, port, result.sock.family, result.sockaddr)
 
     async def _resolve(self, host: str, port: int) -> list[Address]:
         found: list[Address] = []
@@ -363,37 +435,23 @@ class RegistryAttempt:
         *,
         max_body: int | None = None,
     ) -> wire.WireResponse:
-        """Send one request on a fresh connection; GET reads a body of at most max_body bytes."""
-        assert self._context is not None
+        """Send one request; GET reads a body of at most max_body bytes.
+
+        An open connection to the endpoint is used when there is one. If it turns out to be dead,
+        the request is sent once more on a new connection to the same address.
+        """
         failure: ManifestCheckKind | None = None
-        writer: asyncio.StreamWriter | None = None
         reply: wire.WireResponse | None = None
         headers = {"User-Agent": USER_AGENT, **headers}
         try:
             async with asyncio.timeout(self._timeouts.exchange):
-                reader, writer = await wire.open_connection(
-                    endpoint.family,
-                    endpoint.sockaddr,
-                    server_name=endpoint.host,
-                    context=self._context,
-                )
-                if method == "HEAD":
-                    reply = await wire.head(
-                        reader,
-                        writer,
-                        target=target,
-                        host_header=endpoint.host_header,
-                        headers=headers,
-                    )
-                else:
-                    reply = await wire.get(
-                        reader,
-                        writer,
-                        target=target,
-                        host_header=endpoint.host_header,
-                        headers=headers,
-                        max_body=max_body,
-                    )
+                held = self._held.pop((endpoint.host, endpoint.port), None)
+                if isinstance(held, Connection):
+                    reply = await self._resend(held, method, target, headers, max_body)
+                    held = None
+                if reply is None:
+                    connection = await self._open(endpoint, held)
+                    reply = await self._send(connection, method, target, headers, max_body)
         except TimeoutError:
             failure = ManifestCheckKind.TIMEOUT
         except netpolicy.AddressRefused:
@@ -406,12 +464,84 @@ class RegistryAttempt:
             failure = ManifestCheckKind.TLS
         except (OSError, EOFError):
             failure = ManifestCheckKind.TCP
-        finally:
-            if writer is not None:
-                writer.transport.abort()
         if failure is not None:
             raise AttemptFailed(failure)
         assert reply is not None
+        return reply
+
+    async def _open(self, endpoint: Endpoint, sock: socket.socket | None) -> Connection:
+        assert self._context is not None
+        if sock is not None:
+            reader, writer = await wire.secure(
+                sock, server_name=endpoint.host, context=self._context
+            )
+        else:
+            reader, writer = await wire.open_connection(
+                endpoint.family,
+                endpoint.sockaddr,
+                server_name=endpoint.host,
+                context=self._context,
+            )
+        return Connection(endpoint, reader, writer)
+
+    async def _resend(
+        self,
+        connection: Connection,
+        method: str,
+        target: str,
+        headers: dict[str, str],
+        max_body: int | None,
+    ) -> wire.WireResponse | None:
+        """Send on a connection used before; return None if it can no longer carry a request."""
+        if not connection.usable:
+            connection.abort()
+            return None
+        try:
+            return await self._send(connection, method, target, headers, max_body)
+        except wire.WireError as error:
+            if error.failure is wire.WireFailure.OVERSIZED:
+                raise
+        except (OSError, EOFError):
+            pass
+        return None
+
+    async def _send(
+        self,
+        connection: Connection,
+        method: str,
+        target: str,
+        headers: dict[str, str],
+        max_body: int | None,
+    ) -> wire.WireResponse:
+        """Send one request and keep the connection if it can carry another."""
+        endpoint = connection.endpoint
+        reusable = False
+        try:
+            if method == "HEAD":
+                reply = await wire.head(
+                    connection.reader,
+                    connection.writer,
+                    target=target,
+                    host_header=endpoint.host_header,
+                    headers=headers,
+                    keep_alive=True,
+                )
+            else:
+                reply = await wire.get(
+                    connection.reader,
+                    connection.writer,
+                    target=target,
+                    host_header=endpoint.host_header,
+                    headers=headers,
+                    max_body=max_body,
+                    keep_alive=True,
+                )
+            reusable = reply.reusable
+        finally:
+            if reusable:
+                self._held[(endpoint.host, endpoint.port)] = connection
+            else:
+                connection.abort()
         return reply
 
 

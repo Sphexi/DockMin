@@ -1,5 +1,6 @@
-"""Hourly upkeep the loop runs itself: run-history pruning and the retention hook."""
+"""Hourly upkeep the loop runs itself: run history, jobs left unscheduled and retention."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -20,21 +21,28 @@ _INTERVAL_SECONDS = int(HOUSEKEEPING_INTERVAL.total_seconds())
 
 @dataclass(frozen=True, slots=True)
 class HousekeepingResult:
-    """What one pass removed."""
+    """What one pass removed, and how many jobs it gave a next fire."""
 
     runs_pruned: int
     events_removed: int
+    jobs_rearmed: int = 0
 
 
 class Housekeeping:
-    """Prunes finished runs beyond the per-job bound, then applies the retention policy."""
+    """Prunes finished runs beyond the per-job bound, re-arms jobs, applies the retention policy."""
 
     def __init__(
-        self, database: Database, *, clock: Clock, retention: RetentionPolicy | None = None
+        self,
+        database: Database,
+        *,
+        clock: Clock,
+        retention: RetentionPolicy | None = None,
+        rearm: Callable[[], Awaitable[int]] | None = None,
     ) -> None:
         self._database = database
         self._clock = clock
         self._retention: RetentionPolicy = NoRetention() if retention is None else retention
+        self._rearm = rearm
         self._next_due: datetime | None = None
 
     @property
@@ -51,13 +59,28 @@ class Housekeeping:
     async def run(self) -> HousekeepingResult:
         """Run one pass now; a failure is logged and the pass reports what it managed."""
         self._next_due = next_grid_point(self._clock(), _INTERVAL_SECONDS)
+        rearmed = await self._rearm_jobs()
         pruned = await self._prune_runs()
         removed = await self._apply_retention()
-        if pruned or removed:
+        if pruned or removed or rearmed:
             logger.info(
-                "scheduler_housekeeping", extra={"runs_pruned": pruned, "events_removed": removed}
+                "scheduler_housekeeping",
+                extra={
+                    "runs_pruned": pruned,
+                    "events_removed": removed,
+                    "jobs_rearmed": rearmed,
+                },
             )
-        return HousekeepingResult(runs_pruned=pruned, events_removed=removed)
+        return HousekeepingResult(runs_pruned=pruned, events_removed=removed, jobs_rearmed=rearmed)
+
+    async def _rearm_jobs(self) -> int:
+        if self._rearm is None:
+            return 0
+        try:
+            return await self._rearm()
+        except Exception as error:
+            logger.error("job_rearm_failed", extra={"error": type(error).__name__}, exc_info=error)
+            return 0
 
     async def _prune_runs(self) -> int:
         pruned = 0

@@ -14,13 +14,11 @@ from app.subsystems.acting_run import NAMES_LISTING_LIMIT, listing
 from app.subsystems.container_health_checker import ContainerHealthChecker
 from app.subsystems.container_updater import (
     REFUSALS,
-    SIGNATURE_LIMIT,
     ContainerUpdater,
     UpdaterParameters,
     _pull_refusal,
     _refusal_reason,
     check_failure,
-    refusal_signature,
 )
 from app.subsystems.selectors import (
     MAX_TARGET_NAMES,
@@ -29,6 +27,7 @@ from app.subsystems.selectors import (
     parse_selector_text,
 )
 from app.subsystems.stack_restarter import StackRestarter
+from app.subsystems.updater_holds import SIGNATURE_LIMIT, refusal_signature
 from app.subsystems.updater_targets import verdict_of
 
 SELECTORS = {
@@ -113,7 +112,7 @@ def test_only_a_standing_credential_problem_is_a_refusal(
     [
         (status("unknown", "timeout"), "timeout"),
         (status("unknown", "authentication_required"), "authentication_required"),
-        (status("unknown", "busy"), "busy"),
+        (status("unknown", "busy"), None),
         (status("unknown", "no_digest"), "no_digest"),
         (status("unknown", "no_local_digest"), None),
         (status("pinned"), None),

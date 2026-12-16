@@ -344,6 +344,27 @@ NOT_AUDITED: Mapping[str, str] = {
         "advances a read position after an object is stored; it records no action on a host, and "
         "a failed export writes its own failure row"
     ),
+    "app/scheduler/recovery.py:rearm_unscheduled": (
+        "gives a job without a next fire one from its own schedule; giving up on it was recorded"
+    ),
+    "app/services/updater_holds.py:release_rollbacks": (
+        "ends holds inside the transaction of the rule edit, which is recorded"
+    ),
+    "app/subsystems/updater_holds.py:HoldKeeper.follow_run": (
+        "stores holds in the transaction of the run's own row about the same target"
+    ),
+    "app/subsystems/updater_holds.py:HoldKeeper.start_hold": (
+        "stores a hold beside the row the acting work writes about the same target"
+    ),
+    "app/services/export_integrity.py:_Running.absorb": (
+        "feeds bytes of an archive into a SHA-256 digest held in memory; no stored row changes"
+    ),
+    "app/services/export_integrity.py:_Tap.write": (
+        "passes bytes of an archive on to its output and digests them; no stored row changes"
+    ),
+    "app/subsystems/updater_holds.py:HoldKeeper.drop_gone": (
+        "deletes the rule's own holds of containers the host no longer has; nothing else reads them"
+    ),
     "app/subsystems/container_updater.py:_Pass.charge_references": (
         "adds image references to the run's in-memory budget; no stored row changes"
     ),
@@ -398,7 +419,12 @@ PROVISIONING_FILE = "app/services/container_provisioning.py"
 PROVISIONING_CLASS = "ProvisioningBase"
 PROVISIONING_SUBCLASS_FILES = (
     "app/services/container_create.py",
+    "app/services/container_recovery.py",
     "app/services/container_recreate.py",
+)
+# Writes the row of a recreate whose own audited call has ended.
+PROVISIONING_SELF_RECORDING = frozenset(
+    {"app/services/container_recovery.py:RecreateRecovery.settle_entry"}
 )
 COLLABORATORS = frozenset(
     {f"{PROVISIONING_FILE}:{PROVISIONING_CLASS}", f"{RUNNER_FILE}:{RUNNER_CLASS}"}
@@ -1635,7 +1661,7 @@ def test_the_provisioning_helpers_are_reached_only_inside_audited_methods(relati
 
     offenders = provisioning_calls_outside_audit(source, relative, provisioning_members())
 
-    assert offenders == []
+    assert set(offenders) <= PROVISIONING_SELF_RECORDING
 
 
 def test_the_derived_provisioning_members_hold_the_helpers_that_pull_bind_or_write_controls() -> (

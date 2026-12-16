@@ -5,7 +5,8 @@ import contextvars
 import itertools
 import math
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -14,7 +15,7 @@ from types import MappingProxyType
 from typing import Literal, Protocol
 
 from app.auth.errors import ProductError
-from app.db.engine import Database, Session, retry_busy
+from app.db.engine import Database, Session, is_busy_error, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.db.repositories.clocked import Clock, format_timestamp, parse_timestamp
@@ -68,7 +69,7 @@ from app.scheduler.policy import (
     reached_threshold,
     retry_at,
 )
-from app.scheduler.recovery import record_interruption, recover
+from app.scheduler.recovery import rearm_unscheduled, record_interruption, recover
 from app.scheduler.registry import HandlerRegistry
 from app.scheduler.schedules import (
     IntervalSchedule,
@@ -201,6 +202,10 @@ class _Claim:
     run: JobRun | None = None
 
 
+def _is_busy(error: Exception) -> bool:
+    return isinstance(error, sqlite3.OperationalError) and is_busy_error(error)
+
+
 def _running_detail(running: _Active | None) -> dict[str, DetailValue]:
     if running is None or running.run_id < 0:
         return {}
@@ -270,7 +275,9 @@ class Scheduler:
         self._sleeper: Sleeper = MonotonicSleeper(clock) if sleeper is None else sleeper
         self._rng = rng
         self._subsystem_enabled = subsystem_enabled
-        self._housekeeping = Housekeeping(database, clock=clock, retention=retention)
+        self._housekeeping = Housekeeping(
+            database, clock=clock, retention=retention, rearm=self._rearm
+        )
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._active: dict[int, _Active] = {}
@@ -280,9 +287,11 @@ class Scheduler:
         self._dropped: dict[int, datetime] = {}
         self._capacity_deferred: set[int] = set()
         self._serve_failures: dict[int, int] = {}
+        self._given_up: set[int] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._loop_task: asyncio.Task[None] | None = None
         self._closing = False
+        self._closed = False
         self._suspended = 0
         self._deferred = False
         self._errored = False
@@ -293,14 +302,17 @@ class Scheduler:
         """Return the hourly upkeep, so a caller can run a pass on demand."""
         return self._housekeeping
 
-    def wake(self) -> None:
-        """Tell the scheduler a gate or schedule changed: drop queued fires and look at the jobs.
+    def wake(self, job_ids: Iterable[int]) -> None:
+        """Tell the scheduler the gates or schedules of these jobs changed, and look at the jobs.
 
-        Call after the change commits. A dropped fire is recorded as skipped on the next tick.
+        Call after the change commits. Only the named jobs lose a queued fire, which is recorded as
+        skipped on the next tick.
         """
-        for job_id, fire in self._queued.items():
-            self._dropped[job_id] = fire
-        self._queued.clear()
+        for job_id in job_ids:
+            self._given_up.discard(job_id)
+            fire = self._queued.pop(job_id, None)
+            if fire is not None:
+                self._dropped[job_id] = fire
         self._wake.set()
 
     def poke(self) -> None:
@@ -465,10 +477,20 @@ class Scheduler:
         await self.tick()
         self._loop_task = asyncio.create_task(self._loop(), name="scheduler-loop")
 
+    def refuse_new(self) -> None:
+        """Start no run from now on; those in flight go on until `aclose`."""
+        self._closing = True
+        self._wake.set()
+
+    def unfinished(self) -> tuple[asyncio.Task[None], ...]:
+        """Return the tasks of the runs that have not ended, recorded as interrupted or not."""
+        return tuple(task for task in self._tasks if not task.done())
+
     async def aclose(self) -> None:
         """Stop the loop and interrupt every run in flight, waiting at most ten seconds for them."""
-        if self._closing:
+        if self._closed:
             return
+        self._closed = True
         self._closing = True
         self._wake.set()
         try:
@@ -665,9 +687,14 @@ class Scheduler:
                         served = await self._serve(db, job, now)
                     except Exception as error:
                         self._errored = True
-                        await self._serve_failed(db, job, error)
+                        if _is_busy(error):
+                            logger.warning("scheduler_job_busy", extra={"job_id": job.id})
+                        else:
+                            await self._serve_failed(db, job, error)
                         continue
                     self._serve_failures.pop(job.id, None)
+                    if served != "deferred":
+                        self._given_up.discard(job.id)
                     if served == "started":
                         started += 1
                     elif served == "deferred":
@@ -683,20 +710,23 @@ class Scheduler:
         )
         if failures < SERVE_FAILURES_BEFORE_UNSCHEDULE:
             return
-        self._serve_failures.pop(job.id, None)
         jobs = ScheduledJobRepository(db, self._clock)
 
         async def unschedule() -> None:
             async with db.transaction():
                 await jobs.set_next_run(job.id, None)
-                await record_unscheduled(
-                    db, self._clock, job, "serve_failed", error=type(error).__name__
-                )
+                # A job re-armed since its last event, and not served since, is still given up on.
+                if job.id not in self._given_up:
+                    await record_unscheduled(
+                        db, self._clock, job, "serve_failed", error=type(error).__name__
+                    )
 
         try:
             try:
                 await retry_busy(unschedule)
             except Exception as unrecorded:
+                if _is_busy(unrecorded):
+                    raise
                 # An unreadable row can fail the event as it failed the job, which must still stop.
                 logger.error(
                     "scheduler_job_unscheduled_unrecorded",
@@ -704,6 +734,9 @@ class Scheduler:
                     exc_info=unrecorded,
                 )
                 await jobs.set_next_run(job.id, None)
+            else:
+                if job.schedule_kind != "webhook":
+                    self._given_up.add(job.id)
         except Exception as unscheduled:
             logger.error(
                 "scheduler_job_unschedule_failed",
@@ -711,21 +744,34 @@ class Scheduler:
                 exc_info=unscheduled,
             )
             return
+        self._serve_failures.pop(job.id, None)
         logger.error("scheduler_job_unscheduled", extra={"job_id": job.id})
+
+    async def _rearm(self) -> int:
+        return await rearm_unscheduled(
+            self._database, self._handlers, clock=self._clock, subsystem_enabled=self._enabled
+        )
 
     async def _record_dropped(self, db: Session) -> None:
         dropped, self._dropped = self._dropped, {}
+        jobs = ScheduledJobRepository(db, self._clock)
         runs = JobRunRepository(db, self._clock)
+
+        async def write(job_id: int, fire: datetime) -> None:
+            async with db.transaction():
+                if await jobs.get(job_id) is None:
+                    return
+                await runs.record_skipped(
+                    job_id,
+                    trigger="queued",
+                    scheduled_for=stored_of(fire),
+                    reason="queue_dropped",
+                    message=SETTINGS_DROPPED_MESSAGE,
+                )
+
         for job_id, fire in dropped.items():
             try:
-                async with db.transaction():
-                    await runs.record_skipped(
-                        job_id,
-                        trigger="queued",
-                        scheduled_for=stored_of(fire),
-                        reason="queue_dropped",
-                        message=SETTINGS_DROPPED_MESSAGE,
-                    )
+                await retry_busy(partial(write, job_id, fire))
             except Exception as error:
                 logger.error(
                     "scheduler_dropped_fire_unrecorded",
@@ -738,7 +784,7 @@ class Scheduler:
             return "recorded"
         due = parse_timestamp(job.next_run_at)
         handler = self._handlers.get(job.subsystem)
-        enabled = await self._is_enabled(db, job.subsystem)
+        enabled = await retry_busy(partial(self._is_enabled, db, job.subsystem))
         schedule = self._schedule_of(job)
         if handler is None or not enabled:
             await self._commit(db, job, None)
@@ -799,12 +845,11 @@ class Scheduler:
                 self._launch(claim.run, job, owner_id=owner_id)
                 return "started"
             case "cancel_previous":
+                owner_id = await self._owner_of(db, job)
                 claim = await commit(start=trigger)
                 if claim.run is None:
                     return "recorded"
-                self._launch(
-                    claim.run, job, supersede=running, owner_id=await self._owner_of(db, job)
-                )
+                self._launch(claim.run, job, supersede=running, owner_id=owner_id)
                 return "started"
             case "queue":
                 claim = await commit()
@@ -842,7 +887,8 @@ class Scheduler:
     async def _owner_of(self, db: Session, job: ScheduledJob) -> int | None:
         if job.rule_id is None:
             return None
-        return await ScheduledJobRepository(db, self._clock).rule_owner(job.id)
+        jobs = ScheduledJobRepository(db, self._clock)
+        return await retry_busy(partial(jobs.rule_owner, job.id))
 
     def _schedule_of(self, job: ScheduledJob) -> Schedule | None:
         try:
@@ -889,27 +935,31 @@ class Scheduler:
     ) -> _Claim:
         jobs = ScheduledJobRepository(db, self._clock)
         runs = JobRunRepository(db, self._clock)
-        run: JobRun | None = None
-        async with db.transaction():
-            claimed = await jobs.claim(
-                job.id, due_at=str(job.next_run_at), next_run_at=stored_of(following)
-            )
-            if claimed and start is not None and self._leaves_no_row(job, start):
-                run = self._unrecorded_run(job, start)
-            elif claimed and start is not None:
-                run = await runs.start(job.id, trigger=start, scheduled_for=job.next_run_at)
-            elif claimed and skip is not None:
-                run = await runs.record_skipped(
-                    job.id,
-                    trigger=skip.trigger,
-                    scheduled_for=job.next_run_at,
-                    reason=skip.reason,
-                    message=skip.message,
-                    detail=skip.detail,
+
+        async def attempt() -> _Claim:
+            run: JobRun | None = None
+            async with db.transaction():
+                claimed = await jobs.claim(
+                    job.id, due_at=str(job.next_run_at), next_run_at=stored_of(following)
                 )
-            if claimed and gave_up is not None:
-                await record_unscheduled(db, self._clock, job, gave_up)
-        return _Claim(claimed, run)
+                if claimed and start is not None and self._leaves_no_row(job, start):
+                    run = self._unrecorded_run(job, start)
+                elif claimed and start is not None:
+                    run = await runs.start(job.id, trigger=start, scheduled_for=job.next_run_at)
+                elif claimed and skip is not None:
+                    run = await runs.record_skipped(
+                        job.id,
+                        trigger=skip.trigger,
+                        scheduled_for=job.next_run_at,
+                        reason=skip.reason,
+                        message=skip.message,
+                        detail=skip.detail,
+                    )
+                if claimed and gave_up is not None:
+                    await record_unscheduled(db, self._clock, job, gave_up)
+            return _Claim(claimed, run)
+
+        return await retry_busy(attempt)
 
     def _leaves_no_row(self, job: ScheduledJob, trigger: RunTrigger) -> bool:
         handler = self._handlers.get(job.subsystem)
@@ -1358,30 +1408,37 @@ class Scheduler:
         if fire is None:
             return
         async with self._database.session() as db:
-            jobs = ScheduledJobRepository(db, self._clock)
-            runs = JobRunRepository(db, self._clock)
-            job = await jobs.get(job_id)
-            if job is None:
+            taken = await retry_busy(partial(self._take_queued, db, job_id, fire))
+            if taken is None:
                 return
-            runnable = job.next_run_at is not None and await self._runnable_now(db, job)
-            async with db.transaction():
-                if runnable:
-                    run = await runs.start(job_id, trigger="queued", scheduled_for=stored_of(fire))
-                else:
-                    await runs.record_skipped(
-                        job_id,
-                        trigger="queued",
-                        scheduled_for=stored_of(fire),
-                        reason="queue_dropped",
-                        message=DROPPED_MESSAGE,
-                    )
-            if not runnable:
-                return
+            run, job, owner_id = taken
             if self._closing or self._suspended:
                 await self._abandon(db, run)
                 return
-            owner_id = await self._owner_of(db, job)
         self._launch(run, job, owner_id=owner_id)
+
+    async def _take_queued(
+        self, db: Session, job_id: int, fire: datetime
+    ) -> tuple[JobRun, ScheduledJob, int | None] | None:
+        jobs = ScheduledJobRepository(db, self._clock)
+        runs = JobRunRepository(db, self._clock)
+        job = await jobs.get(job_id)
+        if job is None:
+            return None
+        runnable = job.next_run_at is not None and await self._runnable_now(db, job)
+        owner_id = None if job.rule_id is None else await jobs.rule_owner(job_id)
+        async with db.transaction():
+            if runnable:
+                run = await runs.start(job_id, trigger="queued", scheduled_for=stored_of(fire))
+                return run, job, owner_id
+            await runs.record_skipped(
+                job_id,
+                trigger="queued",
+                scheduled_for=stored_of(fire),
+                reason="queue_dropped",
+                message=DROPPED_MESSAGE,
+            )
+        return None
 
     async def _runnable_now(self, db: Session, job: ScheduledJob) -> bool:
         available = self._handlers.get(job.subsystem) is not None

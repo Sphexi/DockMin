@@ -8,18 +8,29 @@ import pytest
 import app.subsystems.container_updater as updater
 import app.subsystems.container_updater_swarm as swarm_path
 from app.db.repositories.clocked import format_timestamp
+from app.db.repositories.updater_hold import (
+    Hold,
+    HoldTarget,
+    RefusedReference,
+    UpdaterHoldRepository,
+)
 from app.services.access import ResourceKey
-from app.services.activity import ActivityRecorder, SubsystemActor
 from app.services.image_bindings import BindingPullCredentials
 from app.services.resource_controls import ControlSpec
 from app.services.stack_deploy import StackRejected
 from app.services.swarm_stack_plan import StackCredentialsRefused, SwarmStackPlanner
+from app.subsystems.updater_holds import SIGNATURE_LIMIT
 from tests.access_support import ADMIN, ENV_A, STANDARD, digest_of
 from tests.automation_support import counts
 from tests.docker_engine.swarm_engine import DIGEST
 from tests.image_support import REFERENCE, digest, move_sets_elsewhere, register
 from tests.registry_support import OTHER_ADDRESS, bind_image
-from tests.swarm_stack_support import NAME, NAMESPACE_LABEL
+from tests.swarm_stack_support import (
+    NAME,
+    NAMESPACE_LABEL,
+    namespaced_service,
+    seed_swarm_stack,
+)
 from tests.swarm_updater_support import (
     NEW_DIGEST,
     STACK,
@@ -268,36 +279,31 @@ async def test_each_reference_the_redeploy_refuses_keeps_its_own_reason_in_the_r
     assert counts(again)["held"] == 1 and len(rows(shop.subject, "image_update_refused")) == 1
 
 
-async def hand_refusal(shop: Shop, rule_id: int, signature: str) -> None:
-    await ActivityRecorder(shop.rig.db, shop.rig.runtime.clock).record_failure(
-        SubsystemActor(UPDATER, rule_id, None, "Heal web"),
-        action="image_update_refused",
-        target_type="stack",
-        target_id=NAME,
-        environment_id=ENV_A,
-        reason="credential_unavailable",
-        detail={"name": f"stack {NAME}", "reference": REFERENCE, "refused": signature},
-        message="x",
+async def hand_refusal(shop: Shop, rule_id: int, *refusals: RefusedReference) -> None:
+    await UpdaterHoldRepository(shop.rig.db, shop.rig.runtime.clock).put(
+        HoldTarget(rule_id, ENV_A, "stack", NAME),
+        Hold("credential_refusal", is_known=bool(refusals), refusals=refusals),
     )
 
 
 @pytest.mark.parametrize(
-    "signature",
+    "refusals",
     [
-        "x" * updater.SIGNATURE_LIMIT,
-        f"{REFERENCE}=credential_unavailable,{OTHER_REFERENCE}=credential_",
-        REFERENCE,
-        f"{REFERENCE}=zzz",
+        [("x" * SIGNATURE_LIMIT, "not_bound")],
+        [(REFERENCE, "not_bound"), (OTHER_REFERENCE, "credential_")],
+        [(REFERENCE, None)],
+        [(REFERENCE, "zzz")],
+        [],
     ],
-    ids=["cut-at-the-limit", "truncated-item", "no-reason", "unknown-reason"],
+    ids=["over-the-limit", "cut-reason", "no-reason", "unknown-reason", "unreadable"],
 )
-async def test_a_refusal_whose_signature_was_cut_or_cannot_be_read_stays_held(
-    swarm_shop: Shop, signature: str
+async def test_a_refusal_that_was_cut_or_cannot_be_read_stays_held(
+    swarm_shop: Shop, refusals: list[RefusedReference]
 ) -> None:
     shop = swarm_shop
     shop.move()
     rule_id, job = await shop.subject.rule(STACK, UPDATE)
-    await hand_refusal(shop, rule_id, signature)
+    await hand_refusal(shop, rule_id, *refusals)
     before = shop.sent()
 
     result = await shop.subject.run(job)
@@ -309,7 +315,8 @@ async def test_a_stored_refusal_naming_a_retired_reason_holds_nothing(swarm_shop
     shop = swarm_shop
     shop.move()
     rule_id, job = await shop.subject.rule(STACK, UPDATE)
-    await hand_refusal(shop, rule_id, f"{REFERENCE}=not_bound,{OTHER_REFERENCE}=credential_missing")
+    retired = ((REFERENCE, "not_bound"), (OTHER_REFERENCE, "credential_missing"))
+    await hand_refusal(shop, rule_id, *retired)
 
     result = await shop.subject.run(job)
 
@@ -325,7 +332,7 @@ async def test_a_refusal_is_released_once_the_set_is_granted_to_the_environment_
     rule_id, job = await shop.subject.rule(STACK, UPDATE)
     stranger = await register(shop.rig, "stranger", environments=())
     await bind_image(shop.rig.db, stranger, ENV_A, OTHER_REFERENCE)
-    await hand_refusal(shop, rule_id, f"{OTHER_REFERENCE}=credential_unavailable")
+    await hand_refusal(shop, rule_id, (OTHER_REFERENCE, "credential_unavailable"))
     before = shop.sent()
 
     held = await shop.subject.run(job)
@@ -347,7 +354,7 @@ async def test_only_a_refusal_of_the_resolver_counts_when_judging_a_hold_again(
     shop = swarm_shop
     shop.move()
     rule_id, job = await shop.subject.rule(STACK, UPDATE)
-    await hand_refusal(shop, rule_id, f"{REFERENCE}=credential_unavailable")
+    await hand_refusal(shop, rule_id, (REFERENCE, "credential_unavailable"))
 
     async def broken(self: Any, *arguments: Any, **keywords: Any) -> Any:
         raise RuntimeError("database unavailable")
@@ -409,14 +416,8 @@ async def test_a_restricted_stack_the_owner_may_not_redeploy_is_held_after_its_r
     shop = swarm_shop
     shop.move()
     rule_id, job = await shop.subject.rule(STACK, UPDATE)
-    await ActivityRecorder(shop.rig.db, shop.rig.runtime.clock).record_failure(
-        SubsystemActor(UPDATER, rule_id, None, "Heal web"),
-        action="stack_redeployed",
-        target_type="stack",
-        target_id=NAME,
-        environment_id=ENV_A,
-        reason="restricted",
-        message="x",
+    await UpdaterHoldRepository(shop.rig.db, shop.rig.runtime.clock).put(
+        HoldTarget(rule_id, ENV_A, "stack", NAME), Hold("redeploy_refusal", reason="restricted")
     )
 
     result = await shop.subject.run(job)
@@ -497,7 +498,9 @@ async def test_a_users_action_on_the_member_releases_the_hold(swarm_shop: Shop) 
     assert counts(held)["held"] == 1 and "held" not in counts(released)
 
 
-async def test_saving_the_rule_releases_the_hold(swarm_shop: Shop) -> None:
+async def test_saving_the_rule_keeps_the_hold_of_a_stack_swarm_rolled_back(
+    swarm_shop: Shop,
+) -> None:
     shop = swarm_shop
     rule_id, job = await rolled_back_stack(swarm_shop)
     held = await shop.subject.run(job)
@@ -507,9 +510,9 @@ async def test_saving_the_rule_releases_the_hold(swarm_shop: Shop) -> None:
     )
     shop.subject.advance(SHORT_PAUSE)
 
-    released = await shop.subject.run(job)
+    again = await shop.subject.run(job)
 
-    assert counts(held)["held"] == 1 and "held" not in counts(released)
+    assert (counts(held)["held"], counts(again)["held"]) == (1, 1)
 
 
 async def test_the_digest_the_engine_kept_in_the_previous_spec_decides_what_failed(
@@ -677,3 +680,18 @@ async def test_a_webhook_redeploy_sends_the_stack_without_a_registry_request(
     assert (row["actor_subsystem"], row["rule_id"]) == (RECEIVER, rule_id)
     assert (row["detail"]["trigger"], row["detail"]["webhook_action"]) == ("webhook", "redeploy")
     assert "references_updated" not in row["detail"]
+
+
+async def test_a_run_over_three_stacks_reads_the_namespaces_once(swarm_shop: Shop) -> None:
+    shop = swarm_shop
+    for name in ("app-one", "app-two", "app-three"):
+        await seed_swarm_stack(shop.rig, name=name)
+        shop.host.add_service(namespaced_service(f"{name}_web", name))
+    selector = {"kind": "stack_pattern", "patterns": ["app-*"]}
+    _, job = await shop.subject.rule(selector, REPORT)
+    before = len(shop.host.calls("GET", "/configs"))
+
+    result = await shop.subject.run(job)
+
+    assert counts(result)["matched"] == 3
+    assert len(shop.host.calls("GET", "/configs")) - before == 1

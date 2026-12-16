@@ -44,7 +44,7 @@ from tests.swarm_updater_support import (
     still_updating,
     swarm_rolled_back,
 )
-from tests.updater_support import RECEIVER, UPDATER, as_webhook
+from tests.updater_support import RECEIVER, UPDATER, as_webhook, take_every_check_slot
 
 STANDARD_ID = STANDARD.user_id
 OLD_IMAGE = f"{REFERENCE}@{digest(1)}"
@@ -678,3 +678,15 @@ async def test_a_webhook_redeploy_force_updates_the_service_without_a_registry_r
     [row] = rows(swarm_web.subject, "service_force_updated")
     assert (row["actor_subsystem"], row["rule_id"]) == (RECEIVER, rule_id)
     assert row["detail"]["trigger"] == "webhook" and row["detail"]["webhook_action"] == "redeploy"
+
+
+async def test_a_service_whose_check_found_no_free_slot_is_unknown_and_not_failed(
+    swarm_web: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take_every_check_slot(monkeypatch)
+    _, job = await swarm_web.subject.rule(SERVICE, UPDATE)
+
+    result = await swarm_web.subject.run(job)
+
+    assert (result.outcome, counts(result)["unknown"]) == ("success", 1)
+    assert "failed" not in counts(result) and rows(swarm_web.subject) == []

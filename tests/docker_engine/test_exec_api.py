@@ -249,8 +249,8 @@ async def test_a_malformed_detach_key_or_container_reference_is_refused_unsent()
         (401, PermissionDenied),
         (403, PermissionDenied),
         (500, EngineError),
-        (502, EnvironmentUnreachable),
-        (504, EnvironmentUnreachable),
+        (502, RequestOutcomeUnknown),
+        (504, RequestOutcomeUnknown),
     ],
 )
 @pytest.mark.parametrize("call", [Call.START_EXEC, Call.ATTACH])

@@ -14,7 +14,7 @@ An update check compares the digest an image holds locally for a reference with 
 | Result cache | The server keeps each answer for 30 seconds, `Unknown` included, for every caller. A check inside that time returns it. A `busy` answer is not kept |
 | Swarm services | `container-updater` compares the digest in a service's image with the registry's, not the host's images, and stores nothing ([Swarm detection](Operations-Automation-Container-Updater-Swarm#swarm-detection)) |
 | Run from | The dockmin server. A registry only the Docker host can reach reads as `Unknown` |
-| Limits | 2 update-check requests at once for each user; 4 registry checks at once for the instance, shared with `container-updater` runs. Identical checks share one request ([Limits](Reference-Limits-Images-and-Registries#image-references-and-lists)) |
+| Limits | 2 update-check requests at once for each user; 4 registry checks at once for the instance, shared with `container-updater` runs. A check joins an identical one already running ([Limits](Reference-Limits-Images-and-Registries#image-references-and-lists)) |
 
 ## Registry request
 
@@ -22,6 +22,8 @@ An update check compares the digest an image holds locally for a reference with 
 |---|---|
 | Request | `HEAD` of the manifest of the repository and tag, through the registry's v2 API, over HTTPS, accepting OCI and Docker manifest and index media types, `User-Agent: dockmin-image-update-check` |
 | Authentication | Unauthorised (401) with a `Bearer` challenge sends one `GET` to the `https` token service, with the set's login when there is one, and repeats the `HEAD` with the token. A `Basic` challenge sends the set's login to the registry |
+| Token reuse | Within one check, a token is used again for other tags of the same repository with the same credential set. A refused token is replaced once. No token is kept after the check |
+| Connections | Within one check, a connection is used again for the same registry and credential set when the registry keeps it open. Reconnects go to the address that was checked |
 | Compared | The `Docker-Content-Digest` header, which must be one `sha256:` value |
 | Connects to | The address of the bound set, with the set's TLS settings. For a reference with no binding or a `credential_missing` binding: the registry in the reference, with verified certificates and no login. `docker.io` is contacted at `registry-1.docker.io` |
 | Limits | 5 s name lookup, 5 s per connection, 10 s per exchange, 30 s in all. Redirects are not followed |
@@ -57,7 +59,7 @@ A reference with no usable binding is checked anonymously at the registry its re
 | `credential_mismatch` | The bound set is for a different registry |
 | `invalid_reference` | The reference is not valid |
 | `image_id_reference` | The text is an image id, not a registry reference. No registry is contacted |
-| `busy` | No check slot came free within 10 seconds. Not kept |
+| `busy` | Not checked: no check slot came free within 10 seconds. Not kept. Only checks started by a user; a `container-updater` run waits |
 | `authentication_required` | The anonymous check was refused as unauthorised (401) or forbidden (403). Bind the image to a credential set |
 | `private_address` | No registry entry is granted to the environment at the registry address, and the registry or its token service resolves to an address that is not globally routable |
 | `no_digest` | The registry reported no digest |

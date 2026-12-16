@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from types import MappingProxyType
 from typing import ClassVar, Final, Literal, NoReturn, final
 
@@ -206,17 +207,34 @@ class _DryRunLocks(ObjectLockRegistry):
         self._guard.violate(DRY_RUN_TOOK_LOCK, "A dry run must not take an object lock.")
 
 
+@dataclass(frozen=True, slots=True)
+class RecordedRow:
+    """What a run's recorder tells its follower about a row it wrote."""
+
+    action: str
+    target_type: str
+    target_id: str | None
+    environment_id: int | None
+    result: Outcome
+    reason: str | None
+
+
 class RuleEventRecorder(ActivityRecorder):
     """The recorder a run writes through; a dry run's recorder refuses every write."""
 
     def __init__(self, db: Session, clock: Clock) -> None:
         super().__init__(db, clock)
         self._guard: DryRunGuard | None = None
+        self._follower: Callable[[RecordedRow], Awaitable[None]] | None = None
         self.wrote_unlinked = False
 
     def bind(self, guard: DryRunGuard | None) -> None:
         """Set the guard a dry run's writes trip."""
         self._guard = guard
+
+    def follow(self, follower: Callable[[RecordedRow], Awaitable[None]]) -> None:
+        """Call the follower after each row, in the row's transaction."""
+        self._follower = follower
 
     async def _insert(
         self,
@@ -233,7 +251,8 @@ class RuleEventRecorder(ActivityRecorder):
     ) -> int:
         if self._guard is not None:
             self._guard.violate(DRY_RUN_WROTE_EVENT, "A dry run must not record activity events.")
-        event_id = await super()._insert(
+        write = partial(
+            super()._insert,
             actor,
             action=action,
             target_type=target_type,
@@ -245,8 +264,33 @@ class RuleEventRecorder(ActivityRecorder):
             unlinked=unlinked,
         )
         if unlinked:
+            event_id = await write()
             self.wrote_unlinked = True
-        return event_id
+            return event_id
+        follower = self._follower
+        if follower is None:
+            return await write()
+        reason = None if detail is None else detail.get("reason")
+        row = RecordedRow(
+            action,
+            target_type,
+            target_id,
+            environment_id,
+            result,
+            reason if isinstance(reason, str) else None,
+        )
+        if self._db.in_transaction:
+            event_id = await write()
+            await follower(row)
+            return event_id
+        try:
+            async with self._db.transaction(standalone=True):
+                event_id = await write()
+                await follower(row)
+                return event_id
+        except BaseException:
+            self._cancel_poke()
+            raise
 
 
 class OwnerGate:

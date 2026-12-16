@@ -53,7 +53,7 @@ Sealing encrypts secret values in an export under a passphrase.
 | Storage | The passphrase is not stored, logged or recorded, and no page shows it again |
 | Lost passphrase | The sealed values cannot be recovered. The rest of the archive is readable and importable |
 | No secret marked | Nothing is sealed. No passphrase is used or checked |
-| Integrity | A sealed archive carries a MAC over its manifest. An archive whose secrets are left out, or that has none, carries no MAC, and nothing in it can be verified as unmodified |
+| Integrity | The passphrase of a sealed archive also verifies that its manifest, documents and volume data are unmodified. An archive whose secrets are left out, or that has none, has no passphrase, and nothing in it can be verified as unmodified |
 | Volume data | Never encrypted, whichever choice is made |
 
 ## Secret values
@@ -75,7 +75,8 @@ Sealing encrypts secret values in an export under a passphrase.
 | Opened and entered both | The opened value is used |
 | Neither | The import is refused until every secret is opened or entered |
 
-- A wrong passphrase, a sealed value that was altered and a modified archive all read as a wrong passphrase.
+- A wrong passphrase, a sealed value that was altered and a modified manifest all read as a wrong passphrase. Changed volume data is refused with its own message, and the upload is discarded.
+- Values entered by hand do not verify the archive. The review shows `This archive has not been verified` until the passphrase opens it.
 - Opened and entered values are held in memory on the server and filled into the create form. They are not logged or recorded.
 - Wrong-passphrase attempts are limited for each sign-in: [Limits](Reference-Limits-Export-and-Import#held-uploads). Signing in again starts a new count. Entering the values by hand is always possible.
 

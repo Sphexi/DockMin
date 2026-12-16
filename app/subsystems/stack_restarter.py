@@ -23,10 +23,7 @@ from app.services.container_actions import WaitBudget
 from app.services.containers import display_name
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectKey
-from app.services.stack_deploy import in_project
-from app.services.stack_queries import SERVICE_LABEL, read_project_containers
 from app.services.swarm_stack_restart import PlannedMember, StackRestartOutcome, member_kind
-from app.services.swarm_stacks import read_namespace
 from app.subsystems.acting_run import (
     JOINER_RUN_WAIT_SECONDS,
     PERMISSION_DENIED,
@@ -57,6 +54,7 @@ from app.subsystems.pattern_targets import (
     visible_service_names,
     visible_stack_names,
 )
+from app.subsystems.run_listing import RunListing, guarding
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     ContainerPatternTarget,
@@ -250,11 +248,14 @@ class StackRestarter(Subsystem):
         stack_services = 0
         jobs_left = 0
         scaled_to_zero_left = 0
+        host = RunListing(
+            context, services.hosts, environment_id, names, self._deps.engine.refresher.poke
+        )
         for name in names:
             tally.begin(name)
             try:
                 planned = await self._plan(
-                    context, services, environment_id, selector, name, single
+                    context, services, host, environment_id, selector, name, single
                 )
             except EnvironmentUnavailable as error:
                 raise environment_outcome(error) from None
@@ -294,6 +295,9 @@ class StackRestarter(Subsystem):
                         wait,
                         explicit=not dynamic,
                     )
+                    if not context.dry_run:
+                        host.projects.changed(planned.key.object_id)
+                        host.namespaces.changed(planned.key.object_id)
                     if forced is not None:
                         stack_services += forced
                         continue
@@ -322,6 +326,7 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
+        host: RunListing,
         environment_id: int,
         selector: Selector,
         name: str,
@@ -331,7 +336,7 @@ class StackRestarter(Subsystem):
             return await self._plan_container(context, services, environment_id, name, single)
         if isinstance(selector, ServiceTarget | ServicePatternTarget):
             return await self._plan_service(context, services, environment_id, name, single)
-        return await self._plan_stack(context, services, environment_id, name, single)
+        return await self._plan_stack(context, services, host, environment_id, name, single)
 
     async def _resolve(
         self,
@@ -406,6 +411,7 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
+        host: RunListing,
         environment_id: int,
         name: str,
         single: bool,
@@ -419,12 +425,9 @@ class StackRestarter(Subsystem):
             raise RunFailed("target_missing", TARGET_MISSING)
         if row.kind == "swarm":
             return await self._plan_swarm_stack(
-                context, services, environment_id, row.name, key, single
+                context, services, host, environment_id, row.name, key, single
             )
-        client = await services.hosts.client(environment_id)
-        project = [
-            c for c in await read_project_containers(client) if in_project(c.labels, key.object_id)
-        ]
+        project = await host.projects.members(key.object_id)
         members = tuple(
             ObjectKey(environment_id, "container", c.id)
             for c in project
@@ -453,10 +456,8 @@ class StackRestarter(Subsystem):
         for held in (key, *members):
             if await check_suppressed(context, held, single=single):
                 return planned("suppressed")
-        running = {
-            s for c in project if c.state == "running" and (s := c.labels.get(SERVICE_LABEL))
-        }
-        present = {s for c in project if (s := c.labels.get(SERVICE_LABEL))}
+        running = {c.service for c in project if c.state == "running" and c.service}
+        present = {c.service for c in project if c.service}
         also = tuple(sorted(set(await self._unstarted(context, row.name)) & present))
         if not any(c.state == "running" for c in project) and not also:
             return planned("not_running")
@@ -522,17 +523,16 @@ class StackRestarter(Subsystem):
         self,
         context: RunContext,
         services: RunServices,
+        host: RunListing,
         environment_id: int,
         name: str,
         key: ObjectKey,
         single: bool,
     ) -> _Planned:
         await self._require_swarm(services, environment_id)
-        client = await services.hosts.client(environment_id)
-        namespace = await read_namespace(
-            client, environment_id, self._deps.engine.refresher.poke, key.object_id
+        found = sorted(
+            await host.namespaces.members(key.object_id), key=lambda service: service.spec.name
         )
-        found = sorted(namespace.services, key=lambda service: service.spec.name)
         label = f"stack {name}"
         if len(found) > MAX_STACK_SERVICES:
             return _Planned("swarm_stack", label, key, "deferred", stack_name=name)
@@ -671,7 +671,7 @@ class StackRestarter(Subsystem):
             if services.stacks is None:
                 raise RunFailed("compose_unavailable", COMPOSE_UNAVAILABLE)
             await services.stacks.restart(
-                rechecking(context, authority, planned.members),
+                guarding(context, authority, planned.members),
                 environment_id,
                 planned.stack_name,
                 also_start=planned.also_start,

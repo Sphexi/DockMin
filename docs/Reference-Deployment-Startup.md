@@ -54,9 +54,12 @@ To clear the `data_dir_writable_by_others` warning for a data directory on the h
 | 5a | Compose work directory and `stacks/` are prepared, and the Compose and buildx binaries are located. Stack directories with no stack are removed |
 | 5b | Docker Engine access, then the Compose version is read, then registries |
 | 5c | The container dockmin runs in is identified ([Instance](Administration-Instance)). Updates that finished while dockmin was stopped are recorded |
+| 5d | The containers of every [recreate left open](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates) are locked, then settled in the background. Also while a restore holds automation paused |
 | 6 | `development_checks_enabled` when set. Scheduler: subsystems registered, the snapshot refresher's job created or updated, recent user actions reloaded, runs left in progress recorded `interrupted`, due jobs served, loop started |
 
-`application_started` is logged when step 6 has finished.
+`application_started` is logged when step 6 has finished. The way down is under [Shutdown order](#shutdown-order).
+
+## Shutdown order
 
 | Shutdown | Step |
 |---|---|
@@ -64,8 +67,12 @@ To clear the `data_dir_writable_by_others` warning for a data directory on the h
 | 0b | The secondary listener stops: the plain listener when TLS is on and `DOCKMIN_HTTP_MODE` is `serve` or `redirect`. Open connections are given 10 s |
 | 0c | The primary listener drains: the HTTPS listener when TLS is on, else the plain listener. Open connections are given 10 s. It owns the application lifespan, so steps 1 to 6 follow its stop |
 | 1 | A running encryption check or re-encryption is stopped. A restore in progress is stopped and ended with reason `shutdown` ([Ending a restore](Administration-Backups-Restore#ending-a-restore)) |
-| 2 | The update dispatcher, the health event watchers, the container identification watch and the notification poker are stopped. Scheduler: every running run is cancelled and recorded `interrupted`, reason `shutdown`. Waits up to 10 s |
-| 3 | Image jobs and stack jobs close together; then Compose |
+| 2a | New runs, jobs, creates and recreates are refused. An image pull of a create or recreate is stopped |
+| 2b | The update dispatcher, the health event watchers, the container identification watch and the notification poker are stopped |
+| 2c | Scheduler runs, image jobs and stack jobs are cancelled together. Every running run is recorded `interrupted`, reason `shutdown`. Each group waits up to 10 s |
+| 2d | Work that must not be cut short is waited for, up to the [time allowed](#time-allowed-for-a-stop): creates, recreates, stack jobs and runs still ending |
+| 2e | What is still open is written down: an open create as `container_created`. A recreate has been recorded since before its first change |
+| 3 | Compose |
 | 4 | Registries, Docker Engine access |
 | 5 | Database |
 | 6 | Instance lock. `application_stopped` is logged afterwards |
@@ -74,10 +81,27 @@ To clear the `data_dir_writable_by_others` warning for a data directory on the h
 - The secondary listener runs no application lifespan. `DOCKMIN_HTTP_MODE` `off`, and a deployment with TLS off, have no secondary listener.
 - The order is the same when a listener ends by itself: the secondary stops first, then the primary.
 - Steps 0c to 6 run even when stopping the secondary listener failed. The original error is still raised after they have run.
+- A second `SIGTERM` or `SIGINT` ends the waits of steps 2c and 2d at once. The steps after them run. A process that has not ended 15 s later ends itself, logged as `shutdown_forced`, with exit status `1`.
 - A second `SIGINT` sets both listeners to exit at once. A primary listener forced out before its lifespan shutdown starts does not run steps 1 to 6: the database is not closed in order and the scheduler does not record its runs. Those runs are recorded `interrupted` at the next start.
-- A step that fails is logged as `shutdown_step_failed` with `step` and `error`. The steps after it still run.
-- A run not recorded within the 10 s, or lost to a crash, is recorded `interrupted` with reason `process_stopped` at the next start ([Jobs](Administration-Jobs)).
-- Compose stops a container after 10 s by default. The shipped `compose.yaml` sets `stop_grace_period: 45s`. A container killed before the scheduler has recorded its runs leaves them for the next start.
+- A step that fails is logged as `shutdown_step_failed` with `step` and `error`. The steps after it still run. A step of 2b that takes longer than 10 s is given up and logged as `shutdown_step_timed_out`. Steps 3 and 4 share 10 s, and step 5 has 5 s. During a restore the database has no such limit.
+- Closing the database rolls back and closes every transaction still open, so a start inside the same process finds it free. Logged as `database_sessions_abandoned`.
+- A run not recorded before the database closes, or lost to a crash, is recorded `interrupted` with reason `process_stopped` at the next start ([Jobs](Administration-Jobs)).
+- A stack operation still running at the end of the wait is not recorded. It is named in the log line `shutdown_work_abandoned`.
+- The order is the same when a restore stops and starts the runtime inside the process.
+
+## Time allowed for a stop
+
+| Stop timeout of the container | Wait for work in progress (from step 2a) |
+|---|---|
+| 150 s, as in the shipped `compose.yaml` | 115 s |
+| 45 s | 10 s |
+| Not set, unlimited, or not readable | 10 s |
+| Any other | The timeout less 35 s, at least 10 s and at most 600 s |
+
+- The 35 s cover both listeners (20 s) and closing connections and the database (15 s).
+- dockmin reads the timeout of its own container at the start, through an environment that reaches its host.
+- Docker kills a container 10 s after the stop when no timeout is set. Set `stop_grace_period: 150s` or `--stop-timeout 150` so that a recreate can be put back first.
+- A recreate that is cut off is [settled at the next start](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates).
 
 ## Startup self-check
 

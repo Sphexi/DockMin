@@ -59,6 +59,11 @@ Stack import archive messages. A refused upload shows the message beside `Archiv
 | `A volume manifest of the archive differs from the archive's manifest.` | A volume manifest differs from the top-level one | [Compose stack export archive](Reference-Archive-Formats#compose-stack-export-archive) |
 | `A volume of the archive has no manifest.` | A volume of the archive has no manifest | [Compose stack export archive](Reference-Archive-Formats#compose-stack-export-archive) |
 | `Volume {index}: ` followed by the message of a volume archive refusal | An entry of a volume breaks a rule | [Volume import archive](Troubleshooting-Export-Import-Volumes#volume-import-archive) |
+| `Volume {index}: the data does not match the digest taken of it. The archive is damaged or was changed.` | A volume's data is not what the integrity record describes, or the held file changed after the review | Use another copy of the archive. [Integrity record](Reference-Archive-Formats#integrity-record) |
+| `The archive ends without its integrity record. It is incomplete or was changed.` | A format version 2 archive without `integrity.json` | Use another copy of the archive. [Integrity record](Reference-Archive-Formats#integrity-record) |
+| `The archive's integrity record is not valid.` | `integrity.json` is not JSON or breaks its schema | [Integrity record](Reference-Archive-Formats#integrity-record) |
+| `The archive's integrity record does not match its manifest.` | The record names another archive, manifest, version or list of volumes, or has a MAC only one of the two expects | [Integrity record](Reference-Archive-Formats#integrity-record) |
+| `The archive has a member after its integrity record.` | A member follows `integrity.json` | [Integrity record](Reference-Archive-Formats#integrity-record) |
 | `The archive holds a Swarm stack. Import it from the Swarm stacks list.` | A Swarm stack archive was uploaded to a Compose import | Import it from the Swarm stacks list |
 | `The archive holds a Compose stack. Import it from the Compose stacks list.` | A Compose stack archive was uploaded to a Swarm import | Import it from the Compose stacks list |
 | `The archive holds a container. Import it from the Containers list.` | A container archive was uploaded to a stack import | Import it from the Containers list |

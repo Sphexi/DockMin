@@ -160,7 +160,8 @@ class UserRepository(ClockedRepository[User]):
         try:
             result = await self._execute("DELETE FROM user WHERE id = ?", (user_id,))
         except sqlite3.IntegrityError as exc:
-            # activity_event.actor_user_id is the only RESTRICT reference to user.
+            # activity_event and open_recreate hold the RESTRICT references to user; a recreate
+            # that is open always ends in an event of its user.
             if str(exc).startswith(FOREIGN_KEY_PREFIX):
                 raise UserHasActivityError(
                     "user has recorded activity and can only be disabled"

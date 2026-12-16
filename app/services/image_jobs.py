@@ -384,6 +384,7 @@ class ImageJobRegistry:
         self._retention = retention
         self._jobs: dict[str, _Job] = {}
         self._closed = False
+        self._ended_all = False
 
     def __len__(self) -> int:
         return len(self._jobs)
@@ -430,6 +431,7 @@ class ImageJobRegistry:
         self._jobs[job_id] = job
         job.task = asyncio.get_running_loop().create_task(
             self._main(job, run),
+            name=f"{kind} of {reference}",
             context=contextvars.Context() if kind in _FRESH_CONTEXT_KINDS else None,
         )
         job.task.add_done_callback(partial(self._ended, job))
@@ -465,10 +467,26 @@ class ImageJobRegistry:
             job.progress.cancel_requested = True
             job.task.cancel()
 
-    async def aclose(self) -> None:
-        """Cancel every running job and wait for each to record its interruption."""
+    def refuse_new(self) -> None:
+        """Refuse every job started from now on; running ones go on."""
         self._closed = True
-        tasks = [job.task for job in self._jobs.values() if job.task and not job.task.done()]
+
+    def unfinished(self) -> tuple[asyncio.Task[None], ...]:
+        """Return the tasks of the jobs that have not ended."""
+        return tuple(
+            job.task for job in self._jobs.values() if job.task is not None and not job.task.done()
+        )
+
+    async def aclose(self) -> None:
+        """Cancel every running job and wait up to ten seconds for each to record its end.
+
+        A second call does nothing.
+        """
+        self._closed = True
+        if self._ended_all:
+            return
+        self._ended_all = True
+        tasks = self.unfinished()
         for task in tasks:
             task.cancel()
         if tasks:

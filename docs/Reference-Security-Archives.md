@@ -34,8 +34,10 @@ An administrator can download a managed stack or a container as one archive ([Co
 | Mounts unknown | While dockmin's mounts on a host are unknown, every stack and container export on that host is refused |
 | Not in the archive | dockmin's encryption key, registry credential sets, image bindings, resource controls, automation rules and webhooks, activity rows, dismissals, and images |
 | Secret values | Sealed under a passphrase, or left out ([Export sealing](#export-sealing)). A value that is left out is never decrypted |
-| Integrity | The manifest records the size and SHA-256 of the stack file, each plain companion file and each build context. Volume data has no digest |
+| Integrity | The manifest records the size and SHA-256 of the stack file, each plain companion file and each build context. The [integrity record](Reference-Archive-Formats#integrity-record) that ends the archive records the SHA-256 of the manifest and of each volume's members |
 | Sealed archive | Carries an HMAC-SHA-256 over the whole manifest except `sealed.mac`, checked on unlock. A modified manifest is refused with the message of a wrong passphrase. Each sealed value is also authenticated |
+| Sealed volume data | A second HMAC-SHA-256, under its own key, covers the integrity record, and through it every volume |
+| Format version 1 | Its volume data has no digest and is not covered by the passphrase. Changing the version of a sealed version 2 archive breaks the manifest's MAC, so the passphrase does not open it |
 | Unsealed archive | An archive whose secret mode is `omitted` or `none` has no MAC and no integrity protection: the digests detect damage and do not detect tampering |
 | Volumes | Only `local` volumes, each chosen by the administrator, read through a helper container as for a [volume export](#volume-export). A driver option that holds a credential is removed and listed by key |
 | Bind mounts | A bind source is written as it is. The directory's contents are not read |
@@ -67,7 +69,7 @@ Secret values of a stack export and the environment values marked secret in a co
 |---|---|
 | Passphrase | 12 to 1024 characters after Unicode NFKC normalisation, entered twice. It is held in memory for the request. It is not stored, logged, recorded or put back into a page |
 | Key derivation | Argon2id, version 19, 64 MiB of memory, 3 iterations, 4 lanes, a 32-byte key |
-| Keys | The Argon2id output is expanded with HKDF-SHA-256 into a separate AES-256 key and a MAC key |
+| Keys | The Argon2id output is expanded with HKDF-SHA-256 into separate keys: AES-256, the manifest's MAC and the integrity record's MAC. The last is held in memory until the export ends |
 | Salt | 16 random bytes for each archive |
 | Cipher | AES-256-GCM, a random 12-byte nonce for each value |
 | Bound to | The archive's id and the value's name. A value moved to another name, a record taken from another archive, and an altered nonce, ciphertext or salt are refused |
@@ -87,6 +89,8 @@ Secret values of a stack export and the environment values marked secret in a co
 
 | Residual | Detail |
 |---|---|
+| Sealing removed | An altered archive can pass as an unsealed one. An archive exported with a passphrase whose review does not ask for it is not the original |
+| Version lowered | A sealed version 2 archive can be edited to read as version 1. Only entering the passphrase detects it |
 | A weak passphrase | Anyone who holds the archive can try passphrases offline. Each try costs one Argon2id derivation at the recorded parameters |
 | A passphrase kept beside the archive | Opens every sealed value |
 | Plain values | Not sealed. They are readable by anyone who holds the archive ([Stack and container export](#stack-and-container-export)) |

@@ -117,7 +117,8 @@ The state column of the Jobs page shows one label per job.
 
 - When several apply, the first of these is shown: `Not available`, `Subsystem disabled`, `Disabled after N failures`, `Automation disabled`, `Running`, `Paused`, `Nothing scheduled` or `Waits for calls`, `Scheduled`.
 - A job has a next run only when every gate is open: the job is enabled, the automation is enabled, no pause is in force, the subsystem is on and available.
-- A restart recomputes the next run of every enabled job that has none.
+- A restart, and the hourly [housekeeping](Administration-Jobs-Runs#housekeeping), recompute the next run of every enabled job that has none. Housekeeping leaves paused jobs and jobs that wait for calls alone.
+- A busy database is retried and does not count as a failure to serve a job. The job stays due.
 
 `Nothing scheduled` is reached when:
 
@@ -127,10 +128,10 @@ The state column of the Jobs page shows one label per job.
 | The stored schedule cannot be read | `The stored schedule cannot be read.` | `scheduler_schedule_invalid`, `job_schedule_invalid` |
 | The stored schedule has no further fire time | `The schedule has no further fire times.` | `scheduler_schedule_exhausted` |
 
-- Each time the scheduler gives up on a job it writes one `scheduled_job_unscheduled` row ([Jobs and scheduler](Reference-Activity-Events-Operations#jobs-and-scheduler)), which the notification type `job_unscheduled` reports.
+- When the scheduler gives up on a job it writes one `scheduled_job_unscheduled` row ([Jobs and scheduler](Reference-Activity-Events-Operations#jobs-and-scheduler)), which the notification type `job_unscheduled` reports.
 - The reason is read from that row. It is not shown once activity retention has removed the row.
 - A webhook job that could not be served three times in a row drops the call, writes the row and reads `Waits for calls`.
-- A restart schedules a job again after three failures to serve it. A job that fails again is given up on again, with a new row.
+- Housekeeping schedules a job again after three failures to serve it, and the reason is no longer shown. A job that fails again before it was served once is given up on again without a new row. A new row follows once the job was served, changed, or dockmin restarted.
 
 A job disabled after failures is enabled again with `Enable job` ([Failures](Administration-Jobs-Runs#failures)). Messages and causes: [Job failures](Troubleshooting-Automation#job-failures).
 
@@ -213,7 +214,7 @@ An overrun is a fire that arrives while the job's previous run is still in progr
 
 - Every subsystem allows `Skip the new run`. `Cancel the running one` takes effect only for a subsystem whose runs are safe to cancel; under any other subsystem the job behaves as `Skip the new run`.
 - The queued fire is held in memory. A restart discards it.
-- A queued fire is dropped, recorded `skipped` with reason `queue_dropped`, when the job's gates or schedule change, or when the job cannot run at the moment the queued run would start.
+- A queued fire is dropped, recorded `skipped` with reason `queue_dropped`, when the job's own gates, schedule or automation settings change, or when the job cannot run at the moment the queued run would start.
 
 ## Pause, resume and switches
 

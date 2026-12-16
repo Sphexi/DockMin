@@ -12,7 +12,7 @@ The image's command, `app.serving`, loads the settings, prepares the TLS certifi
 | WebSocket message size | 65,536 bytes. A larger message closes the connection with code 1009 |
 | Server header | Not sent |
 | uvicorn access log | Off. uvicorn's loggers follow `DOCKMIN_LOG_LEVEL`. dockmin writes its own request lines when `DOCKMIN_ACCESS_LOG` is `true` ([Logging and diagnostics](Reference-Configuration#logging-and-diagnostics)) |
-| Signals | `SIGTERM` and `SIGINT` start the shutdown ([Startup and shutdown order](Reference-Deployment-Startup#startup-and-shutdown-order)). A second `SIGINT` forces both listeners to exit; a second `SIGTERM` does nothing |
+| Signals | `SIGTERM` and `SIGINT` start the shutdown ([Startup and shutdown order](Reference-Deployment-Startup#startup-and-shutdown-order)). A second one ends the wait for work in progress; the process ends within 15 s. A second `SIGINT` also forces the listeners to exit |
 | Open connections at stop | Given 10 s on each listener. A stream still open after that is cancelled |
 
 | Exit status | Meaning |

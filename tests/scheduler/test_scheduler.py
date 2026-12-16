@@ -357,7 +357,7 @@ async def test_the_loop_sleeps_toward_the_earliest_fire_and_a_wake_serves_a_due_
     waiting_for = rig.sleeper.deadlines[-1]
 
     rig.clock.set(at(30))
-    scheduler.wake()
+    scheduler.wake(())
     await handler.entered(1)
     await scheduler.idle()
 
@@ -402,7 +402,7 @@ async def test_a_pass_of_the_loop_that_fails_is_logged_and_the_loop_goes_on_serv
     await sleeper.serving.wait()
 
     rig.clock.set(at(30))
-    scheduler.wake()
+    scheduler.wake(())
     await handler.entered(1)
     await scheduler.idle()
 

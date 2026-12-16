@@ -37,7 +37,13 @@ from app.services.activity import (
 from app.services.authorisation import Authoriser
 from app.services.build_context_archive import run_limited
 from app.services.containers import display_name
-from app.services.export_manifest import ContextEntry, open_manifest_secrets, sealed_name
+from app.services.export_integrity import (
+    ArchiveIntegrity,
+    IntegrityMismatch,
+    archive_integrity,
+    open_verified,
+)
+from app.services.export_manifest import ContextEntry, sealed_name
 from app.services.export_sealing import SealError
 from app.services.export_unlock import (
     UnlockAttemptsExhausted,
@@ -122,6 +128,7 @@ from app.services.volume_views import VolumeNameInUse
 logger = get_logger(__name__)
 
 __all__ = [
+    "ArchiveAltered",
     "ImportBlocked",
     "ImportReview",
     "StackImportChanged",
@@ -163,6 +170,17 @@ class StackUploadGone(ProductError):
     def __init__(self) -> None:
         super().__init__(
             "This upload is no longer held. Upload the archive again; nothing was changed."
+        )
+
+
+class ArchiveAltered(StackUploadGone):
+    """The passphrase opened the manifest but not the integrity record; the upload is gone."""
+
+    def __init__(self) -> None:
+        ProductError.__init__(
+            self,
+            "The passphrase is right, but the archive's volume data or its integrity record was "
+            "changed after the export. The upload was discarded; nothing was created.",
         )
 
 
@@ -244,7 +262,8 @@ class ImportReview:
     secrets_mode: str
     opened: bool
     unlock_remaining: int
-    integrity_protected: bool
+    integrity: ArchiveIntegrity
+    volume_data_covered: bool
     plan: ImportPlan
     helper_image: str | None
     pull_references: tuple[str, ...]
@@ -442,7 +461,8 @@ class StackImportService:
             secrets_mode=manifest.secrets,
             opened=held.opened is not None,
             unlock_remaining=self._gate.remaining(session_id),
-            integrity_protected=manifest.integrity_protected,
+            integrity=archive_integrity(manifest, opened=held.opened is not None),
+            volume_data_covered=manifest.has_integrity_record or not manifest.volumes,
             plan=plan,
             helper_image=image,
             pull_references=tuple(
@@ -465,7 +485,8 @@ class StackImportService:
 
         The passphrase is used once, in a worker thread, and kept nowhere. UnlockFailed counts
         against the session's attempts; UnlockLimited once they are used. The manifest's MAC is
-        verified first, so a modified archive does not open.
+        verified first, then the integrity record's, so every volume is verified before anything
+        is created. ArchiveAltered, with the upload discarded, when only the record fails.
         """
         await self._require_environment(actor, environment_id, kind)
         held = await self._held(actor, session_id, environment_id, kind, upload_id)
@@ -480,12 +501,21 @@ class StackImportService:
             raise UnlockLimited() from None
         async with self._gate.slot():
             try:
-                opened = await asyncio.to_thread(open_manifest_secrets, manifest, passphrase)
+                opened = await asyncio.to_thread(
+                    open_verified, manifest, held.summary.integrity, passphrase
+                )
             except SealError:
                 logger.warning(
                     "stack_import_unlock_failed", extra={"environment_id": environment_id}
                 )
                 raise UnlockFailed(reservation.remaining) from None
+            except IntegrityMismatch:
+                reservation.refund()
+                logger.warning(
+                    "stack_import_archive_altered", extra={"environment_id": environment_id}
+                )
+                await self._store.discard(held.id)
+                raise ArchiveAltered() from None
         reservation.refund()
         held.opened = opened
 
@@ -538,6 +568,8 @@ class StackImportService:
                 stack_kind=kind,
                 format_version=manifest.format_version,
                 volumes_archived=len(held.summary.volumes),
+                integrity=archive_integrity(manifest, opened=held.opened is not None).value,
+                volume_data_covered=manifest.has_integrity_record or not manifest.volumes,
             )
             name = _checked_name(kind, choices.name)
             audit.target_id = name
@@ -1103,7 +1135,7 @@ class StackImportService:
             (item for item in plan.volumes if item.filled and item.prefix is not None),
             key=lambda item: order.get(item.prefix or "", len(order)),
         )
-        feed = VolumeFeed(held.path)
+        feed = VolumeFeed(held.path, digests=held.summary.digests)
         try:
             for item in filled:
                 await self._require_absent(client, item.name)
@@ -1409,7 +1441,8 @@ def _failed(error: Exception, removed: Sequence[str], kept: Sequence[str]) -> St
             kept=kept,
             cause=str(error),
         )
-    return StackImportFailed(_failure_of(error), removed=removed, kept=kept)
+    cause = error.message if isinstance(error, StackArchiveRefused) else ""
+    return StackImportFailed(_failure_of(error), removed=removed, kept=kept, cause=cause)
 
 
 @dataclass(frozen=True, slots=True)

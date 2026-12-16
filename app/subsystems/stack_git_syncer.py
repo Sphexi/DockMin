@@ -24,8 +24,6 @@ from app.services.git_sync import SourceUnavailable, StackGitFetcher
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge, unavailable_from
 from app.services.object_locks import ObjectKey
 from app.services.stack_common import changed_since_deploy
-from app.services.stack_deploy import in_project
-from app.services.stack_queries import read_project_containers
 from app.subsystems.acting_run import (
     ObjectStatus,
     ObjectTally,
@@ -34,7 +32,6 @@ from app.subsystems.acting_run import (
     failure_reason,
     forecast_busy,
     permitted,
-    rechecking,
     record_unwritable,
 )
 from app.subsystems.base import (
@@ -47,6 +44,7 @@ from app.subsystems.base import (
     environment_outcome,
 )
 from app.subsystems.pattern_targets import no_match, rotated, visible_stack_names
+from app.subsystems.run_listing import RunListing, guarding
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
     SelectorKind,
@@ -131,6 +129,7 @@ async def sync_target(
     fetcher: StackGitFetcher,
     identity: SelfIdentity,
     environment_id: int,
+    host: RunListing,
     name: str,
     tally: SyncTally,
     *,
@@ -160,10 +159,7 @@ async def sync_target(
         tally.record("skipped", attempted=False, reason=COMMIT_PINNED)
         return
     try:
-        client = await services.hosts.client(environment_id)
-        project = [
-            c for c in await read_project_containers(client) if in_project(c.labels, key.object_id)
-        ]
+        project = await host.projects.members(key.object_id)
     except EngineError as error:
         raise unavailable_from(error) from None
     except ObjectTooLarge as error:
@@ -251,7 +247,7 @@ async def sync_target(
 
     async def sync(authority: AutomationAuthority) -> None:
         await stack_service.sync_from_git(
-            rechecking(context, authority, members),
+            guarding(context, authority, members),
             environment_id,
             synced_name,
             snapshot,
@@ -267,6 +263,7 @@ async def sync_target(
         tally=tally,
         name=row.name,
     )
+    host.projects.changed(key.object_id)
 
 
 async def sync_names(
@@ -294,6 +291,7 @@ async def sync_names(
         tally.begin(None)
         tally.record("deferred", attempted=False)
     single = not dynamic and len(names) == 1
+    host = RunListing(context, services.hosts, environment_id, names)
     for name in names:
         tally.begin(name)
         try:
@@ -304,6 +302,7 @@ async def sync_names(
                 fetcher,
                 identity,
                 environment_id,
+                host,
                 name,
                 tally,
                 single=single,

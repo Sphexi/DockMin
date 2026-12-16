@@ -4,9 +4,10 @@ from typing import Any
 
 import pytest
 
+from app.db.repositories.updater_hold import Hold, HoldTarget, UpdaterHoldRepository
 from app.registry_client.manifests import ManifestCheckKind
 from app.services.access import ResourceKey
-from app.services.activity import ActivityRecorder, SubsystemActor, UserActor
+from app.services.activity import UserActor
 from app.services.image_updates import ImageUpdateService
 from app.services.object_locks import LockHolder, ObjectKey
 from app.services.resource_controls import ControlSpec
@@ -24,14 +25,17 @@ from tests.image_support import (
 )
 from tests.registry_support import ADDRESS
 from tests.services.conftest import ImageRig  # noqa: F401
+from tests.stack_support import project_box, seed_stack_row
 from tests.updater_support import (
     RECEIVER,
     SHOP,
+    SHOP_FILE,
     UPDATER,
     World,
     as_webhook,
     member,
     stack_selector,
+    take_every_check_slot,
 )
 
 STANDARD_ID = STANDARD.user_id
@@ -216,19 +220,9 @@ async def test_a_stored_refusal_naming_a_retired_reason_does_not_hold_a_stack(
     shop: World,
 ) -> None:
     rule_id, job = await shop.rule(stack_selector())
-    await ActivityRecorder(shop.db, shop.rig.runtime.clock).record_failure(
-        SubsystemActor(UPDATER, rule_id, None, "Heal shop"),
-        action="image_update_refused",
-        target_type="stack",
-        target_id=SHOP,
-        environment_id=ENV_A,
-        reason="credential_missing",
-        detail={
-            "name": f"stack {SHOP}",
-            "reference": REFERENCE,
-            "refused": f"{REFERENCE}=not_bound",
-        },
-        message="x",
+    await UpdaterHoldRepository(shop.db, shop.rig.runtime.clock).put(
+        HoldTarget(rule_id, ENV_A, "stack", SHOP),
+        Hold("credential_refusal", refusals=((REFERENCE, "not_bound"),)),
     )
 
     result = await shop.run(job)
@@ -328,6 +322,7 @@ async def test_the_compose_deploy_refuses_an_ungranted_set_even_if_the_check_let
         references: Any,
         *,
         authorise_set: Any = None,
+        owner_id: int | None = None,
     ) -> Any:
         return await original(self, principal, environment_id, references)
 
@@ -395,3 +390,34 @@ async def test_a_webhook_update_redeploys_the_stack_after_pulling_the_new_image(
     for row in (pulled, redeployed):
         assert (row["actor_subsystem"], row["rule_id"]) == (RECEIVER, rule_id)
         assert row["detail"]["trigger"] == "webhook"
+
+
+async def test_a_stack_whose_checks_found_no_free_slot_is_unknown_and_not_failed(
+    shop: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take_every_check_slot(monkeypatch)
+    _, job = await shop.rule(stack_selector())
+
+    result = await shop.run(job)
+
+    assert result.outcome == "success" and counts(result)["unknown"] >= 1
+    assert "failed" not in counts(result) and shop.rows() == []
+
+
+async def test_a_run_over_three_stacks_lists_their_containers_once(shop: World) -> None:
+    for number, name in enumerate(("shop-blog", "shop-wiki"), start=11):
+        await seed_stack_row(shop.rig, ENV_A, name, SHOP_FILE)
+        await shop.db.execute(
+            "UPDATE stack SET deployed_file_digest = compose_file_digest, "
+            "deployed_inputs_digest = inputs_digest"
+        )
+        project_box(
+            shop.host, number, name, "web", state="running", image=REFERENCE, image_id=full_id(1)
+        )
+    _, job = await shop.rule({"kind": "stack_pattern", "patterns": ["shop*"]}, REPORT)
+    before = len(shop.host.calls("GET", "/containers/json"))
+
+    result = await shop.run(job)
+
+    assert counts(result)["matched"] == 3
+    assert len(shop.host.calls("GET", "/containers/json")) - before == 1

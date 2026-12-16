@@ -78,6 +78,8 @@ SCHEMA_VERSIONS = {
     "log-record-v2.schema.json": ("schema_version", 2),
     "activity-record-v2.schema.json": ("schema_version", 2),
     "export-manifest-v1.schema.json": ("format_version", 1),
+    "export-manifest-v2.schema.json": ("format_version", 2),
+    "export-integrity-v2.schema.json": ("format_version", 2),
     "volume-manifest-v1.schema.json": ("format_version", 1),
     "backup-manifest-v1.schema.json": ("format_version", 1),
     "notification-webhook-v1.schema.json": ("schema_version", 1),
@@ -304,7 +306,7 @@ def test_a_json_schema_file_declares_its_dialect_id_title_and_version_constant(n
 
 
 def _version_constants(schema: dict[str, Any], field: str) -> set[int]:
-    pools = [schema, *schema.get("$defs", {}).values()]
+    pools = [schema] if "properties" in schema else schema.get("$defs", {}).values()
     return {
         pool["properties"][field]["const"]
         for pool in pools
@@ -379,7 +381,7 @@ def test_an_export_manifest_the_producer_writes_validates_against_the_published_
 
     manifest = TypeAdapter(ExportManifest).validate_json(data)
 
-    assert manifest.format_version == 1
+    assert manifest.format_version == 2
 
 
 def test_a_volume_manifest_the_producer_writes_validates_against_the_published_type() -> None:

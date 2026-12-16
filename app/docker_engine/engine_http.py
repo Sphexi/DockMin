@@ -46,6 +46,8 @@ _PLAIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _REQUEST_TARGET = re.compile(r"[\x21-\x7e]+")
 _IMAGE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]*")
 _GATEWAY_STATUSES = frozenset({502, 504})
+_READ_METHODS = frozenset({"GET", "HEAD"})
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 COUNT_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_CONCURRENT_LIST_DECODES = 2
@@ -664,7 +666,7 @@ class EngineHttp:
         connection = EngineHijack(reader, writer, opened.content_type, self._forget)
         if self._closed:
             await connection.close()
-            raise EnvironmentUnreachable(env, "client was closed during the request")
+            raise self._closed_during(path, sent=True)
         self._hijacks[id(connection)] = connection
         return connection
 
@@ -674,7 +676,7 @@ class EngineHttp:
     def _hijack_refusal(self, exc: HijackError, label: str, *, sent: bool) -> EngineError:
         env = self.environment_id
         if self._closed:
-            return EnvironmentUnreachable(env, "client was closed during the request")
+            return self._closed_during(label, sent=sent)
         if exc.status is None:
             if sent:
                 return RequestOutcomeUnknown(env, f"POST {label} got no usable answer")
@@ -685,7 +687,7 @@ class EngineHttp:
     def _hijack_failure(self, exc: OSError, label: str, *, sent: bool) -> EngineError:
         env = self.environment_id
         if self._closed:
-            return EnvironmentUnreachable(env, "client was closed during the request")
+            return self._closed_during(label, sent=sent)
         if isinstance(exc, EndpointAddressRefused):
             return AddressRefusedUnreachable(env)
         name = type(exc).__name__
@@ -693,11 +695,20 @@ class EngineHttp:
             return RequestOutcomeUnknown(env, f"POST {label} lost the connection ({name})")
         return EnvironmentUnreachable(env, f"POST {label} could not connect ({name})")
 
-    def _transport_error(self, exc: Exception, method: str, label: str) -> EngineError:
+    def _closed_during(self, label: str, *, sent: bool) -> EngineError:
         env = self.environment_id
+        if sent:
+            return RequestOutcomeUnknown(env, f"client was closed while POST {label} ran")
+        return EnvironmentUnreachable(env, "client was closed during the request")
+
+    def _transport_error(self, exc: Exception, method: str, label: str) -> EngineError:
+        """Map a failed exchange; a change that may have been sent has an unknown outcome."""
+        env = self.environment_id
+        name = type(exc).__name__
+        if method not in _READ_METHODS and not isinstance(exc, _NOT_SENT):
+            return RequestOutcomeUnknown(env, f"{method} {label} got no usable answer ({name})")
         if self._closed:
             return EnvironmentUnreachable(env, "client was closed during the request")
-        name = type(exc).__name__
         match exc:
             case _RefusedConnect():
                 return AddressRefusedUnreachable(env)
@@ -746,6 +757,8 @@ class EngineHttp:
                 # resource and the rest can echo credentials or registry detail.
                 return Conflict(env, message, status_code=status)
             case _ if status in _GATEWAY_STATUSES:
+                if method not in _READ_METHODS:
+                    return RequestOutcomeUnknown(env, message, status_code=status)
                 return EnvironmentUnreachable(env, message, status_code=status)
             case _:
                 return EngineError(env, message, status_code=status)

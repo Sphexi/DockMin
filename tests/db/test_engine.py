@@ -1,11 +1,12 @@
 """Tests for app/db/engine.py."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from app.db.engine import Database, DatabaseError, Session, connect
+from app.db.engine import Database, DatabaseClosed, DatabaseError, Session, connect
 
 BUSY_TIMEOUT_MS = 1234
 SETTING_KEY = "engine.test"
@@ -149,3 +150,50 @@ async def test_every_session_of_a_database_shares_one_slot_and_another_database_
 
     assert shared[0] is shared[1] is first.shared
     assert shared[2] is second.shared and shared[2] is not first.shared
+
+
+async def test_closing_the_database_ends_a_transaction_its_owner_never_finished(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "abandoned.db"
+    first = Database(path, busy_timeout_ms=50, create=True)
+    entered, never = asyncio.Event(), asyncio.Event()
+
+    async def abandoned() -> None:
+        async with first.session() as session, session.transaction():
+            await session.execute("CREATE TABLE t (id INTEGER)")
+            entered.set()
+            await never.wait()
+            await session.execute("INSERT INTO t VALUES (1)")
+
+    owner = asyncio.create_task(abandoned())
+    await entered.wait()
+
+    await first.aclose()
+    second = Database(path, busy_timeout_ms=50)
+    async with second.session() as session, session.transaction():
+        await session.execute("CREATE TABLE t (id INTEGER)")
+    await second.aclose()
+    never.set()
+
+    with pytest.raises(DatabaseClosed):
+        await owner
+
+
+async def test_a_task_cancelled_after_its_database_closed_ends_as_cancelled(tmp_path: Path) -> None:
+    database = Database(tmp_path / "cancelled.db", create=True)
+    entered = asyncio.Event()
+
+    async def abandoned() -> None:
+        async with database.session() as session, session.transaction():
+            entered.set()
+            await asyncio.Event().wait()
+
+    owner = asyncio.create_task(abandoned())
+    await entered.wait()
+    await database.aclose()
+
+    owner.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await owner

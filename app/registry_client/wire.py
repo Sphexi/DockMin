@@ -1,4 +1,4 @@
-"""A minimal HTTP/1.1 client for registry requests: one bounded GET or HEAD per connection."""
+"""A minimal HTTP/1.1 client for registry requests: bounded GET and HEAD, one at a time."""
 
 import asyncio
 import re
@@ -23,6 +23,7 @@ _TARGET = re.compile(r"^/[\x21-\x7e]*$")
 _HOST = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
 _CHUNK_SIZE = re.compile(rb"^[0-9A-Fa-f]{1,8}$")
 _NO_BODY_STATUSES = frozenset({204, 304})
+_FRAMING_HEADERS = frozenset({"content-length", "transfer-encoding"})
 _FIXED_HEADERS = frozenset(
     {"host", "connection", "accept-encoding", "content-length", "transfer-encoding"}
 )
@@ -47,11 +48,16 @@ class WireError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class WireResponse:
-    """A status, header fields in order with lower-case names, and a bounded body."""
+    """A status, header fields in order with lower-case names, and a bounded body.
+
+    `reusable` reports that the reply was read to its end and the connection may carry another
+    request.
+    """
 
     status: int
     headers: tuple[tuple[str, str], ...]
     body: bytes
+    reusable: bool = False
 
     def header(self, name: str) -> str | None:
         """Return the first value of a header, or None."""
@@ -80,6 +86,17 @@ async def open_connection(
     try:
         sock.setblocking(False)
         await asyncio.get_running_loop().sock_connect(sock, sockaddr)
+    except BaseException:
+        sock.close()
+        raise
+    return await secure(sock, server_name=server_name, context=context)
+
+
+async def secure(
+    sock: socket.socket, *, server_name: str, context: ssl.SSLContext
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Complete the TLS handshake on a connected socket, which is closed if that fails."""
+    try:
         return await asyncio.open_connection(
             sock=sock, ssl=context, server_hostname=server_name, limit=MAX_HEAD_BYTES
         )
@@ -96,13 +113,15 @@ async def get(
     host_header: str,
     headers: Mapping[str, str] | None = None,
     max_body: int | None = None,
+    keep_alive: bool = False,
 ) -> WireResponse:
     """Send a GET and read the reply; the body is read only when max_body is given.
 
     Raises WireError for an unreadable reply and ValueError if anything to be sent holds a
     character that could split the request.
     """
-    return await _exchange("GET", reader, writer, target, host_header, headers or {}, max_body)
+    request = _request_bytes("GET", target, host_header, headers or {}, keep_alive)
+    return await _exchange("GET", reader, writer, request, max_body)
 
 
 async def head(
@@ -112,39 +131,44 @@ async def head(
     target: str,
     host_header: str,
     headers: Mapping[str, str] | None = None,
+    keep_alive: bool = False,
 ) -> WireResponse:
     """Send a HEAD and read the status line and headers; no body is ever read.
 
     Raises WireError for an unreadable reply and ValueError if anything to be sent holds a
     character that could split the request.
     """
-    return await _exchange("HEAD", reader, writer, target, host_header, headers or {}, None)
+    request = _request_bytes("HEAD", target, host_header, headers or {}, keep_alive)
+    return await _exchange("HEAD", reader, writer, request, None)
 
 
 async def _exchange(
     method: str,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-    target: str,
-    host_header: str,
-    headers: Mapping[str, str],
+    request: bytes,
     max_body: int | None,
 ) -> WireResponse:
-    writer.write(_request_bytes(method, target, host_header, headers))
+    writer.write(request)
     await writer.drain()
     for _ in range(MAX_INTERIM_RESPONSES):
-        status, fields = await _read_head(reader)
+        persistent, status, fields = await _read_head(reader)
         if status == 101:
             raise WireError(WireFailure.MALFORMED)
         if status >= 200:
-            body = b""
-            if method == "GET" and max_body is not None and status not in _NO_BODY_STATUSES:
-                body = await _read_body(reader, fields, max_body)
-            return WireResponse(status, fields, body)
+            if method == "HEAD" or status in _NO_BODY_STATUSES:
+                return WireResponse(status, fields, b"", persistent)
+            if max_body is None:
+                return WireResponse(status, fields, b"")
+            body = await _read_body(reader, fields, max_body)
+            framed = any(name in _FRAMING_HEADERS for name, _ in fields)
+            return WireResponse(status, fields, body, persistent and framed)
     raise WireError(WireFailure.MALFORMED)
 
 
-def _request_bytes(method: str, target: str, host_header: str, headers: Mapping[str, str]) -> bytes:
+def _request_bytes(
+    method: str, target: str, host_header: str, headers: Mapping[str, str], keep_alive: bool
+) -> bytes:
     if not _TARGET.match(target) or not _HOST.match(host_header):
         raise ValueError("request line holds characters that are not allowed")
     overrides: dict[str, str] = {}
@@ -165,13 +189,15 @@ def _request_bytes(method: str, target: str, host_header: str, headers: Mapping[
         overrides.get("user-agent", "User-Agent: dockmin-registry-test"),
         overrides.get("accept", "Accept: application/json"),
         "Accept-Encoding: identity",
-        "Connection: close",
+        f"Connection: {'keep-alive' if keep_alive else 'close'}",
         *extra,
     ]
     return ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
 
 
-async def _read_head(reader: asyncio.StreamReader) -> tuple[int, tuple[tuple[str, str], ...]]:
+async def _read_head(
+    reader: asyncio.StreamReader,
+) -> tuple[bool, int, tuple[tuple[str, str], ...]]:
     try:
         raw = await reader.readuntil(b"\r\n\r\n")
     except asyncio.IncompleteReadError:
@@ -193,7 +219,14 @@ async def _read_head(reader: asyncio.StreamReader) -> tuple[int, tuple[tuple[str
         ):
             raise WireError(WireFailure.MALFORMED)
         fields.append((name.lower(), value))
-    return int(status_match.group(1)), tuple(fields)
+    options = [
+        option.strip().lower()
+        for name, value in fields
+        if name == "connection"
+        for option in value.split(",")
+    ]
+    persistent = lines[0].startswith("HTTP/1.1") and "close" not in options
+    return persistent, int(status_match.group(1)), tuple(fields)
 
 
 async def _read_body(

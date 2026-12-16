@@ -178,6 +178,23 @@ CHECK: dict[str, Any] = {
             event("automation_run_partial", "failure", rule_name="nightly", message="It stopped."),
             "nightly partly failed: It stopped",
         ),
+        (
+            event("container_stopped", "failure", name="web", reason="outcome_unknown"),
+            "It is not known whether web was stopped: "
+            "the host stopped answering before it confirmed",
+        ),
+        (
+            event(
+                "container_update_rolled_back",
+                "failure",
+                name="web",
+                reason="rollback_failed",
+                containers_left=f"web-old ({CONTAINER_ID}, exited)",
+            ),
+            "web could not be rolled back after a failed update: the previous version could not be "
+            "put back. Left on the host: web-old (exited). "
+            "To finish, rename the original to web and start it",
+        ),
         (event("something_else", name="web"), "Something else: web"),
     ],
 )
@@ -232,3 +249,80 @@ def test_hostile_names_are_cleaned_and_a_long_summary_is_cut() -> None:
 
     assert summary_of(hostile).text == "web [31m was stopped"
     assert len(summary_of(long).text) <= MAX_SUMMARY
+
+
+OTHER_ID = "cd" * 32
+PARKED = "web-recreating-abababababab"
+
+
+def left(*containers: tuple[str, str, str]) -> str:
+    return "; ".join(f"{name} ({identifier}, {state})" for name, identifier, state in containers)
+
+
+@pytest.mark.parametrize(
+    ("recovery", "containers", "names", "todo"),
+    [
+        (
+            "replacement_runs",
+            [(PARKED, CONTAINER_ID, "exited"), ("web", OTHER_ID, "running")],
+            f"{PARKED} (exited), web (running)",
+            "Keep one: remove the original, or remove web and rename the original to web "
+            "and start it",
+        ),
+        (
+            "replacement_used",
+            [(PARKED, CONTAINER_ID, "exited"), ("web", OTHER_ID, "exited")],
+            f"{PARKED} (exited), web (exited)",
+            "Remove web, then rename the original to web and start it",
+        ),
+        (
+            "name_taken",
+            [(PARKED, CONTAINER_ID, "exited"), ("web", OTHER_ID, "running")],
+            f"{PARKED} (exited), web (running)",
+            "Another container has the name web: free it, then rename the original to web "
+            "and start it",
+        ),
+        (
+            "original_runs",
+            [(PARKED, CONTAINER_ID, "running")],
+            f"{PARKED} (running)",
+            "To finish, rename the original to web",
+        ),
+        (
+            "original_stopped_by_other",
+            [("web", CONTAINER_ID, "exited")],
+            "web (exited)",
+            "To finish, start the original if it should run",
+        ),
+        (
+            "stop_pending",
+            [("web", CONTAINER_ID, "running")],
+            "web (running)",
+            "The stop may still take effect: start it again if it does",
+        ),
+        (
+            "original_gone",
+            [("web", OTHER_ID, "running")],
+            "web (running)",
+            "The original no longer exists; check that web is the one wanted",
+        ),
+    ],
+)
+def test_a_recreate_left_open_names_every_container_and_what_is_left_to_do(
+    recovery: str, containers: list[tuple[str, str, str]], names: str, todo: str
+) -> None:
+    row = event(
+        "container_recreated",
+        "failure",
+        name="web",
+        interrupted=True,
+        recovery=recovery,
+        containers_left=left(*containers),
+        message="The recreate was interrupted.",
+    )
+
+    text = summary_of(row).text
+
+    assert text == (
+        f"web could not be recreated: it was interrupted. Left on the host: {names}. {todo}"
+    )

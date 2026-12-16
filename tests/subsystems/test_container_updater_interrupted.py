@@ -5,10 +5,13 @@ from typing import Any
 
 import pytest
 
-from app.services import container_recreate
+from app.db.repositories.open_recreate import OpenRecreate, OpenRecreateRepository
+from app.services import container_recreate, recreate_settlement
+from app.services.container_joiners import JoinerFollower, JoinerReport
 from app.services.container_recreate import ContainerRecreateService
+from tests.access_support import ENV_A, STANDARD
 from tests.automation_support import counts
-from tests.docker_engine.container_engine import created_id
+from tests.docker_engine.container_engine import CREATED, created_id, engine_time
 from tests.docker_engine.fake_engine import Stall
 from tests.provisioning_support import OLD
 from tests.updater_support import UPDATER, World, container
@@ -17,6 +20,7 @@ NEW = created_id(1)
 ROLLED_BACK = "container_update_rolled_back"
 RECREATED = "container_recreated"
 SHORT_WAIT = 0.05
+STOP_SENT = engine_time(CREATED + 115)
 HELD_RUN_SECONDS = 10
 NORMAL_KEYS = {
     "name",
@@ -234,19 +238,25 @@ async def test_a_cancelled_update_whose_rollback_fails_writes_the_failed_rollbac
     assert rollback["detail"]["kept_as"] == world.host.boxes[OLD].name
 
 
-async def test_an_update_step_that_times_out_is_not_recorded_as_a_failed_rollback(
-    world: World,
+async def test_an_update_undone_because_the_host_did_not_answer_is_rolled_back_and_not_held(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(recreate_settlement, "POLL_SECONDS", 0.0)
     world.new_image(3)
     world.host.route("POST", "/containers/create", Stall())
     _, job = await world.rule(container("web"))
 
     result = await world.run(job)
-
     [failure] = world.rows(RECREATED)
+    first_rolled_back = world.rows(ROLLED_BACK)
+    world.host.clear_faults()
+    again = await world.run(job)
+
     assert failure["detail"]["reason"] == "outcome_unknown"
-    assert world.rows(ROLLED_BACK) == []
-    assert "rollback_failed" not in counts(result)
+    [rolled] = first_rolled_back
+    assert (rolled["result"], rolled["detail"]["reason"]) == ("success", "outcome_unknown")
+    assert counts(result)["rolled_back"] == 1
+    assert (again.outcome, counts(again)["updated"]) == ("success", 1)
 
 
 async def test_a_cancel_while_the_replacement_reports_unhealthy_rolls_back_and_holds_the_digest(
@@ -302,3 +312,153 @@ async def test_a_cancel_before_verification_saw_a_failure_rolls_back_and_the_nex
     result = await world.run(job)
     assert "held" not in counts(result)
     assert [row["result"] for row in world.rows(RECREATED)] == ["failure", "success"]
+
+
+async def leave_parked(world: World, rule_id: int) -> None:
+    """Leave `web` as a run of the rule would when cut off after it renamed the original."""
+    box = world.host.boxes[OLD]
+    started_at = box.inspect()["State"]["StartedAt"]
+    parked = f"web-recreating-{OLD[:12]}"
+    box.name, box.state = parked, "exited"
+    await OpenRecreateRepository(world.db, world.rig.runtime.clock).open_recreate(
+        OpenRecreate(
+            ENV_A,
+            OLD,
+            "web",
+            parked,
+            True,
+            started_at,
+            stop_sent_at=STOP_SENT,
+            subsystem=UPDATER,
+            rule_id=rule_id,
+            rule_name="Heal web",
+        )
+    )
+
+
+@pytest.fixture
+def quick_readings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recreate_settlement, "POLL_SECONDS", 0.0)
+
+
+async def test_a_run_restores_what_its_rule_left_parked_and_then_updates_it(
+    world: World, quick_readings: None
+) -> None:
+    rule_id, job = await world.rule(container("web"))
+    await leave_parked(world, rule_id)
+    world.new_image(3)
+
+    result = await world.run(job)
+
+    [recovered, updated] = world.rows(RECREATED)
+    assert (recovered["detail"]["reason"], recovered["detail"]["rolled_back"]) == (
+        "interrupted",
+        True,
+    )
+    assert updated["result"] == "success"
+    assert (result.outcome, counts(result)["updated"]) == ("success", 1)
+
+
+async def test_a_dry_run_leaves_what_its_rule_left_parked(
+    world: World, quick_readings: None
+) -> None:
+    rule_id, job = await world.rule(container("web"))
+    await leave_parked(world, rule_id)
+
+    dry = await world.run(job, dry=True)
+
+    assert dry.reason == "target_missing"
+    assert world.verbs() == [] and world.rows() == []
+
+
+async def test_an_update_the_host_never_answered_is_tried_again_once_the_original_is_back(
+    world: World, quick_readings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.new_image(3)
+    world.host.system_time = STOP_SENT
+    world.host.route("POST", "/containers/create", Stall())
+    _, job = await world.rule(container("web"))
+    with monkeypatch.context() as no_time:
+        no_time.setattr(recreate_settlement, "SETTLE_READ_SECONDS", 0.0)
+        unanswered = await world.run(job)
+    world.host.clear_faults()
+    world.advance(HELD_RUN_SECONDS)
+
+    result = await world.run(job)
+
+    assert counts(unanswered)["rollback_failed"] == 1
+    assert "held" not in counts(result)
+    assert counts(result)["updated"] == 1
+
+
+async def test_an_update_that_failed_its_checks_stays_held_although_its_rollback_got_no_answer(
+    world: World, quick_readings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.new_image(3)
+    world.host.system_time = STOP_SENT
+    CrashesNewContainer(world)
+    world.host.route("DELETE", f"/containers/{NEW}", Stall())
+    _, job = await world.rule(container("web"))
+    with monkeypatch.context() as no_time:
+        no_time.setattr(recreate_settlement, "SETTLE_READ_SECONDS", 0.0)
+        failed = await world.run(job)
+    world.host.clear_faults()
+    world.host.boxes.pop(NEW, None)
+    world.advance(HELD_RUN_SECONDS)
+
+    result = await world.run(job)
+
+    assert counts(failed)["rollback_failed"] == 1
+    assert (world.host.boxes[OLD].name, world.host.boxes[OLD].state) == ("web", "running")
+    assert counts(result)["held"] == 1
+
+
+async def test_a_leftover_whose_owner_lost_access_is_not_settled_by_the_run(
+    world: World, quick_readings: None
+) -> None:
+    rule_id, job = await world.rule(container("web"), owner=STANDARD.user_id)
+    await leave_parked(world, rule_id)
+
+    result = await world.run(job)
+
+    assert result.reason == "target_missing"
+    assert world.verbs() == []
+    [row] = world.rows(RECREATED)
+    assert row["detail"]["recovery"] == "not_permitted"
+
+
+async def test_a_leftover_that_cannot_be_settled_does_not_stop_the_run(
+    world: World, quick_readings: None, monkeypatch: pytest.MonkeyPatch, logged: Any
+) -> None:
+    async def broken(self: Any, entry: Any) -> Any:
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(ContainerRecreateService, "settle_entry", broken)
+    world.container_like_web("other", 0xB7)
+    world.new_image(3)
+    rule_id, job = await world.rule(container("other"))
+    await leave_parked(world, rule_id)
+
+    result = await world.run(job)
+
+    assert counts(result)["updated"] == 1
+    assert [each["container_id"] for each in logged("open_recreate_not_settled")] == [OLD]
+
+
+async def test_the_run_counts_the_joiners_that_were_put_back_and_those_that_could_not_be(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def follow(self: Any, outcome: Any) -> JoinerReport:
+        return JoinerReport(
+            failed=[("one", "verification_failed"), ("two", "verification_failed")],
+            rolled_back=1,
+            rollback_failed=1,
+        )
+
+    monkeypatch.setattr(JoinerFollower, "follow", follow)
+    world.new_image(3)
+    _, job = await world.rule(container("web"))
+
+    detail = counts(await world.run(job))
+
+    assert (detail["rolled_back"], detail["rollback_failed"]) == (1, 1)

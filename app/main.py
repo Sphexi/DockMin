@@ -90,10 +90,16 @@ from app.services.activity import (
 from app.services.backups import BackupProduction
 from app.services.compose_setup import ComposeBinaryInvalid, ComposeRuntime
 from app.services.container_files import ContainerFileSlots
+from app.services.critical_sections import CriticalSections
 from app.services.encryption import EncryptionService
-from app.services.engine_setup import build_engine_runtime, prepare_engine_workdir
+from app.services.engine_setup import (
+    EngineRuntime,
+    build_engine_runtime,
+    prepare_engine_workdir,
+)
 from app.services.git_sync import new_git_fetch_slots
 from app.services.instance import ProcessBoot, RestartDispatcher
+from app.services.open_recreates import settle_open_recreates
 from app.services.registry_setup import build_registry_runtime
 from app.services.restore import (
     RestoreCoordinator,
@@ -104,6 +110,7 @@ from app.services.restore import (
 from app.services.restore_gate import RestoreGate, RestoreGateMiddleware
 from app.services.self_identity_probe import EngineSelfProbe
 from app.services.self_update import finish_updates
+from app.services.shutdown import CLOSING_SECONDS, work_seconds
 from app.services.stack_import_store import SPOOL_DIRECTORY as STACK_SPOOL_DIRECTORY
 from app.services.stacks import sweep_orphan_directories
 from app.services.volume_import_store import sweep_import_leftovers
@@ -209,6 +216,9 @@ logger = get_logger(__name__)
 type StartPhase = Literal["startup", "restore"]
 
 DRAIN_SECONDS = 15.0
+CLOSE_STEP_SECONDS = 10.0
+DATABASE_SECONDS = 5.0
+MIN_STEP_SECONDS = 1.0
 _RUNTIME_ATTRIBUTES = (
     "database",
     "vault",
@@ -350,6 +360,7 @@ async def start_runtime(app: FastAPI, *, during: StartPhase = "startup") -> None
     )
     await _start_self_identity(app)
     await finish_updates(app)
+    await settle_open_recreates(app)
     await _start_scheduler(app)
 
 
@@ -519,14 +530,24 @@ async def _prepare_bootstrap(app: FastAPI) -> None:
     announce_setup_token(issue_setup_token(runtime.setup))
 
 
-async def _attempt(step: str, closing: Awaitable[None]) -> None:
-    """Await one shutdown step; a failure is logged so the steps after it still run."""
+async def _attempt(
+    step: str, closing: Awaitable[None], seconds: float | None = CLOSE_STEP_SECONDS
+) -> None:
+    """Await one shutdown step; a failure or an exceeded limit is logged and the rest still runs."""
+    task = asyncio.ensure_future(closing)
     try:
-        await closing
+        await asyncio.wait({task}, timeout=seconds)
+        if not task.done():
+            logger.error("shutdown_step_timed_out", extra={"step": step, "seconds": seconds})
+            return
+        task.result()
     except Exception as exc:
         logger.error(
             "shutdown_step_failed", extra={"step": step, "error": type(exc).__name__}, exc_info=exc
         )
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 async def _drain_requests(gate: RestoreGate) -> None:
@@ -535,14 +556,66 @@ async def _drain_requests(gate: RestoreGate) -> None:
         raise RequestsNotDrained
 
 
-async def stop_runtime(app: FastAPI) -> None:
+def hurry_shutdown(app: FastAPI) -> None:
+    """Stop waiting for work in progress; what is open is written down and the rest closes."""
+    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    if engine is not None:
+        engine.sections.hurry()
+
+
+def _refuse_new_work(app: FastAPI) -> None:
+    scheduler = getattr(app.state, "scheduler", None)
+    if scheduler is not None:
+        scheduler.scheduler.refuse_new()
+    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    if engine is not None:
+        engine.image_jobs.refuse_new()
+        engine.stack_jobs.refuse_new()
+        engine.sections.refuse_new()
+
+
+async def _end_work(app: FastAPI, deadline: float) -> None:
+    """Cancel what may be cancelled, then wait for the rest until the deadline."""
+    scheduler = getattr(app.state, "scheduler", None)
+    engine: EngineRuntime | None = getattr(app.state, "engine", None)
+    sections = CriticalSections() if engine is None else engine.sections
+    clock = asyncio.get_running_loop().time
+    closing: list[Awaitable[None]] = []
+    if scheduler is not None:
+        closing.append(_attempt("scheduler", scheduler.scheduler.aclose(), None))
+    if engine is not None:
+        closing.append(_attempt("image_jobs", engine.image_jobs.aclose(), None))
+        closing.append(_attempt("stack_jobs", engine.stack_jobs.aclose(), None))
+    await sections.until_hurried(asyncio.gather(*closing), deadline - clock())
+    unfinished = [] if scheduler is None else [*scheduler.scheduler.unfinished()]
+    if engine is not None:
+        unfinished += [*engine.image_jobs.unfinished(), *engine.stack_jobs.unfinished()]
+    for task in unfinished:
+        sections.track(task, task.get_name())
+    await sections.drain(deadline - clock())
+
+
+def _left(deadline: float) -> float:
+    return max(MIN_STEP_SECONDS, deadline - asyncio.get_running_loop().time())
+
+
+async def stop_runtime(app: FastAPI, *, began: float | None = None) -> None:
     """Close what start_runtime built, leaving the instance lock held.
 
-    The event watchers close first, then the scheduler: its runs use the services below it. A step
-    that fails does not stop the ones after it. During a restore's swap the database stays open
-    until the requests already admitted have finished or the wait ends; then it closes for good
-    and is dropped from the application, and RequestsNotDrained is raised if requests remained.
+    New work is refused first. The event watchers close, then runs and jobs are cancelled and
+    work that must not be cut short is waited for, within a bound that fits the container's stop
+    timeout; only then do the Docker clients and the database close. What is still open at the
+    bound is written down before. A step that fails does not stop the ones after it. During a
+    restore's swap the database stays open until the requests already admitted have finished or
+    the wait ends; then it closes for good and is dropped from the application, and
+    RequestsNotDrained is raised if requests remained. `began` is when the stop started, on the
+    event loop's clock, when other steps ran before this one.
     """
+    identity: SelfIdentity | None = getattr(app.state, "self_identity", None)
+    limit = work_seconds(None if identity is None else identity.stop_timeout)
+    clock = asyncio.get_running_loop().time
+    deadline = (clock() if began is None else began) + limit
+    _refuse_new_work(app)
     updates = getattr(app.state, "update_dispatcher", None)
     if updates is not None:
         updates.mark_stopping()
@@ -564,32 +637,28 @@ async def stop_runtime(app: FastAPI) -> None:
     if poker is not None:
         remove_notification_hook(poker.poke)
         await _attempt("notification_poker", poker.aclose())
-    scheduler = getattr(app.state, "scheduler", None)
-    if scheduler is not None:
-        await _attempt("scheduler", scheduler.scheduler.aclose())
+    await _end_work(app, deadline)
+    closing_by = clock() + CLOSING_SECONDS - DATABASE_SECONDS
     engine = getattr(app.state, "engine", None)
-    if engine is not None:
-        await asyncio.gather(
-            _attempt("image_jobs", engine.image_jobs.aclose()),
-            _attempt("stack_jobs", engine.stack_jobs.aclose()),
-        )
-        if engine.compose is not None:
-            await _attempt("compose", engine.compose.aclose())
+    if engine is not None and engine.compose is not None:
+        await _attempt("compose", engine.compose.aclose(), _left(closing_by))
     registries = getattr(app.state, "registries", None)
     if registries is not None:
-        await _attempt("registries", registries.aclose())
+        await _attempt("registries", registries.aclose(), _left(closing_by))
     if engine is not None:
-        await _attempt("engine", engine.aclose())
+        await _attempt("engine", engine.aclose(), _left(closing_by))
     gate = getattr(app.state, "restore_gate", None)
+    swapping = gate is not None and gate.phase == "swapping"
     drained = True
-    if gate is not None and gate.phase == "swapping":
+    if gate is not None and swapping:
         try:
             await _drain_requests(gate)
         except RequestsNotDrained:
             drained = False
     database = getattr(app.state, "database", None)
     if database is not None:
-        await _attempt("database", database.aclose())
+        # A restore replaces the file next, so it must not go on while the database is open.
+        await _attempt("database", database.aclose(), None if swapping else DATABASE_SECONDS)
         del app.state.database
     if not drained:
         raise RequestsNotDrained
@@ -601,17 +670,18 @@ async def on_shutdown(app: FastAPI) -> None:
     A restore in progress is stopped first. A step that fails does not stop the ones after it,
     and the instance lock is released whatever happens.
     """
+    began = asyncio.get_running_loop().time()
     try:
         dispatcher = getattr(app.state, "restart_dispatcher", None)
         if dispatcher is not None:
             dispatcher.mark_stopping()
         encryption = getattr(app.state, "encryption", None)
         if encryption is not None:
-            await _attempt("encryption", encryption.aclose())
+            await _attempt("encryption", encryption.aclose(), None)
         coordinator = getattr(app.state, "restore", None)
         if coordinator is not None:
-            await _attempt("restore", coordinator.aclose())
-        await _attempt("runtime", stop_runtime(app))
+            await _attempt("restore", coordinator.aclose(), None)
+        await _attempt("runtime", stop_runtime(app, began=began), None)
         if coordinator is not None:
             await _attempt("automation_hold", coordinator.release_hold())
     finally:

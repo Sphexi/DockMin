@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
@@ -13,12 +14,15 @@ from app.docker_engine import (
     EnvironmentUnreachable,
     NotFound,
     PermissionDenied,
+    RequestOutcomeUnknown,
     ResponseTooLarge,
     Timeouts,
 )
 from app.docker_engine.engine_http import EngineHttp
+from app.docker_engine.transport import TransportBundle
 from tests.docker_engine.fake_engine import (
     BODY_TOKEN,
+    FAKE_BASE_URL,
     Behaviour,
     Disconnect,
     Ending,
@@ -402,3 +406,92 @@ async def test_only_not_found_carries_an_engine_message(
         await engine_client.containers.list()
 
     assert raised.value.engine_message is None
+
+
+LOSSES = [
+    httpx.ReadError("reset"),
+    httpx.WriteError("broken pipe"),
+    httpx.CloseError("closed"),
+    httpx.RemoteProtocolError("disconnected"),
+    httpx.ReadTimeout("slow"),
+    httpx.WriteTimeout("slow"),
+    httpx.DecodingError("garbled"),
+]
+NOT_SENT = [
+    httpx.ConnectError("refused"),
+    httpx.ConnectTimeout("slow"),
+    httpx.PoolTimeout("no connection"),
+]
+
+
+def failing_http(error: Exception) -> EngineHttp:
+    def fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(("/_ping", "/version")):
+            return httpx.Response(
+                200,
+                headers={"Api-Version": "1.51"},
+                json={"ApiVersion": "1.51", "MinAPIVersion": "1.44", "Version": "29"},
+            )
+        raise error
+
+    return EngineHttp(ENV_ID, TransportBundle(httpx.MockTransport(fail), FAKE_BASE_URL))
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+@pytest.mark.parametrize("error", LOSSES, ids=lambda error: type(error).__name__)
+async def test_a_change_whose_connection_is_lost_has_an_unknown_outcome(
+    method: str, error: Exception
+) -> None:
+    with pytest.raises(RequestOutcomeUnknown):
+        await failing_http(error).request(method, "/containers/x/stop")
+
+
+@pytest.mark.parametrize("error", NOT_SENT, ids=lambda error: type(error).__name__)
+async def test_a_change_that_was_never_sent_is_only_unreachable(error: Exception) -> None:
+    with pytest.raises(EnvironmentUnreachable) as raised:
+        await failing_http(error).request("POST", "/containers/x/stop")
+
+    assert type(raised.value) is EnvironmentUnreachable
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError("reset"), httpx.RemoteProtocolError("gone")])
+async def test_a_read_whose_connection_is_lost_stays_unreachable(error: Exception) -> None:
+    with pytest.raises(EnvironmentUnreachable) as raised:
+        await failing_http(error).request("GET", "/containers/json")
+
+    assert type(raised.value) is EnvironmentUnreachable
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"), [("POST", RequestOutcomeUnknown), ("GET", EnvironmentUnreachable)]
+)
+async def test_a_client_closed_during_a_request_says_what_is_known_of_it(
+    method: str, expected: type[EngineError]
+) -> None:
+    http = failing_http(RuntimeError("the client has been closed"))
+    await http.ensure_negotiated()
+
+    async def close_then_fail(request: httpx.Request) -> httpx.Response:
+        http._closed = True
+        raise RuntimeError("the client has been closed")
+
+    http._client._transport = httpx.MockTransport(close_then_fail)
+
+    with pytest.raises(EnvironmentUnreachable) as raised:
+        await http.request(method, "/containers/x/stop")
+
+    assert type(raised.value) is expected
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"), [("POST", RequestOutcomeUnknown), ("GET", EnvironmentUnreachable)]
+)
+async def test_a_stream_that_is_cut_is_unknown_for_a_change_and_unreachable_for_a_read(
+    method: str, expected: type[EngineError]
+) -> None:
+    http = failing_http(httpx.ReadError("reset"))
+
+    with pytest.raises(EnvironmentUnreachable) as raised:
+        await drain(http.stream_bytes(method, "/images/create"))
+
+    assert type(raised.value) is expected

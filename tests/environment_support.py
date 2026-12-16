@@ -28,6 +28,7 @@ from app.docker_engine.probe import (
 from app.docker_engine.registry import EngineClientRegistry
 from app.docker_engine.transport import ConnectionSettings
 from app.services.bulk_binding_store import BulkBindingReviewStore
+from app.services.critical_sections import CriticalSections
 from app.services.engine_setup import EngineRuntime
 from app.services.environment_connector import ProbeCoordinator
 from app.services.environments import ConnectionInput, EnvironmentSpec, TlsInput
@@ -168,6 +169,7 @@ class FakeEngineRuntime:
     bulk_binding_reviews: BulkBindingReviewStore = field(default_factory=BulkBindingReviewStore)
     compose: Any = None
     instance_name: str = "dockmin"
+    sections: CriticalSections = field(default_factory=CriticalSections)
 
     def as_runtime(self) -> EngineRuntime:
         return cast(EngineRuntime, self)

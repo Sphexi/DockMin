@@ -181,7 +181,7 @@ async def test_the_loop_runs_the_upkeep_again_when_the_hour_turns(rig: Rig) -> N
     rig.sleeper.entered.clear()
     rig.clock.set(at(AN_HOUR))
 
-    scheduler.wake()
+    scheduler.wake(())
     await rig.sleeper.entered.wait()
 
     assert retention.applied == [at(0), at(AN_HOUR)]

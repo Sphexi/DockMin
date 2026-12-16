@@ -137,7 +137,7 @@ async def test_a_compose_stack_exports_into_the_layout_the_confirmation_lists(
         confirmation.members
     )
     assert (manifest.format_version, manifest.kind, manifest.secrets) == (
-        1,
+        2,
         "compose_stack",
         "sealed",
     )
@@ -220,7 +220,7 @@ async def test_a_started_row_precedes_the_bytes_and_a_finished_row_records_the_c
         "contexts": 1,
         "volumes": 1,
         "secrets": "sealed",
-        "format_version": 1,
+        "format_version": 2,
         "bytes": 0,
         "volumes_done": 1,
         "skipped": 0,

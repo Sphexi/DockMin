@@ -570,3 +570,19 @@ async def test_a_host_with_no_trust_store_fails_the_fetch_as_git_tls_not_the_sta
         await fetcher.resolve(source_row(), None, user_id=1)
 
     assert refused.value.reason == "git_tls"
+
+
+async def test_a_run_over_three_unchanged_stacks_lists_the_host_once(shop: Shop) -> None:
+    shop.snapshots.resolved = COMMIT_A
+    for number, name in enumerate(("shop-blog", "shop-wiki"), start=3):
+        stack_id = await shop.seed(name, source=fields())
+        await shop.sources().record_store(stack_id, commit=COMMIT_A)
+        await shop.sources().record_deploy(stack_id, commit=COMMIT_A)
+        project_box(shop.subject.host, number, name, "web", state="running")
+    _, job = await shop.subject.rule(pattern("shop*"))
+    before = len(shop.subject.host.calls("GET", "/containers/json"))
+
+    result = await shop.subject.run(job)
+
+    assert counts(result)["unchanged"] == 3
+    assert len(shop.subject.host.calls("GET", "/containers/json")) - before == 1

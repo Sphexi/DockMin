@@ -6,11 +6,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from pydantic import SecretStr
 
 from app.config import Settings
 from app.docker_engine.models import ContainerInspect
-from app.services.image_updates import UpdateCheckState
+from app.services.image_updates import (
+    BUSY_REASON,
+    ImageUpdateService,
+    UpdateCheckState,
+    UpdateStatus,
+)
 from app.subsystems.container_updater import ContainerUpdater
 from app.subsystems.webhook_receiver import WebhookReceiver
 from tests.access_support import ENV_A
@@ -240,3 +246,17 @@ async def arm_webhook(world: World, rule_id: int) -> None:
         "last_call_address) VALUES (?, ?, ?, ?, ?, ?)",
         (rule_id, "abcd1234", "0" * 64, ISSUED_AT, PENDING_CALLS, CALLER_ADDRESS),
     )
+
+
+def take_every_check_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer every update check as one that found no free slot."""
+
+    async def busy(
+        self: Any, principal: Any, environment_id: int, references: list[str], **keywords: Any
+    ) -> list[UpdateStatus]:
+        return [
+            UpdateStatus(reference, reference, "unknown", BUSY_REASON, None, None, self._clock())
+            for reference in references
+        ]
+
+    monkeypatch.setattr(ImageUpdateService, "check", busy)

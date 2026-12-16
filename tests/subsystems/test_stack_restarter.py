@@ -32,6 +32,7 @@ WEB_ID = f"{0xB0001:064x}"
 DB_ID = f"{0xB0002:064x}"
 CACHE_ID = f"{0xB0003:064x}"
 DB_BOX, WEB_BOX = 1, 2
+LATE_BOX = 5
 SETTLE_SECONDS = 5
 EXPECTED_ORDER = [["stop", "db", "web"], ["start", "db", "web"]]
 STACK_RESTARTED = "stack_restarted"
@@ -1087,3 +1088,109 @@ async def test_the_preview_names_what_each_kind_matches_and_a_service_pattern_is
             restarter.rig.access.authoriser,
         )
     assert refused.value.fields["target_selector"] == NOT_SWARM
+
+
+def host_lists(subject: Subject, path: str = "/containers/json") -> int:
+    return len(subject.host.calls("GET", path))
+
+
+async def test_a_run_over_three_compose_stacks_lists_the_host_once(
+    restarter: Subject, record: Path
+) -> None:
+    for number, name in enumerate(("app-one", "app-two", "app-three"), start=1):
+        await seed_stack_row(restarter.rig, ENV_A, name, shop_file(record))
+        project_box(restarter.rig.host, number, name, "web")
+    _, job = await restarter.rule({"kind": "stack_pattern", "patterns": ["app-*"]})
+    before = host_lists(restarter)
+
+    result = await restarter.run(job, dry=True)
+
+    assert counts(result)["would_restart_count"] == 3
+    assert host_lists(restarter) - before == 1
+
+
+async def test_a_run_over_three_swarm_stacks_reads_the_namespaces_once(
+    swarm_restarter: Subject,
+) -> None:
+    for name in ("app-one", "app-two", "app-three"):
+        await seed_swarm_stack(swarm_restarter.rig, name=name)
+        daemon_of(swarm_restarter).add_service(namespaced_service(f"{name}_web", name))
+    _, job = await swarm_restarter.rule({"kind": "stack_pattern", "patterns": ["app-*"]})
+    before = [host_lists(swarm_restarter, path) for path in ("/services", "/configs")]
+
+    result = await swarm_restarter.run(job, dry=True)
+
+    after = [host_lists(swarm_restarter, path) for path in ("/services", "/configs")]
+    assert counts(result)["would_restart_count"] == 3
+    assert [new - old for new, old in zip(after, before, strict=True)] == [1, 1]
+
+
+def joining_late(restarter: Subject, monkeypatch: pytest.MonkeyPatch, *, acted_on: bool) -> None:
+    """Add a container to the stack once the run has planned it, before the stack is locked."""
+    locks = restarter.rig.engine.locks
+    real_hold = locks.hold
+
+    @asynccontextmanager
+    async def hold(key: ObjectKey, holder: LockHolder, *, wait: float = 0.0) -> AsyncIterator[None]:
+        late = project_box(restarter.rig.host, LATE_BOX, SHOP, "web")
+        if acted_on:
+            restarter.suppressions.note(ObjectKey(ENV_A, "container", late.id))
+        async with real_hold(key, holder, wait=wait):
+            yield
+
+    monkeypatch.setattr(locks, "hold", hold)
+
+
+async def test_a_container_added_after_the_listing_is_restarted_with_its_stack(
+    restarter: Subject, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await seed_shop(restarter, record)
+    _, job = await restarter.rule(stack())
+    joining_late(restarter, monkeypatch, acted_on=False)
+
+    result = await restarter.run(job)
+
+    [row] = restarter.events(STACK_RESTARTED)
+    assert (result.outcome, row["result"]) == ("success", "success")
+
+
+async def test_a_container_added_after_the_listing_that_a_user_acted_on_suppresses_the_run(
+    restarter: Subject, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await seed_shop(restarter, record)
+    _, job = await restarter.rule(stack())
+    joining_late(restarter, monkeypatch, acted_on=True)
+
+    result = await restarter.run(job)
+
+    assert (result.outcome, result.reason) == ("skipped", "suppressed")
+    assert read_records(record) == [] and restarter.events() == []
+
+
+async def test_a_stack_sharing_a_network_with_a_restarted_one_is_judged_on_new_rows(
+    restarter: Subject, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number, name in enumerate((ALPHA, SHOP), start=1):
+        await seed_stack_row(restarter.rig, ENV_A, name, shop_file(record))
+        project_box(restarter.rig.host, number, name, "web")
+    boxes = list(restarter.host.boxes.values())
+    for each in boxes:
+        each.endpoints = {"shared": {"NetworkID": "n1"}}
+    shop_box = next(each for each in boxes if each.name.startswith(SHOP))
+    locks = restarter.rig.engine.locks
+    real_hold = locks.hold
+
+    @asynccontextmanager
+    async def stop_shop_after(
+        key: ObjectKey, holder: LockHolder, *, wait: float = 0.0
+    ) -> AsyncIterator[None]:
+        async with real_hold(key, holder, wait=wait):
+            yield
+        shop_box.state = "exited"
+
+    monkeypatch.setattr(locks, "hold", stop_shop_after)
+    _, job = await restarter.rule(stack(ALPHA, SHOP))
+
+    result = await restarter.run(job)
+
+    assert counts(result)["target_outcomes"] == f"{ALPHA}: done, {SHOP}: skipped (not_running)"

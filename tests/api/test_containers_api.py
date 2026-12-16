@@ -6,6 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 import app.docker_engine.resources as resources
+from app.services import recreate_settlement
 from app.services.activity import UserActor
 from app.services.container_recreate import ContainerRecreateService
 from app.services.image_bindings import REBIND_REFUSED, RebindRefused
@@ -565,7 +566,8 @@ RECREATE_REFUSALS: dict[str, tuple[Any, dict[str, Any], int, str]] = {
         lambda host: host.route("POST", f"/containers/{OLD}/stop", Stall()),
         {"expected_name": RECREATED},
         UNAVAILABLE,
-        "The Docker host did not answer in time, so the state of recreate-me is unknown.",
+        "The Docker host did not answer in time, so the state of recreate-me is unknown."
+        f" Left on the host: recreate-me ({OLD}, running).",
     ),
     "unreachable": (
         lambda host: host.route("GET", f"/containers/{OLD}/json", Refuse()),
@@ -577,8 +579,12 @@ RECREATE_REFUSALS: dict[str, tuple[Any, dict[str, Any], int, str]] = {
 
 
 async def test_recreate_maps_every_failure_to_its_status_with_a_product_message(
-    admin_api: AsyncClient, world: World, recreatable: ContainerEngine
+    admin_api: AsyncClient,
+    world: World,
+    recreatable: ContainerEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(recreate_settlement, "SETTLE_READ_SECONDS", 0.0)
     replies = {
         label: await _refused(admin_api, world, recreatable, arrange, body)
         for label, (arrange, body, _, _) in RECREATE_REFUSALS.items()

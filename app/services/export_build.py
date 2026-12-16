@@ -34,10 +34,11 @@ from app.services.export_manifest import (
 from app.services.export_sealing import (
     DEFAULT_COST,
     MAC_BYTES,
+    IntegrityKey,
     SealCost,
     SealedValues,
     new_archive_id,
-    seal,
+    seal_archive,
 )
 from app.services.volume_manifest import VolumeManifest
 
@@ -117,10 +118,14 @@ class ArchiveDocument:
 
 @dataclass(frozen=True, slots=True)
 class PreparedExport:
-    """The manifest and the documents that follow it; volume data is added by the writer."""
+    """The manifest and the documents that follow it; volume data is added by the writer.
+
+    `integrity_key` authenticates the integrity record; None when nothing is sealed.
+    """
 
     manifest: ExportManifest
     documents: tuple[ArchiveDocument, ...]
+    integrity_key: IntegrityKey | None = field(default=None, repr=False)
 
     @property
     def manifest_document(self) -> ArchiveDocument:
@@ -178,9 +183,12 @@ def prepare_export(
         return authenticated_bytes(assemble(unauthenticated.model_copy(update={"mac": _NO_MAC})))
 
     sealed = None
+    key = None
     if mode == "sealed" and passphrase is not None:
-        sealed = seal(secrets, passphrase, archive_id, cost=cost, authenticate=authenticate)
-    return PreparedExport(assemble(sealed), tuple(documents))
+        sealed, key = seal_archive(
+            secrets, passphrase, archive_id, cost=cost, authenticate=authenticate
+        )
+    return PreparedExport(assemble(sealed), tuple(documents), key)
 
 
 def _stack_section(

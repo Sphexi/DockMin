@@ -48,7 +48,7 @@ Running pull and push jobs count toward the limits in [Transfer jobs](Reference-
 |---|---|---|---|
 | References in an update check | 25 | Update check | `Check between 1 and 25 references at once.` |
 | Update-check requests running for each user | 2 | Update check, including the check of dockmin's own image | `You have update checks running. Wait for them to finish.` |
-| Update checks against registries | 4 for the instance, shared by users and `container-updater` runs | Update check | Further references wait up to 10 seconds, then read `busy` |
+| Update checks against registries | 4 for the instance, shared by users and `container-updater` runs | Update check | Users' checks go first and wait up to 10 seconds, then read `busy`. Runs wait within the run's time limit, use at most 3 and get the next free one when they hold none. Automation owners take turns |
 | Registry request time | 5 seconds name lookup, 5 seconds for each connection, 10 seconds for each exchange, 30 seconds in all | Update check | The result is `Unknown` with the connection stage or `timeout` |
 | Tag list of dockmin's own image | 200 tags for each page, 10 pages, 256 KiB for each page | Update check of dockmin's own image | `Newer tags could not be listed:` and the reason; no partial list is shown |
 | Update targets offered | 10, newest first | Update check of dockmin's own image | Older release tags are not offered |

@@ -1,12 +1,14 @@
 """Container recreation through the recreation service over a fake daemon."""
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
 import app.docker_engine.resources as resources
 from app.auth.errors import PermissionDenied, ResourceNotFound
+from app.db.repositories.open_recreate import OpenRecreateRepository
 from app.services import container_provisioning
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
@@ -18,14 +20,23 @@ from app.services.container_provisioning import (
     RecreateFailed,
     RestrictedOptions,
 )
+from app.services.container_recovery import CONFIRM_RESTORED
 from app.services.container_restrictions import OPTION_IDS
+from app.services.critical_sections import ShuttingDown
 from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.resource_controls import ResourceControlService
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD, container_id, control, volume_key
 from tests.auth_support import ADMIN_ID, STANDARD_ID, FakeClock
-from tests.docker_engine.container_engine import ENGINE_TEXT, Box, ContainerEngine, created_id
-from tests.docker_engine.fake_engine import Refuse, Stall
+from tests.docker_engine.container_engine import (
+    CREATED,
+    ENGINE_TEXT,
+    Box,
+    ContainerEngine,
+    created_id,
+    engine_time,
+)
+from tests.docker_engine.fake_engine import Lost, Refuse, Stall
 from tests.environment_support import activity_rows
 from tests.provisioning_support import (
     AUTH,
@@ -36,6 +47,7 @@ from tests.provisioning_support import (
     OLD_ENV,
     VOLUME,
     ResolverStub,
+    SettleClock,
     anonymous_volume_of,
     recreation_with,
     seed_recreatable,
@@ -47,6 +59,7 @@ NEW = created_id(1)
 PARKED = f"web-recreating-{OLD[:12]}"
 GHOST = container_id(0xFE)
 SHORT_WAIT = 0.05
+LONG_WAIT = 3600.0
 NEW_IMAGE_ID = "sha256:" + "d" * 64
 FULL_SEQUENCE = ["stop", "rename", "create", "start", "remove"]
 OLD_KEY = ResourceKey(ENV_A, "container", OLD)
@@ -624,7 +637,7 @@ FAILURES = [
         ["stop"],
         RESTORED,
         "outcome_unknown",
-        {},
+        {"rolled_back": True},
         id="stop-outcome-unknown",
     ),
     pytest.param(
@@ -671,10 +684,10 @@ FAILURES = [
         arrange_create_times_out,
         False,
         RecreateFailed,
-        ["stop", "rename", "create"],
-        UNTOUCHED_PARKED,
+        ["stop", "rename", "create", "rename", "start"],
+        RESTORED,
         "outcome_unknown",
-        {"kept_as": PARKED},
+        {"rolled_back": True},
         id="create-outcome-unknown",
     ),
     pytest.param(
@@ -701,10 +714,10 @@ FAILURES = [
         arrange_start_times_out,
         False,
         RecreateFailed,
-        ["stop", "rename", "create", "start"],
-        UNTOUCHED_PARKED,
+        ["stop", "rename", "create", "start", "remove", "rename", "start"],
+        RESTORED,
         "outcome_unknown",
-        {"kept_as": PARKED},
+        {"rolled_back": True},
         id="start-outcome-unknown",
     ),
 ]
@@ -717,6 +730,7 @@ async def test_a_failure_at_each_step_restores_the_original_or_says_where_it_was
     rig: ContainerRig,
     host: ContainerEngine,
     owned: Box,
+    clock: FakeClock,
     arrange: Any,
     pull: bool,
     error: type[Exception],
@@ -726,9 +740,10 @@ async def test_a_failure_at_each_step_restores_the_original_or_says_where_it_was
     detail: dict[str, Any],
 ) -> None:
     arrange(host)
+    recreation = recreation_with(rig, clock, ResolverStub())
 
     with pytest.raises(error):
-        await rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web", pull=pull)
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web", pull=pull)
 
     assert host.verbs() == verbs
     assert state_of_original(host) == original
@@ -765,16 +780,264 @@ async def test_a_rollback_that_cannot_finish_names_the_container_that_was_kept(
     assert PARKED in str(failed.value)
 
 
-async def test_a_failure_while_the_outcome_is_unknown_is_reported_as_unknown_with_the_kept_name(
-    rig: ContainerRig, host: ContainerEngine, owned: Box
+async def test_a_create_that_arrives_late_under_an_unknown_id_is_named_and_nothing_is_removed(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
 ) -> None:
     arrange_create_times_out(host)
 
+    def arrive(_: int) -> None:
+        host.boxes[GHOST] = Box(GHOST, "web", "created")
+
+    recreation = recreation_with(rig, clock, ResolverStub(), SettleClock(arrive))
+
     with pytest.raises(RecreateFailed) as failed:
-        await rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert (failed.value.outcome_unknown, failed.value.kept_as) == (True, PARKED)
+    assert OLD in str(failed.value) and GHOST not in str(failed.value)
+    assert host.verbs() == ["stop", "rename", "create"]
+    assert state_of_original(host) == (True, PARKED, "exited")
+    [row] = await recreated_rows(rig)
+    assert row["detail"]["recovery"] == "name_taken"
+    left = row["detail"]["containers_left"]
+    assert f"{PARKED} ({OLD}, exited)" in left and f"web ({GHOST}, created)" in left
+    [entry] = await OpenRecreateRepository(rig.db, clock).list_open()
+    assert (entry.container_id, entry.replacement_id) == (OLD, None)
+
+
+async def test_an_unanswered_rollback_step_is_read_again_and_finished(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    arrange_start_fails(host)
+    removal = ("DELETE", f"/containers/{NEW}")
+    host.route(*removal, Stall())
+
+    def answer(_: int) -> None:
+        host._routes.pop(removal, None)
+
+    recreation = recreation_with(rig, clock, ResolverStub(), SettleClock(answer))
+
+    with pytest.raises(RecreateFailed) as failed:
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert failed.value.rolled_back is True
+    assert state_of_original(host) == RESTORED
+    assert set(host.boxes) == {OLD}
+    [waiting] = await OpenRecreateRepository(rig.db, clock).list_open()
+    assert waiting.reported == CONFIRM_RESTORED
+
+
+async def test_an_error_to_the_stop_is_read_again_and_a_late_exit_is_undone(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    arrange_stop_fails(host)
+
+    def exits(nap: int) -> None:
+        host.boxes[OLD].state = "exited" if nap == 1 else host.boxes[OLD].state
+
+    recreation = recreation_with(rig, clock, ResolverStub(), SettleClock(exits))
+
+    with pytest.raises(RecreateFailed) as failed:
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert failed.value.rolled_back is True
+    assert "nothing was changed" not in str(failed.value)
+    assert state_of_original(host) == RESTORED
+    [row] = await recreated_rows(rig)
+    assert (row["detail"]["reason"], row["detail"]["rolled_back"]) == ("engine_rejected", True)
+    [waiting] = await OpenRecreateRepository(rig.db, clock).list_open()
+    assert waiting.reported == CONFIRM_RESTORED
+
+
+LOST_STEPS = [
+    pytest.param("POST", f"/containers/{OLD}/stop", id="stop"),
+    pytest.param("POST", f"/containers/{OLD}/rename", id="rename"),
+    pytest.param("POST", f"/containers/{NEW}/start", id="start"),
+]
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["done", "not-done"])
+@pytest.mark.parametrize(("method", "path"), LOST_STEPS)
+async def test_a_connection_lost_at_a_step_is_read_again_and_the_original_is_back(
+    rig: ContainerRig,
+    host: ContainerEngine,
+    owned: Box,
+    clock: FakeClock,
+    method: str,
+    path: str,
+    applied: bool,
+) -> None:
+    host.route(method, path, Lost(applied))
+    recreation = recreation_with(rig, clock, ResolverStub())
+
+    with pytest.raises(RecreateFailed) as failed:
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert failed.value.rolled_back is True
+    assert state_of_original(host) == RESTORED
+    assert set(host.boxes) == {OLD}
+    [row] = await recreated_rows(rig)
+    assert (row["detail"]["reason"], row["detail"]["rolled_back"]) == ("outcome_unknown", True)
+
+
+async def test_a_connection_lost_after_the_create_names_the_container_that_took_the_name(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    host.route("POST", "/containers/create", Lost())
+    recreation = recreation_with(rig, clock, ResolverStub())
+
+    with pytest.raises(RecreateFailed) as failed:
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
 
     assert failed.value.outcome_unknown is True
-    assert PARKED in str(failed.value)
+    assert state_of_original(host) == (True, PARKED, "exited")
+    [row] = await recreated_rows(rig)
+    assert row["detail"]["recovery"] == "name_taken"
+
+
+async def test_a_connection_lost_after_the_removal_still_says_the_original_is_gone(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    host.route("DELETE", f"/containers/{OLD}", Lost())
+
+    outcome = await rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert (outcome.old_removed, outcome.remove_outcome_unknown, outcome.kept_as) == (
+        True,
+        False,
+        None,
+    )
+    assert await control_of(rig, OLD_KEY) is None
+    assert await OpenRecreateRepository(rig.db, clock).list_open() == []
+
+
+async def test_an_effect_that_comes_after_the_restore_is_found_by_the_later_look(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    host.system_time = engine_time(CREATED + 100)
+    host.route("POST", f"/containers/{OLD}/stop", Lost(applied=False))
+    recreation = recreation_with(rig, clock, ResolverStub())
+    with pytest.raises(RecreateFailed):
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+    too_early = await recreation.settle_left_open(ENV_A)
+    host.boxes[OLD].state = "exited"
+    host.boxes[OLD].finished_at = engine_time(CREATED + 200)
+    clock.advance(timedelta(minutes=5))
+
+    [ended] = await recreation.settle_left_open(ENV_A)
+
+    assert too_early == ()
+    assert ended.finding == "original_stopped_by_other"
+    rows = await recreated_rows(rig)
+    assert [row["detail"].get("recovery") for row in rows] == [None, "original_stopped_by_other"]
+    assert await OpenRecreateRepository(rig.db, clock).list_open() == []
+
+
+async def test_a_later_look_that_finds_what_was_said_writes_no_second_event(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    host.route("POST", f"/containers/{OLD}/stop", Lost())
+    recreation = recreation_with(rig, clock, ResolverStub())
+    with pytest.raises(RecreateFailed):
+        await recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+    waiting = await OpenRecreateRepository(rig.db, clock).list_open()
+    clock.advance(timedelta(minutes=5))
+
+    await recreation.settle_left_open(ENV_A)
+
+    assert len(waiting) == 1
+    assert len(await recreated_rows(rig)) == 1
+    assert await OpenRecreateRepository(rig.db, clock).list_open() == []
+
+
+async def test_a_user_who_stops_the_restored_original_is_not_reported_as_a_late_effect(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    host.route("POST", f"/containers/{OLD}/stop", Lost())
+    recreation = recreation_with(rig, clock, ResolverStub())
+    with pytest.raises(RecreateFailed):
+        await recreation.recreate(ADMIN, ENV_A, OLD, expected_name="web")
+    await rig.services.actions.stop(ADMIN, ENV_A, OLD)
+    clock.advance(timedelta(minutes=5))
+
+    await recreation.settle_left_open(ENV_A)
+
+    assert len(await recreated_rows(rig)) == 1
+    assert host.boxes[OLD].state == "exited"
+    assert await OpenRecreateRepository(rig.db, clock).list_open() == []
+
+
+async def test_the_open_entry_names_the_replacement_while_it_starts_and_is_gone_at_the_end(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    gate = host.hold("start")
+    task = asyncio.ensure_future(
+        rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+    )
+    await gate.entered.wait()
+    entries = OpenRecreateRepository(rig.db, clock)
+
+    [during] = await entries.list_open()
+    gate.release.set()
+    await task
+
+    assert (during.container_id, during.name, during.parked_name) == (OLD, "web", PARKED)
+    assert (during.replacement_id, during.replaced, during.was_live) == (NEW, False, True)
+    assert during.actor_user_id == STANDARD_ID
+    assert await entries.list_open() == []
+
+
+async def test_a_closing_process_waits_for_a_cancelled_recreate_to_reach_its_end(
+    rig: ContainerRig, host: ContainerEngine, owned: Box
+) -> None:
+    gate = host.hold("stop")
+    task = asyncio.ensure_future(
+        rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+    )
+    await gate.entered.wait()
+    rig.engine.sections.refuse_new()
+    task.cancel()
+    draining = asyncio.ensure_future(rig.engine.sections.drain(LONG_WAIT))
+    await asyncio.sleep(0)
+    waited = not draining.done()
+
+    gate.release.set()
+
+    assert await draining == ()
+    assert waited and host.verbs() == FULL_SEQUENCE
+    [row] = await recreated_rows(rig)
+    assert (row["result"], row["detail"]["interrupted"]) == ("success", True)
+
+
+async def test_a_recreate_given_up_at_shutdown_stays_open_for_the_next_start(
+    rig: ContainerRig, host: ContainerEngine, owned: Box, clock: FakeClock
+) -> None:
+    gate = host.hold("start")
+    task = asyncio.ensure_future(
+        rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+    )
+    await gate.entered.wait()
+
+    left = await rig.engine.sections.drain(0.0)
+    [entry] = await OpenRecreateRepository(rig.db, clock).list_open()
+    gate.release.set()
+    await task
+
+    assert set(left) == {"recreate of web"}
+    assert (entry.container_id, entry.replacement_id) == (OLD, NEW)
+
+
+async def test_a_recreate_is_refused_before_it_changes_anything_once_the_process_closes(
+    rig: ContainerRig, host: ContainerEngine, owned: Box
+) -> None:
+    rig.engine.sections.refuse_new()
+
+    with pytest.raises(ShuttingDown):
+        await rig.services.recreation.recreate(STANDARD, ENV_A, OLD, expected_name="web")
+
+    assert host.verbs() == []
+    [row] = await recreated_rows(rig)
+    assert row["detail"]["reason"] == "shutting_down"
 
 
 async def test_an_old_container_that_cannot_be_removed_is_a_success_that_keeps_it_controlled(

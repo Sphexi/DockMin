@@ -24,7 +24,7 @@ from tests.web.html_tree import Page as Document
 
 MACROS = partial_macros()
 MACRO_IDS = [f"{spec.partial}.{spec.name}" for spec in MACROS]
-FIXED_TEXT = frozenset({"stale_network.stale_reason_text"})
+FIXED_TEXT = frozenset({"archive_integrity.integrity_fact", "stale_network.stale_reason_text"})
 ECHOLESS = frozenset({"navigation_counts.navigation_counts", *FIXED_TEXT})
 ECHOING = [
     pytest.param(spec, id=name)
@@ -78,6 +78,10 @@ def stack_logs_view(text: str) -> dict[str, Any]:
     }
 
 
+def unverified_review(text: str) -> dict[str, Any]:
+    return {"integrity": "not_verified", "volume_data_covered": False, "format_version": text}
+
+
 STRUCTURED_ARGUMENTS: dict[str, Callable[[str], dict[str, Any]]] = {
     "stack_logs.stack_logs": lambda text: {"logs": stack_logs_view(text)},
     "back_actions.back_actions": lambda text: {
@@ -94,6 +98,11 @@ STRUCTURED_ARGUMENTS: dict[str, Callable[[str], dict[str, Any]]] = {
     },
     "object_links.user_link": lambda text: {"user_id": 1, "username": text},
     "object_links.environment_link": lambda text: {"environment_id": 1, "name": text},
+    "archive_integrity.integrity_fact": lambda text: {"review": unverified_review(text)},
+    "archive_integrity.integrity_alerts": lambda text: {
+        "review": unverified_review(text),
+        "contents": text,
+    },
     "joiners.joiner_notice": lambda text: {
         "joiners": [SimpleNamespace(container_id="a" * 64, short_id=text, name=text)],
         "refused": [SimpleNamespace(name=text)],

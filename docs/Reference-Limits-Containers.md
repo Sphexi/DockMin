@@ -74,6 +74,18 @@ Engine reply limits for the container list and container detail are on [Engine r
 | Wait budget of one restart | 90 seconds for a request, batch or API call; 600 seconds for an automation run | Restart | Containers still waiting are not restarted |
 | Wait for the container a joiner follows | 90 seconds for a web request or API call; 600 seconds for an automation run | Recreate | The joiner is not changed |
 
+## Interrupted recreates
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+| Reading a host after a step it did not answer | 60 seconds, every 2 seconds | Recreate, a start of dockmin | Nothing more is changed. The containers left are named in the activity log |
+| Confirming a step of the recovery | At least 15 seconds | Recreate, a start of dockmin | As above |
+| Trying an open recreate again | Every 5 minutes, for reachable environments | Recreate | It is tried again |
+| One more look after a step that got no answer | The stop timeout plus 2 minutes after the recreate began | Recreate | A changed state is reported |
+| A stop by hand taken for the recreate's own | The stop timeout plus 10 seconds after it | A start of dockmin, every 5 minutes | The original is started again |
+| Age of a recreate that is still put back later | 6 days | Recreate | It is reported and left |
+| Recreates settled in one pass | 500, in 8 environments at once | Recreate | The rest wait for the next pass |
+
 ## Terminals
 
 |Limit|Value|Applies to|What happens at the limit|

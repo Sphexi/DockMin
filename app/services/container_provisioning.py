@@ -1,9 +1,11 @@
 """Errors, verification policy and the shared steps of container creation and recreation."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from functools import partial
 from typing import Any, Final, Literal, Protocol
 
@@ -15,6 +17,7 @@ from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import Environment
+from app.db.repositories.open_recreate import OpenRecreate
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import (
@@ -51,6 +54,7 @@ from app.services.container_spec import (
     row_slots,
     to_engine_body,
 )
+from app.services.critical_sections import CriticalSections
 from app.services.host_objects import in_transaction
 from app.services.image_bindings import ImageBindingService
 from app.services.object_inspector import (
@@ -63,6 +67,7 @@ from app.services.object_inspector import (
 )
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
 from app.services.pull_credentials import CredentialChoice, PullCredentialResolver, PullCredentials
+from app.services.recreate_settlement import MonotonicClock
 from app.services.resource_controls import ResourceControlService
 
 __all__ = [
@@ -282,9 +287,9 @@ class RecreateFailed(ProductError):
     """A recreate did not complete.
 
     rolled_back is true when the original container was restored; outcome_unknown when a call
-    timed out and the state of the host is not known. kept_as is the name the original container
-    was left under when restoring it failed, and rollback_step the part of the restore that
-    failed. stage is the step that failed and
+    timed out and the host did not show a state that could be restored. kept_as is the name the
+    original container was left under when restoring it failed, and rollback_step the part of the
+    restore that failed, None when the state allowed no step. stage is the step that failed and
     failed_container_id the new container that was removed, when one had been created;
     verify_failure names why verification failed. engine_detail is the Engine's scrubbed text
     for a page shown to an administrator; it is never logged or recorded. settled_late is set
@@ -414,6 +419,7 @@ class CreateRun:
     start_failed: bool = False
     volumes: tuple[VolumeClaim, ...] = ()
     volumes_preexisting: int = 0
+    written: bool = False
 
 
 @dataclass(slots=True)
@@ -436,6 +442,9 @@ class RecreateRun:
     image_changed: bool = False
     verified: bool | None = None
     rollback_step: RollbackStep | None = None
+    entry: OpenRecreate | None = None
+    host_offset: timedelta | None = None
+    unsure: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,8 +546,12 @@ class ProvisioningBase:
         bindings: ImageBindingService | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         self_identity: SelfIdentitySource | None = None,
+        sections: CriticalSections | None = None,
+        monotonic: MonotonicClock = time.monotonic,
     ) -> None:
         self._sleep = sleep
+        self._monotonic = monotonic
+        self._sections = sections or CriticalSections()
         self._self_identity = self_identity or no_identity
         self._db = db
         self._database = database
@@ -551,7 +564,7 @@ class ProvisioningBase:
         self._clock = clock
         self._credentials = credentials
         self._bindings = bindings
-        self._background: set[asyncio.Future[None]] = set()
+        self._background: set[asyncio.Future[object]] = set()
 
     async def _prepare(
         self,
@@ -1059,6 +1072,21 @@ class ProvisioningBase:
                     raise
                 current.uncancel()
 
+    def _track_sequence(
+        self,
+        task: asyncio.Future[Any],
+        run: CreateRun | RecreateRun,
+        label: str,
+        key: object = None,
+    ) -> None:
+        """Keep the process open for the sequence, which a closing process stops while it pulls."""
+
+        def stop_pull() -> None:
+            if run.pulling:
+                task.cancel()
+
+        self._sections.track(task, label, stop_pull, key)
+
     def _pull_stopped(self, run: CreateRun | RecreateRun, outcome: str) -> Failure:
         """Return the failure of a stopped pull: cancelled by the starter, else interrupted."""
         if run.feed is not None and run.feed.cancel_requested:
@@ -1069,9 +1097,10 @@ class ProvisioningBase:
             "interrupted", f"The request was interrupted before the container was {outcome}."
         )
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, work: Coroutine[Any, Any, object], key: object = None) -> None:
         future = asyncio.ensure_future(work)
         self._background.add(future)
+        self._sections.track(future, "late result of a create or recreate", key=key)
         future.add_done_callback(self._background.discard)
 
     def _fresh_controls(self, db: Session, recorder: ActivityRecorder) -> ResourceControlService:
@@ -1239,8 +1268,31 @@ class ProvisioningBase:
         failure: Failure | None,
         control: ControlStep | None,
         then: Callable[[ActivityRecorder], Awaitable[None]] | None = None,
-    ) -> None:
-        user = actor_of(actor)
+    ) -> bool:
+        """Write the row of an operation its caller no longer waits for; False when it failed."""
+        return await self._write_apart(
+            actor_of(actor),
+            action=action,
+            environment_id=environment_id,
+            target_id=target_id,
+            detail=detail,
+            failure=failure,
+            control=control,
+            then=then,
+        )
+
+    async def _write_apart(
+        self,
+        user: Actor,
+        *,
+        action: str,
+        environment_id: int,
+        target_id: str | None,
+        detail: dict[str, DetailValue],
+        failure: Failure | None,
+        control: ControlStep | None,
+        then: Callable[[ActivityRecorder], Awaitable[None]] | None = None,
+    ) -> bool:
         try:
             async with self._database.session() as db:
                 recorder = ActivityRecorder(db, self._clock)
@@ -1255,7 +1307,7 @@ class ProvisioningBase:
                 extra={
                     "action": action,
                     "result": "failure" if failure else "success",
-                    "actor_user_id": actor.user_id if isinstance(actor, Principal) else None,
+                    "actor_user_id": user.user_id if isinstance(user, UserActor) else None,
                     "target_type": "container",
                     "target_id": target_id,
                     "environment_id": environment_id,
@@ -1264,6 +1316,8 @@ class ProvisioningBase:
                 },
                 exc_info=error,
             )
+            return False
+        return True
 
     async def _run_after_interrupted(
         self,

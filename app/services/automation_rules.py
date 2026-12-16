@@ -2,9 +2,10 @@
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Final
 
 from pydantic import ValidationError
@@ -81,6 +82,7 @@ from app.services.restart_holds import (
     rule_holds,
 )
 from app.services.stack_document import SWARM_STACK_NAME
+from app.services.updater_holds import release_rollbacks
 from app.services.webhooks import WEBHOOK_SUBSYSTEM, IssuedWebhook, WebhookView, issue_token
 from app.subsystems.activity_log_exporter import NAME as EXPORTER
 from app.subsystems.activity_log_exporter import ExportRelease, export_release
@@ -346,7 +348,7 @@ class AutomationRuleService:
         subsystems: HandlerRegistry,
         activity: ActivityRecorder,
         clock: Clock,
-        wake: Callable[[], None],
+        wake: Callable[[Iterable[int]], None],
         job_service: JobService,
         containers: ContainerService | None = None,
     ) -> None:
@@ -806,7 +808,7 @@ class AutomationRuleService:
         schedule = _check_schedule(handler, schedule_kind, schedule_expression, time_zone)
         policy = _check_overrun(handler, overrun_policy)
         await self._authorise_write(actor, handler, environment_id, selector, canonical)
-        with after_commit(self._db, self._wake):
+        with after_commit(self._db, partial(self._wake, ())):
             async with self._db.transaction():
                 await self._require_target(subsystem, canonical)
                 if await self._rules.count_for_owner(actor.user_id) >= MAX_RULES_PER_OWNER:
@@ -1006,7 +1008,8 @@ class AutomationRuleService:
         schedule = _check_schedule(handler, schedule_kind, schedule_expression, time_zone)
         policy = _check_overrun(handler, overrun_policy)
         await self._authorise_write(actor, handler, rule.environment_id, selector, canonical)
-        with after_commit(self._db, self._wake):
+        rescheduled: list[int] = []
+        with after_commit(self._db, partial(self._wake, rescheduled)):
             async with self._db.transaction():
                 rule = await self._visible(actor, rule_id)
                 await self._require_target(rule.subsystem, canonical)
@@ -1030,6 +1033,8 @@ class AutomationRuleService:
                 if not any(changes.values()):
                     current_audit().unchanged()
                     return rule
+                if any(changed for key, changed in changes.items() if key != "name_changed"):
+                    rescheduled.append(job.id)
                 try:
                     await self._rules.update(
                         rule_id, name=clean_name, target_selector=selector, parameters=canonical
@@ -1042,6 +1047,9 @@ class AutomationRuleService:
                     and not _prunes(canonical)
                 ):
                     await ReplacedImageRepository(self._db, self._clock).delete_for_rule(rule_id)
+                await release_rollbacks(
+                    self._db, self._clock, rule, _normalised(handler, rule.parameters), canonical
+                )
                 disables = rule.is_enabled and (
                     changes["target_changed"]
                     or changes["parameters_changed"]
@@ -1162,7 +1170,8 @@ class AutomationRuleService:
         audit.detail["name"] = rule.name
         if enabled:
             await self.authorise_write(actor, rule)
-        with after_commit(self._db, self._wake):
+        rescheduled: list[int] = []
+        with after_commit(self._db, partial(self._wake, rescheduled)):
             async with self._db.transaction():
                 rule = await self._visible(actor, rule_id)
                 if (
@@ -1184,6 +1193,7 @@ class AutomationRuleService:
                 if rule.is_enabled == enabled and not reenable:
                     audit.unchanged()
                     return
+                rescheduled.append(job.id)
                 if rule.is_enabled != enabled:
                     await self._rules.set_enabled(rule_id, enabled)
                 now_enabled = replace(rule, is_enabled=enabled)
@@ -1212,7 +1222,8 @@ class AutomationRuleService:
         current_audit().detail["name"] = rule.name
         if duration is None:
             await self.authorise_write(actor, rule)
-        with after_commit(self._db, self._wake):
+        rescheduled: list[int] = []
+        with after_commit(self._db, partial(self._wake, rescheduled)):
             async with self._db.transaction():
                 rule = await self._visible(actor, rule_id)
                 if length is None and rule.paused_until is None:
@@ -1220,6 +1231,7 @@ class AutomationRuleService:
                     return
                 until = None if length is None else format_timestamp(self._clock() + length)
                 job = await self._job_of(rule)
+                rescheduled.append(job.id)
                 await self._rules.set_paused(rule_id, until)
                 await self._jobs.set_next_run(
                     job.id, await self._next_run(job, replace(rule, paused_until=until))
@@ -1262,7 +1274,8 @@ class AutomationRuleService:
         self, actor: Principal, rule_id: int, *, environment_id: int | None, expected_name: str
     ) -> None:
         audit = current_audit()
-        with after_commit(self._db, self._wake):
+        deleted: list[int] = []
+        with after_commit(self._db, partial(self._wake, deleted)):
             async with self._db.transaction():
                 rule = await self._visible(actor, rule_id)
                 if rule.name != expected_name:
@@ -1274,6 +1287,7 @@ class AutomationRuleService:
                     raise RuleBusy
                 runs = await self._runs.count_for_job(job.id)
                 await self._rules.delete(rule_id)
+                deleted.append(job.id)
                 audit.detail.update(
                     subsystem=rule.subsystem, name=rule.name, job_id=job.id, runs_deleted=runs
                 )

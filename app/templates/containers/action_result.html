@@ -32,7 +32,8 @@
 </section>
 {% endif %}
 {% else %}
-{% call page_header(action_label(action) ~ " did not run", "The action was not carried out.") %}
+{% if unknown %}{% set title, subtitle = action_label(action) ~ ": outcome unknown", "Docker did not confirm the action. Check the container." %}{% else %}{% set title, subtitle = action_label(action) ~ " did not run", "The action was not carried out." %}{% endif %}
+{% call page_header(title, subtitle) %}
 <a class="btn" href="{{ list_href }}">Back to containers</a>
 {% endcall %}
 {% if busy is not none %}

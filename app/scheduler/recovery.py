@@ -2,17 +2,20 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 
-from app.db.engine import Database, retry_busy
-from app.db.repositories.automation_rule import AutomationRuleRepository
+from app.db.engine import Database, Session, retry_busy
+from app.db.repositories.automation_rule import AutomationRule, AutomationRuleRepository
 from app.db.repositories.clocked import Clock
 from app.db.repositories.job_run import JobRun, JobRunRepository
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.db.repositories.scheduled_job import ScheduledJobRepository
+from app.db.repositories.scheduled_job import ScheduledJob, ScheduledJobRepository
 from app.logging import get_logger
 from app.scheduler.events import rule_detail
-from app.scheduler.gates import next_run_text
+from app.scheduler.gates import job_gates, next_run_text
+from app.scheduler.policy import gates_open
 from app.scheduler.registry import HandlerRegistry
+from app.scheduler.schedules import ScheduleInvalid
 from app.services.activity import ActivityRecorder, SubsystemActor
 
 logger = get_logger(__name__)
@@ -176,12 +179,82 @@ async def _reconcile_gates(
                     continue
                 if job.next_run_at is None:
                     rule = None if job.rule_id is None else await rules.get(job.rule_id)
-                    following = next_run_text(
-                        job, rule, subsystem_enabled=True, available=True, now=clock()
-                    )
+                    following = _next_fire(job, rule, clock)
                     if following is not None:
                         await jobs.set_next_run(job.id, following)
                         revived += 1
     for name in sorted(unavailable):
         logger.warning("scheduler_subsystem_unavailable", extra={"subsystem": name})
     return closed, revived
+
+
+def _next_fire(job: ScheduledJob, rule: AutomationRule | None, clock: Clock) -> str | None:
+    try:
+        return next_run_text(job, rule, subsystem_enabled=True, available=True, now=clock())
+    except ScheduleInvalid:
+        return None
+
+
+async def rearm_unscheduled(
+    database: Database,
+    handlers: HandlerRegistry,
+    *,
+    clock: Clock,
+    subsystem_enabled: Callable[[str], Awaitable[bool]],
+) -> int:
+    """Give each enabled job without a next fire one, if every gate is open now; return how many.
+
+    A job whose schedule cannot be evaluated or has no further fire stays as it is, and so does a
+    job that runs on call.
+    """
+    rearmed = 0
+    async with database.session() as db:
+        after = 0
+        while ids := await retry_busy(
+            partial(ScheduledJobRepository(db, clock).unscheduled_ids, after, limit=MAX_PAGE_SIZE)
+        ):
+            after = ids[-1]
+            for job_id in ids:
+                try:
+                    if await retry_busy(
+                        partial(_rearm, db, handlers, clock, subsystem_enabled, job_id)
+                    ):
+                        rearmed += 1
+                        logger.info("scheduler_job_rearmed", extra={"job_id": job_id})
+                except Exception as error:
+                    logger.error(
+                        "scheduler_job_rearm_failed",
+                        extra={"job_id": job_id, "error": type(error).__name__},
+                        exc_info=error,
+                    )
+    return rearmed
+
+
+async def _rearm(
+    db: Session,
+    handlers: HandlerRegistry,
+    clock: Clock,
+    subsystem_enabled: Callable[[str], Awaitable[bool]],
+    job_id: int,
+) -> bool:
+    jobs = ScheduledJobRepository(db, clock)
+    async with db.transaction():
+        job = await jobs.get(job_id)
+        if job is None or not job.is_enabled or job.next_run_at is not None:
+            return False
+        rule = None
+        if job.rule_id is not None:
+            rule = await AutomationRuleRepository(db, clock).get(job.rule_id)
+            if rule is None:
+                return False
+        gates = job_gates(
+            job,
+            rule,
+            subsystem_enabled=await subsystem_enabled(job.subsystem),
+            available=handlers.get(job.subsystem) is not None,
+        )
+        following = _next_fire(job, rule, clock) if gates_open(gates, clock()) else None
+        if following is None:
+            return False
+        await jobs.set_next_run(job_id, following)
+    return True

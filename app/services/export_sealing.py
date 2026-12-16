@@ -39,6 +39,8 @@ _AAD_PREFIX: Final = b"dockmin/export-seal/1"
 _ENCRYPTION_INFO: Final = b"dockmin/export-seal/1 aes-256-gcm"
 _AUTHENTICATION_INFO: Final = b"dockmin/export-seal/1 hmac-sha256"
 _MAC_PREFIX: Final = b"dockmin/export-mac/1\0"
+_INTEGRITY_INFO: Final = b"dockmin/export-integrity/2 hmac-sha256"
+_INTEGRITY_PREFIX: Final = b"dockmin/export-integrity/2\0"
 _ARCHIVE_ID: Final = re.compile(r"[0-9a-f]{32}")
 _BASE64: Final = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _FAILURE: Final = "The sealed values could not be opened."
@@ -136,6 +138,30 @@ class SealedValues(BaseModel):
         return records
 
 
+class IntegrityKey:
+    """The key of an archive's integrity record; it opens no value and is kept out of the repr."""
+
+    __slots__ = ("_key",)
+
+    def __init__(self, key: bytes) -> None:
+        self._key = key
+
+    def mac(self, authenticated: bytes) -> str:
+        """Return the base64 HMAC-SHA256 of the record's authenticated bytes."""
+        return base64.b64encode(self._digest(authenticated)).decode("ascii")
+
+    def matches(self, mac: str | None, authenticated: bytes) -> bool:
+        """Report, in constant time, whether `mac` is the one this key gives for the bytes."""
+        try:
+            recorded = _decode(mac) if mac is not None else b""
+        except ValueError:
+            return False
+        return hmac.compare_digest(recorded, self._digest(authenticated))
+
+    def _digest(self, authenticated: bytes) -> bytes:
+        return hmac.digest(self._key, _INTEGRITY_PREFIX + authenticated, "sha256")
+
+
 def new_archive_id() -> str:
     """Return a random archive id: 32 lowercase hexadecimal characters."""
     return os.urandom(ARCHIVE_ID_BYTES).hex()
@@ -175,6 +201,31 @@ def seal(
     it with `asyncio.to_thread`. ValidationFailed for a passphrase outside the length bounds,
     ValueError for a malformed archive id, name or cost.
     """
+    return _seal(values, passphrase, archive_id, cost, authenticate)[0]
+
+
+def seal_archive(
+    values: Mapping[str, bytes],
+    passphrase: str,
+    archive_id: str,
+    *,
+    cost: SealCost = DEFAULT_COST,
+    authenticate: Callable[[SealedValues], bytes],
+) -> tuple[SealedValues, IntegrityKey]:
+    """Seal as `seal` does with a MAC, and return the key for the archive's integrity record."""
+    sealed, keys = _seal(values, passphrase, archive_id, cost, authenticate)
+    if keys is None:
+        raise RuntimeError("an authenticated archive always derives its keys")
+    return sealed, IntegrityKey(keys.integrity)
+
+
+def _seal(
+    values: Mapping[str, bytes],
+    passphrase: str,
+    archive_id: str,
+    cost: SealCost,
+    authenticate: Callable[[SealedValues], bytes] | None,
+) -> "tuple[SealedValues, _Keys | None]":
     check_passphrase(passphrase)
     if not is_valid_archive_id(archive_id):
         raise ValueError("archive_id must be 32 lowercase hexadecimal characters")
@@ -213,9 +264,9 @@ def seal(
             )
     sealed = SealedValues(cipher="aes-256-gcm", kdf=parameters, records=records)
     if keys is None or authenticate is None:
-        return sealed
+        return sealed, keys
     mac = _mac(keys.authentication, authenticate(sealed))
-    return sealed.model_copy(update={"mac": base64.b64encode(mac).decode("ascii")})
+    return sealed.model_copy(update={"mac": base64.b64encode(mac).decode("ascii")}), keys
 
 
 def open_sealed(
@@ -234,6 +285,26 @@ def open_sealed(
     record that was altered, renamed or taken from another archive, a manifest that does not
     match its MAC, or a name that is not in `sealed`; the error says nothing of which.
     """
+    return _open(sealed, passphrase, archive_id, names, authenticated)[0]
+
+
+def open_archive(
+    sealed: SealedValues, passphrase: str, archive_id: str, authenticated: bytes
+) -> tuple[dict[str, bytes], IntegrityKey]:
+    """Open every record as `open_sealed` does, and return the integrity record's key too."""
+    opened, keys = _open(sealed, passphrase, archive_id, None, authenticated)
+    if keys is None:
+        raise RuntimeError("an authenticated archive always derives its keys")
+    return opened, IntegrityKey(keys.integrity)
+
+
+def _open(
+    sealed: SealedValues,
+    passphrase: str,
+    archive_id: str,
+    names: Collection[str] | None,
+    authenticated: bytes | None,
+) -> "tuple[dict[str, bytes], _Keys | None]":
     material = unicodedata.normalize("NFKC", passphrase)
     if len(material) > PASSPHRASE_MAX_CHARS or not is_valid_archive_id(archive_id):
         raise SealError
@@ -242,7 +313,7 @@ def open_sealed(
     if any(name not in by_name for name in wanted):
         raise SealError
     if not wanted and authenticated is None:
-        return {}
+        return {}, None
     keys = _derive(material, sealed.kdf, _decode(sealed.kdf.salt))
     if authenticated is not None:
         _check_mac(sealed, keys, authenticated)
@@ -256,7 +327,7 @@ def open_sealed(
             )
         except (InvalidTag, ValueError):
             raise SealError from None
-    return opened
+    return opened, keys
 
 
 def verify_sealed(
@@ -273,6 +344,7 @@ def verify_sealed(
 class _Keys:
     encryption: bytes = field(repr=False)
     authentication: bytes = field(repr=False)
+    integrity: bytes = field(repr=False)
 
 
 def _derive(material: str, parameters: KdfParameters, salt: bytes) -> _Keys:
@@ -283,7 +355,11 @@ def _derive(material: str, parameters: KdfParameters, salt: bytes) -> _Keys:
         lanes=parameters.lanes,
         memory_cost=parameters.memory_kib,
     ).derive(material.encode("utf-8"))
-    return _Keys(_expand(root, _ENCRYPTION_INFO), _expand(root, _AUTHENTICATION_INFO))
+    return _Keys(
+        _expand(root, _ENCRYPTION_INFO),
+        _expand(root, _AUTHENTICATION_INFO),
+        _expand(root, _INTEGRITY_INFO),
+    )
 
 
 def _expand(root: bytes, info: bytes) -> bytes:

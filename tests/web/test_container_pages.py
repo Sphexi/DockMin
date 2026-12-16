@@ -30,7 +30,7 @@ from tests.container_support import (
     plant_control,
 )
 from tests.docker_engine.container_engine import ENGINE_TEXT, ContainerEngine
-from tests.docker_engine.fake_engine import Refuse, Reply, json_reply
+from tests.docker_engine.fake_engine import Refuse, Reply, Stall, json_reply
 from tests.web.access_panel_support import (
     CONFLICT,
     PanelRoutes,
@@ -950,3 +950,17 @@ async def test_a_restart_posted_with_its_reviewed_joiners_leaves_one_that_appear
     restarts = [c.path for c in container_host.calls("POST") if c.path.endswith("/restart")]
     assert late not in "".join(restarts)
     assert "latecomer" in batch.text and "Not restarted" in batch.text
+
+
+async def test_a_stop_docker_never_confirmed_is_shown_as_unknown_not_as_not_carried_out(
+    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    container_host.route("POST", f"/containers/{WEB}/stop", Stall())
+
+    page = await admin_client.post(
+        f"{containers(world)}/{WEB}/actions/stop", data=csrf_form(admin_client)
+    )
+
+    assert page.status_code == 503
+    assert "Stop: outcome unknown" in page.text
+    assert "was not carried out" not in page.text

@@ -61,7 +61,7 @@ Types raised by user actions and sign-ins, by successful automation runs, and by
 - A failed delivery never raises a notification.
 - A disabled channel is queued nothing.
 - A failed rollback has result `failure` and, in the webhook body, the label `Update rollback failed` or `Webhook deployment rollback failed`.
-- `job_unscheduled` for the job of `notification-sender` itself is delivered once that job runs again, after a restart.
+- `job_unscheduled` for the job of `notification-sender` itself is delivered once that job runs again, after the next hourly [housekeeping](Administration-Jobs-Runs#housekeeping) or a restart.
 
 ## Containers restarted by an automation
 

@@ -72,7 +72,7 @@ A run that exceeds its limit is cancelled and recorded `failure`, reason `deadli
 | Event | Behaviour |
 |---|---|
 | While running | The scheduler stamps every running run every 30 s |
-| Orderly shutdown | The scheduler stops first. Every running run is cancelled and recorded `interrupted`, reason `shutdown`. Waits up to 10 s in total |
+| Orderly shutdown | Every running run is cancelled and recorded `interrupted`, reason `shutdown`, within 10 s. A recreate or stack operation of the run is then waited for ([Time allowed for a stop](Reference-Deployment-Startup#time-allowed-for-a-stop)) |
 | A run not recorded within that time, or a crash | Recorded `interrupted`, reason `process_stopped`, at the next start. The message names the last heartbeat |
 
 At every start, in this order:
@@ -168,15 +168,16 @@ An enable that finds the job already enabled records nothing. The confirmation p
 
 ## Housekeeping
 
-One pass runs at start and then at the top of each hour (UTC), inside the scheduler's loop. It has two steps, in this order.
+One pass runs at start and then at the top of each hour (UTC), inside the scheduler's loop. It has three steps, in this order.
 
 | Step | Work | Failure |
 |---|---|---|
-| 1 | Prunes finished runs ([Run history](#run-history)) | Logged as `run_pruning_failed`. Step 2 still runs |
-| 2 | Applies activity retention, only when `DOCKMIN_ACTIVITY_RETENTION_DAYS` is set ([Set retention](Administration-Activity-Retention-and-Export#set-retention)) | Logged as `retention_failed`. The next pass retries |
+| 1 | Gives an enabled job without a next run one, when every gate is open and its schedule has a further fire time ([States](Administration-Jobs#states)) | Logged as `scheduler_job_rearm_failed` or `job_rearm_failed`. Step 2 still runs |
+| 2 | Prunes finished runs ([Run history](#run-history)) | Logged as `run_pruning_failed`. Step 3 still runs |
+| 3 | Applies activity retention, only when `DOCKMIN_ACTIVITY_RETENTION_DAYS` is set ([Set retention](Administration-Activity-Retention-and-Export#set-retention)) | Logged as `retention_failed`. The next pass retries |
 
 - No job is claimed while a pass runs. Retention is bounded to 20 batches a pass.
-- The pass logs `scheduler_housekeeping` when it removed runs or events ([Application log lines](Reference-Log-Format#application-log-lines)).
+- The pass logs `scheduler_housekeeping` when it removed runs or events or scheduled a job again ([Application log lines](Reference-Log-Format#application-log-lines)).
 - Retention removes events as the actor `activity-log-pruner` ([Subsystems](Reference-Subsystems#registered-subsystems)). Each batch that removes events writes one `activity_log_pruned` event.
 
 ## Object locks

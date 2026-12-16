@@ -169,8 +169,10 @@ class Session:
         executor: Executor | None = None,
         shared: dict[type, Any] | None = None,
         write_gate: WriteGate | None = None,
+        release: Callable[[sqlite3.Connection], None] | None = None,
     ) -> None:
         self._connection = connection
+        self._release = release
         self._executor = executor
         self.shared: dict[type, Any] = {} if shared is None else shared
         self._write_gate = write_gate or WriteGate(DEFAULT_BUSY_TIMEOUT_MS / 1000)
@@ -328,12 +330,23 @@ class Session:
 
     async def close(self) -> None:
         """Close the connection, discarding any open transaction."""
-        await self._run(lambda connection: connection.close())
+
+        def work(connection: sqlite3.Connection) -> None:
+            connection.close()
+            if self._release is not None:
+                self._release(connection)
+
+        # A closed database has closed the connection already.
+        with suppress(DatabaseClosed):
+            await self._run(work)
 
     async def _finish(self, statement: str) -> None:
         async def work() -> None:
             try:
                 await self._run(lambda connection: connection.execute(statement))
+            except DatabaseClosed:
+                if statement != "ROLLBACK":
+                    raise
             finally:
                 self._in_transaction = False
 
@@ -349,7 +362,7 @@ class Session:
                 await begin
             if begin.cancelled() or begin.exception() is not None:
                 return
-            with suppress(sqlite3.Error):
+            with suppress(sqlite3.Error, DatabaseClosed):
                 await self._run(lambda connection: connection.execute("ROLLBACK"))
 
         await asyncio.shield(work())
@@ -358,7 +371,7 @@ class Session:
         async def work() -> None:
             # SQLite keeps the transaction open when COMMIT reports BUSY, and it would otherwise
             # swallow the next statement that expects to autocommit.
-            with suppress(sqlite3.Error):
+            with suppress(sqlite3.Error, DatabaseClosed):
                 await self._run(lambda connection: connection.execute("ROLLBACK"))
 
         await asyncio.shield(work())
@@ -375,7 +388,15 @@ class Session:
                 return work(self._connection)
 
         context = contextvars.copy_context()
-        return await asyncio.get_running_loop().run_in_executor(self._executor, context.run, locked)
+        loop = asyncio.get_running_loop()
+        try:
+            running = loop.run_in_executor(self._executor, context.run, locked)
+        except RuntimeError:
+            # A shut-down executor refuses new work with a bare RuntimeError.
+            if self._executor is None:
+                raise
+            raise DatabaseClosed("the database has been closed") from None
+        return await running
 
 
 class Database:
@@ -409,6 +430,7 @@ class Database:
         self._lock = threading.Lock()
         self._create_lock = threading.Lock()
         self._write_gate = WriteGate(busy_timeout_ms / 1000)
+        self._open_connections: set[sqlite3.Connection] = set()
 
     @property
     def closed(self) -> bool:
@@ -431,10 +453,11 @@ class Database:
             return self._executor
 
     async def aclose(self) -> None:
-        """Refuse every later session and connection, then stop the worker threads.
+        """Refuse every later session, stop the worker threads and close every open session.
 
-        Queued statements finish first; sessions already open must be closed by their owners, and
-        before this call when the WAL files are to be gone once it returns.
+        Queued statements finish first. A transaction still open is rolled back, so once this
+        returns nothing of this database holds a lock on the file; what its owner asks of it later
+        raises DatabaseClosed.
         """
         with self._lock:
             self._closed = True
@@ -444,6 +467,12 @@ class Database:
     def _shut_down(self, executor: ThreadPoolExecutor | None) -> None:
         if executor is not None:
             executor.shutdown(wait=True)
+        with self._lock:
+            left, self._open_connections = self._open_connections, set()
+        for connection in left:
+            connection.close()
+        if left:
+            logger.warning("database_sessions_abandoned", extra={"count": len(left)})
         with self._anchor_lock:
             anchor, self._anchor = self._anchor, None
         if anchor is not None:
@@ -477,9 +506,15 @@ class Database:
 
     def _connect_session(self) -> sqlite3.Connection:
         connection = self.connect()
+        with self._lock:
+            self._open_connections |= {connection}
         if self._keep_wal:
             self._hold_anchor()
         return connection
+
+    def _released(self, connection: sqlite3.Connection) -> None:
+        with self._lock:
+            self._open_connections -= {connection}
 
     def _hold_anchor(self) -> None:
         with self._anchor_lock:
@@ -511,7 +546,7 @@ class Database:
             if self._closed:
                 raise DatabaseClosed("the database has been closed") from None
             raise
-        session = Session(connection, executor, self.shared, self._write_gate)
+        session = Session(connection, executor, self.shared, self._write_gate, self._released)
         try:
             yield session
         finally:

@@ -54,6 +54,13 @@ class Stall:
 
 
 @dataclass(frozen=True, slots=True)
+class Lost:
+    """Carry the request out, or not, then drop the connection before any answer. Used once."""
+
+    applied: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class Refuse:
     """Refuse the connection."""
 
@@ -85,7 +92,7 @@ class Stream:
         self.closed = 0
 
 
-type Behaviour = Reply | Disconnect | Stall | Refuse | Stream
+type Behaviour = Reply | Disconnect | Lost | Stall | Refuse | Stream
 
 
 def json_reply(payload: Any, status: int = 200) -> Reply:
@@ -145,6 +152,10 @@ class FakeEngine:
     def route(self, method: str, path: str, *behaviours: Behaviour) -> None:
         """Script a route; each request takes the next behaviour and the last one repeats."""
         self._routes[(method, path)] = deque(behaviours)
+
+    def forget_route(self, method: str, path: str) -> None:
+        """Remove a scripted route, so the engine's own handling answers again."""
+        self._routes.pop((method, path), None)
 
     def calls(self, method: str | None = None, path: str | None = None) -> list[RecordedRequest]:
         """Return the recorded requests, optionally filtered."""
@@ -232,6 +243,13 @@ class FakeEngineTransport(httpx.AsyncBaseTransport):
             case Stall():
                 engine.take(request.method, path)
                 self._stall(request)
+            case Lost(applied=applied):
+                engine.forget_route(request.method, path)
+                if applied:
+                    await self._through_asgi(request)
+                raise httpx.RemoteProtocolError(
+                    "Server disconnected without sending a response.", request=request
+                )
             case Stream():
                 stream = engine.take(request.method, path)
                 assert isinstance(stream, Stream)

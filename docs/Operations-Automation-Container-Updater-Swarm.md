@@ -29,7 +29,7 @@ A Swarm service target, or each service of a Swarm stack target.
 | `Up to date` | Counted `up_to_date` | Counted `up_to_date` |
 | `Pinned` | Skipped, `pinned` | Skipped, `pinned` |
 | `Unknown` with a credential or address reason | Failed object, reason `credential_mismatch`, `credential_unavailable`, `authentication_required` or `private_address` | [Refused](Operations-Automation-Container-Updater-Holds-and-Cleanup#refusals-and-holds) |
-| `Unknown` with `no_local_digest` | Counted `unknown` | Counted `unknown` |
+| `Unknown` with `no_local_digest` or `busy` | Counted `unknown` | Counted `unknown` |
 | Any other `Unknown` | Failed object, reason the check's | Failed object, reason the check's. Nothing is written |
 
 `local_newer` does not occur for Swarm.

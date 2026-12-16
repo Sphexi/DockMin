@@ -77,7 +77,6 @@ class WebhookReceiver(ContainerUpdater):
         if params.action == "sync":
             return await self._sync(context, detail)
         settings = PassSettings(
-            subsystem=NAME,
             trigger=TRIGGER,
             notes={"webhook_action": params.action},
             refresh=False,

@@ -29,6 +29,15 @@ Compose and Swarm stack pages share their form, validation and job parts. A Swar
 - The Files tab (`?tab=files`) lists each file with where the documents name it. A reader sees the content of a plain file and `Set` for a secret file. Add, Edit and Remove are shown to writers only.
 - The Restart action (a link to `…/restart`) is shown to writers while the stack's recorded status is Running or Partly running, and not on the stack dockmin runs in.
 
+## Import reviews
+
+| Macro | Where | Renders |
+|---|---|---|
+| `integrity_fact(review)` | `partials/archive_integrity.html` | The `Integrity` value of the archive facts |
+| `integrity_alerts(review, contents, advice="")` | `partials/archive_integrity.html` | The alerts for an archive that is unprotected, not yet verified, or whose volume data its passphrase does not cover. `contents` lists what is not verified |
+
+The stack and container import reviews use both. `review` carries `integrity`, `volume_data_covered` and `format_version`.
+
 ## Revealed values
 
 A secret variable's value reaches the page only in the answer to one reveal request ([Reveal a secret variable](Usage-Stacks-Variables-and-Files#reveal-a-secret-variable)).

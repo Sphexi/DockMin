@@ -438,11 +438,13 @@ class CountingState(UpdateCheckState):
         self.asked = 0
         self.both_asked = asyncio.Event()
 
-    async def verdict(self, key: Any, work: Any) -> Any:
+    async def verdict(
+        self, key: Any, work: Any, *, scheduled: bool = False, owner_id: int | None = None
+    ) -> Any:
         self.asked += 1
         if self.asked == 2:
             self.both_asked.set()
-        return await super().verdict(key, work)
+        return await super().verdict(key, work, scheduled=scheduled, owner_id=owner_id)
 
 
 async def test_checks_for_one_question_asked_at_once_make_one_registry_request(
@@ -833,3 +835,151 @@ async def test_a_malformed_deployed_digest_is_unknown_and_asks_no_registry(
 
     assert (status.state, status.reason) == ("unknown", "no_local_digest")
     assert manifests.calls == []
+
+
+PAGE: dict[str, bool] = {"scheduled": False}
+RUN: dict[str, bool] = {"scheduled": True}
+
+
+class Registry:
+    """Work for `UpdateCheckState.verdict` that records its starts and ends when told to."""
+
+    def __init__(self) -> None:
+        self.started: list[str] = []
+        self._ends: dict[str, asyncio.Event] = {}
+
+    def ask(self, state: UpdateCheckState, name: str, kind: dict[str, Any]) -> "asyncio.Task[Any]":
+        self._ends.setdefault(name, asyncio.Event())
+
+        async def work() -> Any:
+            self.started.append(name)
+            await self._ends[name].wait()
+            return name
+
+        return asyncio.create_task(state.verdict((ENV_A, name, None, ()), work, **kind))
+
+    async def end(self, *names: str) -> None:
+        for name in names:
+            self._ends[name].set()
+        await settle()
+
+
+async def settle() -> None:
+    """Let every ready task run until it waits again."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def test_a_scheduled_check_waits_past_the_limit_at_which_a_users_check_is_busy() -> None:
+    registry = Registry()
+    state = UpdateCheckState(concurrency=1, slot_wait=0)
+    holder = registry.ask(state, "holder", PAGE)
+    await settle()
+
+    page = registry.ask(state, "page", PAGE)
+    scheduled = registry.ask(state, "scheduled", RUN)
+    refused = await page
+    waiting = not scheduled.done()
+    await registry.end("holder", "scheduled")
+
+    assert refused.reason == BUSY_REASON
+    assert waiting
+    assert await scheduled == "scheduled"
+    assert await holder == "holder"
+
+
+async def test_a_users_check_overtakes_a_queued_run_and_the_run_keeps_one_slot() -> None:
+    registry = Registry()
+    state = UpdateCheckState(concurrency=2)
+    run = [registry.ask(state, name, RUN) for name in ("run-1", "run-2", "run-3")]
+    await settle()
+    pages = [registry.ask(state, name, PAGE) for name in ("page-1", "page-2", "page-3")]
+    await settle()
+
+    at_first = list(registry.started)
+    await registry.end("run-1")
+    after_the_runs_slot = list(registry.started)
+    await registry.end("page-1")
+    after_a_users_slot = list(registry.started)
+    await registry.end("run-2", "run-3", "page-2", "page-3")
+    await asyncio.gather(*run, *pages)
+
+    assert at_first == ["run-1", "page-1"]
+    assert after_the_runs_slot == [*at_first, "run-2"]
+    assert after_a_users_slot == [*after_the_runs_slot, "page-2"]
+
+
+async def test_a_cancelled_run_leaves_the_queue_and_its_slots_are_free_again() -> None:
+    registry = Registry()
+    state = UpdateCheckState(concurrency=1, slot_wait=0)
+    holder = registry.ask(state, "holder", RUN)
+    await settle()
+    waiting = registry.ask(state, "waiting", RUN)
+    await settle()
+
+    waiting.cancel()
+    await settle()
+    await registry.end("holder")
+    later = registry.ask(state, "later", PAGE)
+    await registry.end("later")
+
+    assert waiting.cancelled()
+    assert await holder == "holder"
+    assert await later == "later"
+    assert registry.started == ["holder", "later"]
+
+
+async def test_the_scheduled_checks_of_one_owner_do_not_hold_back_those_of_another() -> None:
+    state = UpdateCheckState(concurrency=2)
+    registry = Registry()
+    first, second = {"scheduled": True, "owner_id": 1}, {"scheduled": True, "owner_id": 2}
+    asked = [registry.ask(state, name, first) for name in ("a1", "a2", "a3")]
+    asked.append(registry.ask(state, "b1", second))
+    await settle()
+
+    await registry.end("a1")
+    order = list(registry.started)
+    await registry.end("b1", "a2", "a3")
+    await asyncio.gather(*asked)
+
+    assert order == ["a1", "b1"]
+    assert registry.started == ["a1", "b1", "a2", "a3"]
+
+
+async def test_a_users_check_does_not_join_a_scheduled_one_that_is_still_queued() -> None:
+    registry = Registry()
+    state = UpdateCheckState(concurrency=1, slot_wait=0)
+    holder = registry.ask(state, "holder", RUN)
+    await settle()
+    queued = registry.ask(state, "question", RUN)
+    await settle()
+
+    page = await registry.ask(state, "question", PAGE)
+    joined = registry.ask(state, "holder", PAGE)
+    await registry.end("holder", "question")
+
+    assert page.reason == BUSY_REASON
+    assert [await joined, await holder] == ["holder", "holder"]
+    assert await queued == "question"
+    assert registry.started == ["holder", "question"]
+
+
+async def test_automation_waits_for_a_slot_outside_any_transaction(
+    image_rig: ImageRig, build: Build, manifests: ScriptedManifests
+) -> None:
+    service = build(UpdateCheckState(image_rig.clock, concurrency=1, slot_wait=0))
+    set_id = await register(image_rig, "bound")
+    await bind_image(image_rig.db, set_id, ENV_A)
+    await bind_image(image_rig.db, set_id, ENV_A, SECOND)
+    pulled(image_rig)
+    pulled(image_rig, SECOND)
+    manifests.gate = asyncio.Event()
+
+    run = asyncio.ensure_future(check(service, [REFERENCE, SECOND], who=None))
+    await manifests.entered.wait()
+    in_transaction = image_rig.db.in_transaction
+    manifests.gate.set()
+    statuses = await run
+
+    assert not in_transaction
+    assert [s.state for s in statuses] == ["update_available", "update_available"]

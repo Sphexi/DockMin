@@ -70,7 +70,7 @@ def test_a_stack_manifest_round_trips_through_its_json() -> None:
     parsed = parse_manifest(manifest_bytes(manifest))
 
     assert parsed == manifest
-    assert (parsed.format_version, parsed.kind, parsed.secrets) == (1, "compose_stack", "sealed")
+    assert (parsed.format_version, parsed.kind, parsed.secrets) == (2, "compose_stack", "sealed")
     assert [section.prefix for section in parsed.volumes] == ["volumes/0"]
     assert parsed.volumes[0].manifest == volume_manifest()
     assert parsed.images[0].digest is not None and parsed.images[0].tag == "1.27"
@@ -170,7 +170,7 @@ def test_contexts_over_64_mib_in_total_are_invalid() -> None:
 @pytest.mark.parametrize("version", [FORMAT_VERSION + 1, 99])
 def test_a_newer_version_is_refused_naming_it(version: int) -> None:
     document = as_document(prepared(stack_description()).manifest)
-    document.update(format_version=version, unrecognised={"shape": "of version 2"})
+    document.update(format_version=version, unrecognised={"shape": "of a later version"})
 
     with pytest.raises(ExportFormatError) as raised:
         parse_document(document)
@@ -242,6 +242,7 @@ async def test_the_archive_lists_manifest_first_then_documents_then_each_volume(
         "volumes/1/data",
         f"volumes/1/data/{VOLUME_FILE}",
         "volumes/1/skipped.json",
+        "integrity.json",
     ]
     assert members["stack/compose.yaml"][1] == COMPOSE.encode()
     assert members[f"stack/files/{FILE_NAME}"][1] == FILE_CONTENT

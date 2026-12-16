@@ -34,12 +34,12 @@ Container import archive messages. A refused upload shows the message beside `Ar
 |---|---|---|
 | `The archive holds a stack, not a container.` | A Compose or Swarm stack archive was uploaded | Import it as a stack: [Stack export and import](Usage-Export-Import-Stacks) |
 | `The archive's members do not match its manifest.` | A member before `volumes/` other than `manifest.json`, a volume out of order, or a member the manifest does not declare | [Container export archive](Reference-Archive-Formats#container-export-archive) |
-| `The archive's format version is {N}; this build reads up to 1.` | The archive has a newer `format_version` | [Format versions](Reference-Archive-Formats#format-versions) |
+| `The archive's format version is {N}; this build reads up to 2.` | The archive has a newer `format_version` | [Format versions](Reference-Archive-Formats#format-versions) |
 | `A volume's format version in the archive is {N}; this build reads up to 1.` | The `format_version` of a volume manifest inside the archive is newer | [Format versions](Reference-Archive-Formats#format-versions) |
 | `The archive is larger than the upload limit.` | More than 7 GiB uploaded | [Limits](Reference-Limits-Export-and-Import#import-limits) |
 | `There is not enough free space on the data volume for this upload.` | Less than 256 MiB free on the data volume after the upload's size | [Free space](Reference-Deployment#free-space) |
 
-The other archive messages (not gzip, unreadable, too large when extracted, no `manifest.json`, an invalid manifest, a missing or differing volume manifest, an entry that breaks a tar rule) are those of the [volume import archive table](Troubleshooting-Export-Import-Volumes#volume-import-archive).
+The messages about the integrity record and a volume's digest are those of the [stack import archive table](Troubleshooting-Export-Import-Stacks#stack-import-archive). The other archive messages (not gzip, unreadable, too large when extracted, no `manifest.json`, an invalid manifest, a missing or differing volume manifest, an entry that breaks a tar rule) are those of the [volume import archive table](Troubleshooting-Export-Import-Volumes#volume-import-archive).
 
 ## Container import confirmation
 
@@ -72,7 +72,8 @@ A volume name that two volumes of the import share reads `another volume of this
 
 | Message | Cause | Fix |
 |---|---|---|
-| `The passphrase did not open the archive. {N} attempts left in this session.` One attempt reads `The passphrase did not open the archive. 1 attempt left in this session.` | A wrong passphrase, a sealed value that was altered, or a modified archive. A failed attempt counts | Enter the passphrase again, or enter each value by hand. A lost passphrase cannot be recovered: the rest of the archive is readable and importable without it ([Archive security](Reference-Security-Archives#export-sealing)) |
+| `The passphrase did not open the archive. {N} attempts left in this session.` One attempt reads `The passphrase did not open the archive. 1 attempt left in this session.` | A wrong passphrase, a sealed value that was altered, or a modified manifest. A failed attempt counts | Enter the passphrase again, or enter each value by hand. A lost passphrase cannot be recovered: the rest of the archive is readable and importable without it ([Archive security](Reference-Security-Archives#export-sealing)) |
+| Page `The archive was changed`: `The passphrase is right, but the archive's volume data or its integrity record was changed after the export. The upload was discarded; nothing was created.` | The archive is not the one that was exported. The attempt is not counted | Use another copy of the archive, or export again |
 | `Too many wrong passphrases in this session. Sign in again to try more, or enter the secret values by hand.` | 5 attempts used in the sign-in, shared by container import and stack import | Sign in again, or enter the secret values by hand ([Limits](Reference-Limits-Export-and-Import#held-uploads)) |
 | `Enter the passphrase.` | The passphrase field is empty. The attempt is not counted | Enter the passphrase |
 | `This archive holds no sealed values.` | `Open the sealed values` was used, or a passphrase was sent, for an archive with no sealed values | Enter any secret values by hand |
@@ -101,6 +102,7 @@ A failed container import removes what it created.
 | Log entry | Cause | Fix |
 |---|---|---|
 | `container_import_unlock_failed` | An attempt to open sealed values failed. The entry carries the environment id. No passphrase, name or value is logged or recorded | [Secret value messages](#secret-value-messages) |
+| `container_import_archive_altered` | The passphrase was right and the integrity record did not match. The upload was discarded. The entry carries the environment id | [Secret value messages](#secret-value-messages) |
 | `container_import_control_claim_failed` | A claim for an object's access control could not be saved. The import continues. The object has no control and the activity row records `controls_created` `0` | [Access control](Usage-Access-Control) |
 
 ## Subpages

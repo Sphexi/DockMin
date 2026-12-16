@@ -120,7 +120,7 @@ async def test_an_export_holds_the_form_state_the_networks_the_image_and_the_cho
     (network,) = manifest.container.networks
     (image,) = manifest.images
     (volume,) = manifest.volumes
-    assert (manifest.format_version, manifest.kind, manifest.name) == (1, "container", SOURCE_NAME)
+    assert (manifest.format_version, manifest.kind, manifest.name) == (2, "container", SOURCE_NAME)
     assert next(iter(members)) == "manifest.json"
     assert members[f"{volume.prefix}/data/{NOTE_FILE}"][1] == NOTE
     assert [v.name for v in confirmation.volumes] == [volume.manifest.name] == [VOLUME]
@@ -209,7 +209,7 @@ async def test_the_started_row_is_written_when_the_stream_opens_before_any_byte_
         SOURCE,
     )
     detail = started["detail"]
-    assert (detail["secrets"], detail["format_version"], detail["volumes"]) == ("sealed", 1, 1)
+    assert (detail["secrets"], detail["format_version"], detail["volumes"]) == ("sealed", 2, 1)
     assert "completed" not in detail and "bytes" not in detail
     await drain(stream)
     assert len(await rows_of(rig.db, FINISHED)) == 1
@@ -225,7 +225,7 @@ async def test_the_finished_row_names_counts_and_the_secrets_mode_and_no_values(
     detail = row["detail"]
     assert (detail["secrets"], detail["format_version"], detail["secret_values"]) == (
         "sealed",
-        1,
+        2,
         1,
     )
     assert (detail["volumes"], detail["networks"], detail["bind_mounts"]) == (1, 1, 1)

@@ -99,7 +99,7 @@ from app.services.object_inspector import (
     EngineObjectInspector,
     EnvironmentUnavailable,
     ObjectTooLarge,
-    unavailable_from,
+    change_unavailable_from,
 )
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
 from app.services.pull_credentials import CredentialChoice
@@ -1448,7 +1448,7 @@ class StackRunner:
         except EngineError as error:
             logger.warning("stack_volume_remove_failed", extra={"error": type(error).__name__})
             if isinstance(error, EnvironmentUnreachable):
-                raise unavailable_from(error) from None
+                raise change_unavailable_from(error) from None
             run.kept_in_use.append(name)
         else:
             run.removed.append(name)
@@ -1468,7 +1468,7 @@ class StackRunner:
                 extra={"error": type(error).__name__, "status": error.status_code},
             )
             if isinstance(error, EnvironmentUnreachable):
-                raise unavailable_from(error) from None
+                raise change_unavailable_from(error) from None
             raise StackOperationFailed(
                 "pull_failed", "Pulling an image failed.", progress=f"Pull {item.reference}"
             ) from None

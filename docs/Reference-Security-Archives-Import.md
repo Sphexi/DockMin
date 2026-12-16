@@ -12,7 +12,7 @@ Security properties of volume import, stack import and container import. Export 
 | Authenticity | Any archive in the format is accepted |
 
 - A volume archive is not signed or authenticated.
-- A sealed stack or container archive's manifest is verified against its MAC when the passphrase is entered.
+- A sealed stack or container archive is verified when the passphrase is entered: the manifest, then the integrity record, which covers every volume. Until then, also when the secret values are entered by hand, the review states that the archive has not been verified.
 - A stack or container archive without a MAC (secret mode `omitted` or `none`) is not authenticated. Its digests detect damage and do not detect tampering. The review states when an archive has no integrity protection.
 - Swarm stack import follows the rules of stack import, on the route for Swarm stacks.
 - The importing administrator owns what an import creates. No team or other grant is carried.
@@ -130,7 +130,12 @@ An administrator can create a managed stack from a stack export archive ([Compos
 Integrity:
 
 - An archive whose secrets were left out, or that holds none, carries no MAC. Nothing in it can be verified as unmodified: not the stack file, not the volume data, not the variables. The review shows an alert and the stack file as it will be stored.
-- An archive with sealed values is protected by a MAC that opening the sealed values verifies. A modified archive reads as a wrong passphrase.
+- Validation of the stored upload compares every volume with its digest in the [integrity record](Reference-Archive-Formats#integrity-record), so damage is refused before the review.
+- Opening the sealed values verifies the MACs of the manifest and of the integrity record. Both end before a volume can be created.
+- A modified manifest reads as a wrong passphrase. With the right passphrase, a record that does not match refuses the archive, discards the upload and logs `stack_import_archive_altered` or `container_import_archive_altered` with the environment id.
+- Each volume is digested again as it is written. A file changed on disk since the validation fails the import, and everything it created is removed.
+- Secret values entered by hand check no MAC. The review shows `This archive has not been verified`.
+- A sealed archive of format version 1 is verified except for its volume data. The review shows `The passphrase does not cover the volume data`.
 - A plan that changed between the review and the confirmation refuses the import.
 
 Volumes:
@@ -174,7 +179,7 @@ An administrator can prepare a container from a container export archive: the im
 Integrity and secrets:
 
 - An archive whose secrets were left out, or that had none marked, carries no MAC. The review shows `This archive has no integrity protection` and states that nothing in it can be verified as unmodified: not the form's values, not the networks, not the volume data.
-- A sealed archive's manifest MAC is verified before the passphrase is tried, so a modified archive reads as a wrong passphrase.
+- Verification, the integrity record and archives of format version 1 follow [Stack import](#stack-import).
 - A failed unlock attempt logs the event with the environment id and no value.
 
 Volumes and networks:

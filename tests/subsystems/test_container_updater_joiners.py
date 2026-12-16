@@ -103,6 +103,27 @@ async def test_a_joiner_that_cannot_be_recreated_fails_the_run_with_its_reason(
     assert network_mode_of(world, BY_ID) == f"container:{OLD}"
 
 
+async def test_a_joiner_that_cannot_be_put_back_writes_the_row_of_a_failed_rollback(
+    world: World,
+) -> None:
+    joiner(world, BY_ID, "by-id", f"container:{OLD}")
+    world.host.fail("start", 500, target=created_id(2))
+    world.host.fail("rename", 500, skip=2)
+    rule_id, job = await world.rule(container("web"))
+
+    result = await world.run(job)
+
+    [row] = world.rows("container_update_rolled_back")
+    assert (row["target_id"], row["result"], row["rule_id"]) == (BY_ID, "failure", rule_id)
+    assert row["detail"]["reason"] == "rollback_failed"
+    assert row["detail"]["joined"] == "web"
+    assert (
+        row["detail"]["kept_as"] == world.host.boxes[BY_ID].name == f"by-id-recreating-{BY_ID[:12]}"
+    )
+    assert row["detail"]["rollback_step"] == "rename_original"
+    assert result.outcome == "partial"
+
+
 async def test_the_joiners_of_a_recreated_joiner_follow_it_onto_its_new_container(
     world: World,
 ) -> None:

@@ -126,14 +126,15 @@ A container with any of these cannot be recreated. The message joins the message
 |---|---|---|
 | Container gone | Nothing changed | `The container no longer exists.` |
 | State conflict while stopping | Nothing changed | `The container cannot be recreated in its current state.` |
-| Engine refused the stop | Nothing changed | `Docker refused to recreate the container; nothing was changed.` |
+| Engine refused the stop, or failed it and the container still runs | Nothing changed | `Docker refused to recreate the container; nothing was changed.` |
 | Host unreachable before any change | Nothing changed | `The Docker host could not be reached.` |
 | Rename, create or start failed | Rollback | `Docker could not recreate the container. The original container was restored.` |
 | Create failed, image missing | Rollback | `The image is no longer on this host. The original container was restored.` |
 | Create failed, another referenced object missing | Rollback | `Something the container's configuration refers to is no longer on this host. The original container was restored.` |
 | Host unreachable during rename, create or start | Rollback | `The Docker host could not be reached.` |
-| Rollback failed | The original is kept under its renamed name | `Docker could not recreate the container and the original could not be restored. The original is kept as {name}.` |
-| A step timed out | No rollback. The state is unknown | `The Docker host did not answer in time, so the state of {name} is unknown.` followed by `The original is kept as {renamed name}.` once renamed, or `The original may have been renamed to {renamed name}.` at the rename |
+| Rollback failed | The original is kept under the name in the message | `Docker could not recreate the container and the original could not be restored. The original is kept as {name}.` |
+| A step timed out, and the host then showed a certain state | Rollback | `The Docker host did not answer in time. The original container was restored.` |
+| A step timed out, and the state stayed uncertain | Nothing more is changed | `The Docker host did not answer in time, so the state of {name} is unknown.` followed by `Left on the host:` and the name, id and state of the original and the new container |
 
 - Rollback removes the new container if it exists (forced), renames the original back, and starts the original if the recreate stopped it.
 - An unknown result shows `The result of the recreate is not known` and the instruction to check the container list.
@@ -156,6 +157,60 @@ When the last step fails, the recreate succeeds and the original stays on the ho
 | Original removed | The control, its owner and its grants move to the new container |
 | Original kept | The new container receives a copy. The original keeps its own |
 | Moving or copying fails | The new container is made visible to administrators only. The page shows `Recreated, but its access settings could not be moved. An administrator can review them on its Access tab.` |
+
+## Interrupted recreates
+
+A recreate whose step got no answer, whose rollback got none, or that was cut off with dockmin is settled by reading the host.
+
+| Item | Rule |
+|---|---|
+| Read | The original by its id, the new container by its recorded id, and whatever carries the original name and the renamed name |
+| Certain | Two identical complete readings in a row, 2 s apart |
+| Time | Readings repeat for up to 60 s. Each step taken is confirmed by new readings |
+| May be done | Start the original, rename it back, and remove the new container by the id this recreate recorded |
+| Never done | Removing a container found by name, and starting the new container |
+
+### Within the recreate
+
+| Found | Done | Result |
+|---|---|---|
+| Original stopped under its own name | Started if the recreate stopped it | Restored |
+| Original under the renamed name, the original name free | Renamed back and started | Restored |
+| Original under the renamed name, the recorded new container under the original name, not verified | New container removed, original renamed back and started | Restored |
+| The original name taken by another container, a container renamed, a stop that can still arrive, or no answer | Nothing | Reported |
+
+### Later
+
+| When | What is settled |
+|---|---|
+| A start of dockmin | Every recreate left open. Its containers are held until then ([Busy containers](Usage-Containers-Lifecycle#busy-containers)) |
+| Every 5 minutes, for environments that are reachable | The same |
+| The next run of the automation that started it | What that automation left open in the environment. A dry run and report mode settle nothing |
+
+A running container is never removed, stopped or renamed. Something is changed only when all of these hold:
+
+- No user and no other automation acted on either container or its stack since the recreate began.
+- The access control of the original has not changed, and the new container has none.
+- The user is enabled and may still write to the original. For an automation: it is enabled and not paused, and its owner may.
+- The recreate began at most 6 days ago.
+- The original stopped within its stop timeout plus 10 s of the recreate's stop, and has not started since. An unlimited stop timeout never qualifies.
+- The new container never started, or ran only within 60 s of the recreate's own start.
+
+| Found | Done | Result |
+|---|---|---|
+| New container running, original still there | Nothing. Remove the one that is not needed | Reported |
+| New container verified before the cut, or the original gone | Nothing. The access control moves to the new container, or is copied when the original is still there | Recreated |
+| Original running under its own name | Nothing | Restored |
+| All conditions hold | New container removed, original renamed back and started | Restored |
+| Any other state | Nothing | Reported |
+| No answer from the host | Nothing | Tried again later |
+
+- Each ends with one event, under the user or the automation that started the recreate ([Events](Reference-Activity-Events-Containers#recreate)). A finding already reported is not written again.
+- The event names a container that took the original name. The message of the recreate only says that the name is taken.
+- The event names containers that still join the network of a replaced original. They are not recreated.
+- A backup holds no open recreate.
+- When a step got no answer, the host is read once more at least 2 minutes after the recreate ended, also when the original was restored. A second event is written only when the state has changed and nobody else acted on the container.
+- A stop by hand outside dockmin within the original's stop timeout plus 10 s of the recreate's own stop cannot be told apart from it. The original is started again. A stop through dockmin is recognised at any time.
 
 ## Result
 

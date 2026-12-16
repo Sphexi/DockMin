@@ -151,7 +151,14 @@ class Hangup:
     """Close the connection without answering."""
 
 
-type Answer = bytes | Stall | Hangup
+@dataclass(frozen=True, slots=True)
+class Drop:
+    """Send the reply, then close the connection without having announced it."""
+
+    reply: bytes
+
+
+type Answer = bytes | Stall | Hangup | Drop
 type Handler = Callable[[Request], Answer]
 
 
@@ -164,12 +171,18 @@ def http_reply(
     return "\r\n".join(lines).encode("latin-1") + body
 
 
+def kept_open(status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> bytes:
+    """Build a complete HTTP/1.1 response after which the connection takes another request."""
+    return http_reply(status, body, {"Connection": "keep-alive", **(headers or {})})
+
+
 @dataclass(slots=True)
 class LoopbackServer:
     """A listening socket on 127.0.0.1 that answers each request from a handler."""
 
     port: int
     requests: list[Request] = field(default_factory=list)
+    connections: int = 0
     _server: asyncio.Server | None = None
     _writers: set[asyncio.StreamWriter] = field(default_factory=set)
 
@@ -192,8 +205,10 @@ async def serve(
 
     async def connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         holder._writers.add(writer)
+        holder.connections += 1
         try:
-            await _answer(handler, holder, reader, writer)
+            while await _answer(handler, holder, reader, writer):
+                pass
         except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -211,7 +226,8 @@ async def _answer(
     holder: LoopbackServer,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-) -> None:
+) -> bool:
+    """Answer one request; return whether the reply keeps the connection open."""
     head = await reader.readuntil(CRLF + CRLF)
     lines = head.decode("latin-1").split("\r\n")
     method, target, _ = lines[0].split(" ", 2)
@@ -224,11 +240,13 @@ async def _answer(
     answer = handler(request)
     if isinstance(answer, Stall):
         await reader.read()
-        return
+        return False
     if isinstance(answer, Hangup):
-        return
-    writer.write(answer)
+        return False
+    reply = answer.reply if isinstance(answer, Drop) else answer
+    writer.write(reply)
     await writer.drain()
+    return reply is answer and b"\r\nConnection: keep-alive\r\n" in reply
 
 
 async def serve_not_tls(reply: bytes | None) -> LoopbackServer:

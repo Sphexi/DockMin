@@ -13,6 +13,7 @@ import pytest
 from httpx import AsyncClient, Response
 
 from app.auth.errors import ValidationFailed
+from app.services import recreate_settlement
 from app.services.activity import UserActor
 from app.services.container_create import ContainerCreateService
 from app.services.container_spec import GROUPS
@@ -642,8 +643,12 @@ RECREATE_FAILURES: dict[str, tuple[Arrange, dict[str, str], int, str]] = {
 
 
 async def test_a_failed_recreate_shows_why_with_a_way_back_and_no_engine_text(
-    admin_client: AsyncClient, world: World, recreatable: ContainerEngine
+    admin_client: AsyncClient,
+    world: World,
+    recreatable: ContainerEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(recreate_settlement, "SETTLE_READ_SECONDS", 0.0)
     holder = LockHolder(UserActor(999), "someone-else", "restart")
     async with world.app.state.engine.locks.hold(
         ObjectKey(world.remote_id, "container", OLD), holder

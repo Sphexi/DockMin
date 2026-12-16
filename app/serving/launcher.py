@@ -3,10 +3,13 @@
 import argparse
 import asyncio
 import contextlib
+import logging
+import os
 import signal
 import socket
 import ssl
-from collections.abc import Iterator, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -17,7 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.auth.dependencies import LOGIN_PATH, SETUP_PATH
 from app.config import TLS_SELF_SIGNED_VAR, ConfigError, Settings, load_settings
 from app.logging import AccessLogMiddleware, configure_logging, get_logger
-from app.main import create_app
+from app.main import create_app, hurry_shutdown
 from app.selfcheck import (
     TLS_REMEDY,
     StartupCheckFailed,
@@ -39,10 +42,12 @@ from app.tls_self_signed import SelfSignedPair, ensure_self_signed
 from app.web.auth_routes import ACCOUNT_PASSWORD_PATH, ACCOUNT_PATH, LOGIN_CONTINUE_PATH
 
 EXIT_OK: Final = 0
+EXIT_FORCED: Final = 1
 EXIT_CONFIGURATION: Final = 2
 EXIT_STARTUP_CHECK: Final = 3
 WS_MAX_SIZE: Final = 65_536
 GRACEFUL_SHUTDOWN_SECONDS: Final = 10
+LAST_RESORT_SECONDS: Final = 15.0
 STARTUP_POLL_SECONDS: Final = 0.05
 WILDCARD_PROXY: Final = "*"
 SOCKET_STALL_TIMEOUT_MS: Final = 120_000
@@ -149,8 +154,27 @@ def _config(settings: Settings, app: ASGIApp, *, port: int, **overrides: Any) ->
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Serve until stopped; return 0, 2 for a configuration error, 3 for a failed startup check."""
+def end_process_later() -> None:
+    """End the process from a thread in 15 seconds, whatever its event loop is waiting for."""
+    timer = threading.Timer(LAST_RESORT_SECONDS, _end_process)
+    timer.daemon = True
+    timer.start()
+
+
+def _end_process() -> None:
+    logger.error("shutdown_forced", extra={"seconds": LAST_RESORT_SECONDS})
+    logging.shutdown()
+    os._exit(EXIT_FORCED)
+
+
+def main(
+    argv: Sequence[str] | None = None, *, last_resort: Callable[[], None] = lambda: None
+) -> int:
+    """Serve until stopped; return 0, 2 for a configuration error, 3 for a failed startup check.
+
+    `last_resort` is called on a second stop signal and once serving has ended; it must make sure
+    the process ends even when something still running never does.
+    """
     argparse.ArgumentParser(
         prog="python -m app.serving", description="Serve dockmin on the configured listeners."
     ).parse_args(argv)
@@ -172,7 +196,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     app = create_app(settings)
     app.state.served_certificate = certificate
     configs = server_configs(settings, app, None if tls is None else tls[0])
-    return asyncio.run(_supervise(configs), loop_factory=configs[0].get_loop_factory())
+
+    def hurry() -> None:
+        hurry_shutdown(app)
+        last_resort()
+
+    async def serve() -> int:
+        try:
+            return await _supervise(configs, hurry)
+        finally:
+            last_resort()
+
+    return asyncio.run(serve(), loop_factory=configs[0].get_loop_factory())
 
 
 def _report_configuration_error(error: ConfigError) -> int:
@@ -262,17 +297,22 @@ def _stop_accepting(server: uvicorn.Server) -> None:
         listener.close()
 
 
-async def _supervise(configs: Sequence[uvicorn.Config]) -> int:
+async def _supervise(
+    configs: Sequence[uvicorn.Config], hurry: Callable[[], None] = lambda: None
+) -> int:
+    """Run the listeners until a stop signal; a second signal of either kind calls `hurry`."""
     primary, *others = (_Server(config) for config in configs)
     secondary = others[0] if others else None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
 
     def request_stop(number: int) -> None:
-        if stop.is_set() and number == signal.SIGINT:
-            primary.force_exit = True
-            if secondary is not None:
-                secondary.force_exit = True
+        if stop.is_set():
+            hurry()
+            if number == signal.SIGINT:
+                primary.force_exit = True
+                if secondary is not None:
+                    secondary.force_exit = True
         stop.set()
 
     handled = (signal.SIGTERM, signal.SIGINT)

@@ -5,7 +5,9 @@ dockmin writes four kinds of archive: a backup, a container export, a stack expo
 | Archive | Manifest | Schema file |
 |---|---|---|
 | Backup | `manifest.json` | [`schemas/backup-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/backup-manifest-v1.schema.json) |
-| Container export, Compose stack export, Swarm stack export | `manifest.json` | [`schemas/export-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v1.schema.json) |
+| Container export, Compose stack export, Swarm stack export | `manifest.json` | [`schemas/export-manifest-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v2.schema.json) |
+| Container export, Compose stack export, Swarm stack export | `integrity.json` | [`schemas/export-integrity-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-integrity-v2.schema.json) |
+| The same exports, format version 1 | `manifest.json` | [`schemas/export-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v1.schema.json) |
 | Volume export, and each volume inside another export | `manifest.json`, `volumes/{index}/manifest.json` | [`schemas/volume-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/volume-manifest-v1.schema.json) |
 
 - The schema files hold every manifest field, its type and its meaning. A manifest field that is not in the schema is refused by a reader.
@@ -38,7 +40,7 @@ A backup is a gzip-compressed tar named `dockmin-backup-<UTC YYYYMMDDTHHMMSSZ>.t
 
 ## Container export archive
 
-A container export holds the create form state as Duplicate reads it for an administrator, the environment variables, the user-defined networks the container is attached to, and the image reference with its digest. Exporting and importing: [Containers](Usage-Export-Import-Containers). Manifest schema: [`schemas/export-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v1.schema.json).
+A container export holds the create form state as Duplicate reads it for an administrator, the environment variables, the user-defined networks the container is attached to, and the image reference with its digest. Exporting and importing: [Containers](Usage-Export-Import-Containers). Manifest schema: [`schemas/export-manifest-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v2.schema.json).
 
 | Member | Content |
 |---|---|
@@ -46,10 +48,11 @@ A container export holds the create form state as Duplicate reads it for an admi
 | `volumes/{index}/manifest.json` | The manifest of a chosen volume. Equal to the same volume's section of the top-level manifest |
 | `volumes/{index}/data/...` | The volume's files, laid out as in the [volume archive](#volume-export-archive) |
 | `volumes/{index}/skipped.json` | Entries left out of the volume, when present |
+| `integrity.json` | The [integrity record](#integrity-record). Always present, last |
 
-- Members come in this order: `manifest.json`, then each `volumes/{index}/` in the manifest's order.
+- Members come in this order: `manifest.json`, then each `volumes/{index}/` in the manifest's order, then `integrity.json`.
 - `{index}` counts from 0, in the order the volumes were chosen on the form. A container with no volume chosen has no `volumes/` member.
-- A container manifest declares no documents: the first member after `manifest.json` is under `volumes/`, or there is none.
+- A container manifest declares no documents: the first member after `manifest.json` is under `volumes/`, or is `integrity.json`.
 - A volume with no entries is accepted.
 - Every member passes the volume entry rules ([Reader rules](Reference-Archive-Formats-Volume-Archive#reader-rules)).
 - Bind mounts are listed and written as they are. Their contents are not read.
@@ -58,7 +61,7 @@ A container export holds the create form state as Duplicate reads it for an admi
 
 ## Compose stack export archive
 
-A Compose stack export holds the stack file, its variables, companion files and build contexts, and the data of the volumes chosen on the host. Exporting and importing: [Stacks](Usage-Export-Import-Stacks). Manifest schema: [`schemas/export-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v1.schema.json).
+A Compose stack export holds the stack file, its variables, companion files and build contexts, and the data of the volumes chosen on the host. Exporting and importing: [Stacks](Usage-Export-Import-Stacks). Manifest schema: [`schemas/export-manifest-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v2.schema.json).
 
 | Member | Content |
 |---|---|
@@ -69,8 +72,9 @@ A Compose stack export holds the stack file, its variables, companion files and 
 | `volumes/{index}/manifest.json` | The manifest of the volume |
 | `volumes/{index}/data/...` | The volume's files, as in the [volume archive](#volume-export-archive) |
 | `volumes/{index}/skipped.json` | Entries left out of the volume |
+| `integrity.json` | The [integrity record](#integrity-record). Always present, last |
 
-- Members come in the order of the table: `manifest.json`, `stack/compose.yaml`, `stack/files/{name}`, `stack/contexts/{index}`, then the `volumes/{index}/` members.
+- Members come in the order of the table: `manifest.json`, `stack/compose.yaml`, `stack/files/{name}`, `stack/contexts/{index}`, the `volumes/{index}/` members, then `integrity.json`.
 - Every member of `stack/` is declared in the manifest with its byte size and SHA-256.
 - A volume's `{index}` counts from 0, in the order of the volumes' names. A stack with no volume chosen has no `volumes/` member.
 - Images are not included. Container state is not exported. The stack's origin and project directory are not recorded.
@@ -88,6 +92,7 @@ A Compose stack export holds the stack file, its variables, companion files and 
 | Volumes | Each `volumes/{index}/` comes in the manifest's order. It holds `manifest.json` equal to the same volume's section of the top-level manifest, then its entries, then `skipped.json` when present |
 | Volume entries | The [reader rules](Reference-Archive-Formats-Volume-Archive#reader-rules) apply. Each volume's entries sit below its own prefix |
 | Empty volume | A volume with no entries is accepted |
+| Integrity record | Format version 2: present, last, and equal to what was read ([Integrity record](#integrity-record)). Version 1 has none |
 
 ### Exported volumes
 
@@ -113,7 +118,7 @@ A Compose stack export holds the stack file, its variables, companion files and 
 
 ## Swarm stack export archive
 
-A Swarm stack export has the layout, manifest and format version of the Compose stack archive, with these values ([Swarm stacks](Usage-Export-Import-Stacks-Swarm)). Manifest schema: [`schemas/export-manifest-v1.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v1.schema.json).
+A Swarm stack export has the layout, manifest and format version of the Compose stack archive, with these values ([Swarm stacks](Usage-Export-Import-Stacks-Swarm)). Manifest schema: [`schemas/export-manifest-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-manifest-v2.schema.json).
 
 | Manifest field | Value |
 |---|---|
@@ -124,6 +129,24 @@ A Swarm stack export has the layout, manifest and format version of the Compose 
 - Secret values that dockmin stores (secret variables, secret companion files) are sealed or left out as in a Compose export. The cluster's configs and secrets are not read.
 - Build contexts are included when the stack's record holds any.
 - Only volumes visible on the manager are offered.
+
+## Integrity record
+
+`integrity.json` ends every container and stack export of format version 2. JSON, keys sorted, indented two spaces, at most 64 KiB. Schema: [`schemas/export-integrity-v2.schema.json`](https://github.com/Sphexi/DockMin/blob/main/schemas/export-integrity-v2.schema.json).
+
+| Field | Value |
+|---|---|
+| `format_version`, `archive_id` | The manifest's |
+| `manifest_sha256` | SHA-256 of the bytes of `manifest.json` |
+| `volumes` | One entry for each volume, in archive order: `prefix`, `members`, `size`, `sha256`. Empty with no volume |
+| `members` | Number of tar members under the prefix, `manifest.json` and `skipped.json` included |
+| `size`, `sha256` | Length and SHA-256 of the volume's uncompressed tar bytes: from the first header of `volumes/{index}/manifest.json`, extension headers included, to the last padding byte of `volumes/{index}/skipped.json` |
+| `mac` | Base64 HMAC-SHA-256 when the archive has sealed values; `null` otherwise |
+
+- One digest covers the name, type, owner, mode, time, size, content and order of every member of a volume.
+- The MAC input is the bytes `dockmin/export-integrity/2`, a zero byte, and the record without `mac` as JSON with sorted keys and no spaces.
+- The MAC key is 32 bytes from HKDF-SHA-256 of the Argon2id output of [Export sealing](Reference-Security-Archives#export-sealing), without salt, with the info string `dockmin/export-integrity/2 hmac-sha256`.
+- The reader compares every field but `mac` with the archive at upload, and `mac` when the passphrase is entered.
 
 ## Volume export archive
 
@@ -155,10 +178,11 @@ A volume export is a tar archive in PAX format, compressed with gzip (level 6, n
 | Archive | Written | Read | Newer archive |
 |---|---|---|---|
 | Backup | `format_version` `1` in the manifest | Version 1 only. Any other value is refused | Refused as `format_unsupported`: `The archive format is not supported; this build reads version 1.` |
-| Container and stack export | `format_version` `1` in the manifest and in the manifest of each volume | Every earlier version | Refused when the manifest's or a volume manifest's `format_version` is above the version the release knows. The message names the version |
+| Container and stack export | `format_version` `2` in the manifest and in `integrity.json`; `1` in the manifest of each volume | Every earlier version | Refused when the manifest's or a volume manifest's `format_version` is above the version the release knows. The message names the version |
 | Volume export | `format_version` `1` in the manifest and in `skipped.json` | Every earlier version | Refused when above the version the release knows |
 
 - The refusal texts and their fixes: [container archive](Troubleshooting-Export-Import#import-refusals), [stack archive](Troubleshooting-Export-Import-Stacks#stack-import-archive), [volume archive](Troubleshooting-Export-Import-Volumes#volume-import-archive).
+- Container and stack format version 2 adds `integrity.json`. The manifest fields are those of version 1. A version 1 archive imports, and its volume data has no digest. Releases that read only version 1 refuse version 2.
 - A volume manifest whose `format_version` is missing, not an integer or below 1 is refused.
 
 ## See also

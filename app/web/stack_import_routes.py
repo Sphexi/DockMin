@@ -23,6 +23,7 @@ from app.services.stack_deploy import (
     StackRejected,
 )
 from app.services.stack_import import (
+    ArchiveAltered,
     ImportBlocked,
     ImportReview,
     StackImportChanged,
@@ -216,6 +217,8 @@ async def _read_form(request: Request, fallback: str) -> _Posted:
 
 
 def _failure_of(error: Exception, stacks: StackServices, actor: Principal) -> Failure:
+    if isinstance(error, ArchiveAltered):
+        return Failure(409, "The archive was changed", str(error))
     if isinstance(error, StackUploadGone):
         return Failure(409, "The upload is gone", str(error))
     if isinstance(error, StackImportFailed):

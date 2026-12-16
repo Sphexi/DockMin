@@ -29,6 +29,7 @@ from app.services.networks import NetworkRefused
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.stack_import import (
+    ArchiveAltered,
     ImportBlocked,
     StackImportChanged,
     StackUploadGone,
@@ -150,6 +151,8 @@ async def _read_form(request: Request) -> _Posted:
 
 
 def _failure_of(error: Exception, request: Request, actor: Principal) -> Failure:
+    if isinstance(error, ArchiveAltered):
+        return Failure(409, "The archive was changed", str(error))
     if isinstance(error, StackUploadGone):
         return Failure(409, "The upload is gone", str(error))
     if isinstance(error, ContainerImportFailed):

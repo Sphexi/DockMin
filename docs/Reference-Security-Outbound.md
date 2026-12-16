@@ -12,6 +12,7 @@ Security properties of connections dockmin makes to registries, Git repositories
 | Provider settings | Stored unencrypted. A setting whose name contains `secret`, `password`, `token`, `credential` or `private` is refused |
 | Trust | The operating system's root certificates plus the set's CA bundle. The minimum TLS version is 1.2. `SSL_CERT_FILE`, `SSL_CERT_DIR` and the proxy variables are not read |
 | Verification off | Allowed only for a set with authentication off. Credentials are never sent to a registry whose certificate is not checked. The database and the connection test enforce this |
+| Registry tokens | An update check keeps a token in memory until it ends, for one registry, repository and credential set. It is sent only to that registry |
 | Connection test | Sends credentials only to the saved registry address and to an `https` token service named in the registry's challenge |
 | Update check | Never sends credentials without a verified certificate. Does not read proxy variables |
 

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -39,7 +40,11 @@ from tests.container_import_support import (
     with_manifest,
 )
 from tests.environment_support import activity_rows
-from tests.export_archive_support import FIXTURE_PASSPHRASE
+from tests.export_archive_support import (
+    FIXTURE_PASSPHRASE,
+    with_changed_data,
+    with_digests_redone,
+)
 from tests.object_support import hidden_values, visible_text
 from tests.self_support import SELF_VOLUME, home_identity
 from tests.stack_import_support import build_archive
@@ -251,6 +256,7 @@ async def test_an_archive_imports_its_network_and_volume_then_the_form_creates_t
         key: row["detail"][key]  # type: ignore[index]
         for key in ("networks_created", "volumes_created", "environment", "secret_values")
     } == {"networks_created": 1, "volumes_created": 1, "environment": 2, "secret_values": 1}
+    assert row["detail"]["integrity"] == "verified"  # type: ignore[index]
 
 
 async def test_environment_values_and_the_passphrase_reach_no_url_log_line_or_row(
@@ -422,12 +428,12 @@ async def test_a_stack_archive_and_a_newer_format_and_a_damaged_file_are_refused
 ) -> None:
     stack = await upload(admin_client, world, await build_archive())
     newer = await upload(
-        admin_client, world, with_manifest(await container_archive(), format_version=2)
+        admin_client, world, with_manifest(await container_archive(), format_version=3)
     )
     damaged = await upload(admin_client, world, (await container_archive())[:60])
 
     assert stack.status_code == UNPROCESSABLE and "holds a stack" in stack.text
-    assert newer.status_code == UNPROCESSABLE and "format version is 2" in visible_text(newer)
+    assert newer.status_code == UNPROCESSABLE and "format version is 3" in visible_text(newer)
     assert damaged.status_code == UNPROCESSABLE
     assert spooled(world) == [] and await rows(world) == []
 
@@ -609,6 +615,7 @@ async def test_a_format_version_1_container_fixture_imports_with_its_own_passphr
     done = await confirm(admin_client, location, review)
 
     values = form_values((await land(admin_client, done)).text)
+    assert "does not cover the volume data" in visible_text(review)
     assert wrong.status_code == UNPROCESSABLE and right.status_code == SEE_OTHER
     assert values["env-1-key"] == "TOKEN" and values["env-1-value"] == "fixture-token"
     assert values["mount-0-source"] == "shop-data" and values["name"] == "web"
@@ -763,13 +770,13 @@ async def test_an_archive_with_several_volumes_is_decompressed_once(
     )
     location, review = await opened_review(admin_client, world, archive)
     reads: list[object] = []
-    original = stack_import_archive._entries
+    original = stack_import_archive._Entries
 
-    def counted(*args: object) -> object:
+    def counted(*args: Any) -> object:
         reads.append(args)
-        return original(*args)  # type: ignore[arg-type]
+        return original(*args)
 
-    monkeypatch.setattr(stack_import_archive, "_entries", counted)
+    monkeypatch.setattr(stack_import_archive, "_Entries", counted)
     done = await confirm(admin_client, location, review)
 
     assert done.status_code == SEE_OTHER and len(reads) == 1
@@ -779,12 +786,29 @@ async def test_an_archive_with_several_volumes_is_decompressed_once(
 async def test_an_unprotected_archive_is_said_to_be_so_on_the_review(
     admin_client: AsyncClient, world: World, import_host: ImportHost
 ) -> None:
-    sealed = await admin_client.get(await reviewed(admin_client, world))
+    location = await reviewed(admin_client, world)
+    sealed = visible_text(await admin_client.get(location))
+    await unlocked(admin_client, location)
+    verified = visible_text(await admin_client.get(location))
     plain = await container_archive(passphrase=None)
-    unprotected = await admin_client.get(await reviewed(admin_client, world, plain))
+    unprotected = visible_text(await admin_client.get(await reviewed(admin_client, world, plain)))
 
-    assert "no integrity protection" not in visible_text(sealed)
-    assert "no integrity protection" in visible_text(unprotected)
+    assert "This archive has not been verified" in sealed
+    assert "no integrity protection" not in sealed and "does not cover" not in sealed
+    assert "Integrity Verified with the passphrase" in verified and "not been" not in verified
+    assert "no integrity protection" in unprotected
+
+
+async def test_a_container_archive_whose_volume_data_was_changed_is_refused_and_dropped(
+    admin_client: AsyncClient, world: World, import_host: ImportHost
+) -> None:
+    changed = with_digests_redone(with_changed_data(await container_archive()))
+    location = await reviewed(admin_client, world, changed)
+
+    refused = await unlocked(admin_client, location)
+
+    assert refused.status_code == CONFLICT and "The archive was changed" in visible_text(refused)
+    assert spooled(world) == [] and import_host.mutations() == []
 
 
 async def test_a_container_archive_whose_manifest_was_modified_does_not_unlock(

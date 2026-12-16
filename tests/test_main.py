@@ -36,6 +36,7 @@ from app.main import (
 )
 from app.selfcheck import StartupCheckFailed
 from app.services.activity import SUBSYSTEMS
+from app.services.critical_sections import CriticalSections
 from app.subsystems.engine_events import EngineEventWatchers
 from app.version import product_version
 from app.web.security_headers import STARTUP_FAILURE_ATTRIBUTE
@@ -156,10 +157,111 @@ class Closer:
     def __init__(self, name: str, order: list[str], **parts: "Closer | None") -> None:
         self._name = name
         self._order = order
+        self.sections = CriticalSections()
         self.__dict__.update(parts)
+
+    def refuse_new(self) -> None:
+        return None
+
+    def unfinished(self) -> tuple[asyncio.Task[None], ...]:
+        return ()
 
     async def aclose(self) -> None:
         self._order.append(self._name)
+
+
+def stopping(order: list[str], sections: CriticalSections) -> Any:
+    """An application whose Engine runtime has the given sections open."""
+    engine = Closer(
+        "engine",
+        order,
+        image_jobs=Closer("jobs", order),
+        stack_jobs=Closer("stack jobs", order),
+        compose=None,
+    )
+    engine.sections = sections
+    return SimpleNamespace(state=SimpleNamespace(engine=engine, database=Closer("database", order)))
+
+
+async def test_work_in_progress_ends_before_the_engine_connections_and_the_database_close() -> None:
+    order: list[str] = []
+    sections = CriticalSections()
+
+    ended = asyncio.Event()
+
+    async def recreate() -> None:
+        await ended.wait()
+        order.append("recreate")
+
+    sections.track(asyncio.create_task(recreate()), "recreate")
+    app = stopping(order, sections)
+    app.state.engine.stack_jobs.aclose = _async(ended.set)
+
+    await stop_runtime(app)
+
+    assert order == ["jobs", "recreate", "engine", "database"]
+
+
+async def test_work_that_outlasts_the_limit_is_written_down_before_anything_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(application_module, "work_seconds", lambda _: 0.02)
+    order: list[str] = []
+    sections = CriticalSections()
+
+    with sections.enter("create", _recording(order, "written")):
+        await stop_runtime(stopping(order, sections))
+
+    assert order == ["jobs", "stack jobs", "written", "engine", "database"]
+
+
+async def test_a_hurried_shutdown_closes_everything_without_waiting_for_the_work() -> None:
+    order: list[str] = []
+    sections = CriticalSections()
+    app = stopping(order, sections)
+
+    with sections.enter("recreate"):
+        application_module.hurry_shutdown(app)
+        await stop_runtime(app)
+
+    assert order[-2:] == ["engine", "database"]
+
+
+async def test_closing_steps_that_hang_share_one_limit_and_leave_the_database_its_own(
+    logged: Logged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(application_module, "CLOSING_SECONDS", 0.05)
+    monkeypatch.setattr(application_module, "DATABASE_SECONDS", 0.02)
+    monkeypatch.setattr(application_module, "MIN_STEP_SECONDS", 0.0)
+    order: list[str] = []
+    app = stopping(order, CriticalSections())
+    app.state.registries = SimpleNamespace(aclose=_never)
+    app.state.engine.aclose = _never
+
+    await stop_runtime(app)
+
+    records = logged("shutdown_step_timed_out")
+    assert [record["step"] for record in records] == ["registries", "engine"]
+    assert sum(record["seconds"] for record in records) < 0.06
+    assert order[-1] == "database"
+
+
+async def test_a_shutdown_step_that_never_ends_is_given_up_and_logged(logged: Logged) -> None:
+    await application_module._attempt("engine", _never(), 0.01)
+
+    [record] = logged("shutdown_step_timed_out")
+    assert record["step"] == "engine"
+
+
+def _async(call: Callable[[], None]) -> Callable[[], Any]:
+    async def run() -> None:
+        call()
+
+    return run
+
+
+async def _never() -> None:
+    await asyncio.Event().wait()
 
 
 async def test_shutdown_closes_jobs_compose_registries_engine_connections_then_the_database() -> (
@@ -550,6 +652,36 @@ async def test_starting_the_runtime_again_builds_new_parts_without_taking_the_lo
         assert app.state.scheduler.handlers.names() == first["scheduler"].handlers.names()
 
 
+async def test_a_runtime_starts_again_although_a_task_of_the_last_one_still_held_the_database(
+    app: FastAPI,
+    settings: Settings,
+    provisioned_template: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(application_module, "work_seconds", lambda _: 0.0)
+    writing = asyncio.Event()
+
+    async with serving_app(app, settings, provisioned_template):
+        database = app.state.database
+
+        async def abandoned() -> None:
+            async with database.session() as session, session.transaction():
+                writing.set()
+                await asyncio.Event().wait()
+
+        left = asyncio.create_task(abandoned())
+        app.state.engine.sections.track(left, "removal")
+        await writing.wait()
+        await stop_runtime(app)
+        still_there = not left.done()
+        await start_runtime(app)
+        restarted = app.state.database is not database
+        left.cancel()
+        await asyncio.gather(left, return_exceptions=True)
+
+    assert still_there and restarted
+
+
 async def test_shutdown_stops_a_restore_before_the_runtime_and_ends_the_automation_hold_last() -> (
     None
 ):
@@ -700,13 +832,12 @@ async def test_an_unusable_work_directory_stops_the_start_as_a_data_directory_fa
 ) -> None:
     import shutil
 
-    from app import main
     from app.selfcheck import StartupCheckFailed
 
     def refuse(_: Path) -> None:
         raise OSError("not a directory")
 
-    monkeypatch.setattr(main, "prepare_engine_workdir", refuse)
+    monkeypatch.setattr(application_module, "prepare_engine_workdir", refuse)
     shutil.copyfile(provisioned_template, settings.db_path)
 
     with pytest.raises(StartupCheckFailed) as raised:

@@ -53,6 +53,7 @@ from app.services.container_review import (
 )
 from app.services.container_spec import ContainerSpec, FormState
 from app.services.containers import display_name
+from app.services.critical_sections import ShuttingDown
 from app.services.host_objects import in_transaction, settled
 from app.services.image_bindings import observe_image
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
@@ -285,10 +286,18 @@ class ContainerCreateService(ProvisioningBase):
         if submission.restricted:
             audit.detail["restricted"] = ",".join(submission.restricted)
         run = CreateRun(feed=progress)
+        label = f"create of {spec.name or spec.image}"
+        abandon = partial(self._abandon_create, actor, environment_id, run, audit.detail)
+        try:
+            held.enter_context(self._sections.enter(label, abandon))
+        except ShuttingDown:
+            audit.reason = "shutting_down"
+            raise
         task: asyncio.Future[str | None] = asyncio.ensure_future(
             self._create_sequence(submission, run)
         )
         task.add_done_callback(retrieve_exception)
+        self._track_sequence(task, run, label)
         try:
             container_id = await self._sequence_result(task, run)
         except asyncio.CancelledError:
@@ -381,12 +390,21 @@ class ContainerCreateService(ProvisioningBase):
                     "error": type(error).__name__,
                 },
             )
-            run.start_failed = True
-            audit.detail.update(start_failed=True, start_failure=step_kind(error))
-        else:
-            run.started = True
-            audit.detail["started"] = True
+            if step_kind(error) != "unknown" or not await self._is_running(client, container_id):
+                run.start_failed = True
+                audit.detail.update(start_failed=True, start_failure=step_kind(error))
+                return container_id
+        run.started = True
+        audit.detail["started"] = True
         return container_id
+
+    async def _is_running(self, client: EngineClient, container_id: str) -> bool:
+        """Report whether the container runs after a start that got no answer."""
+        try:
+            found = await client.containers.inspect(container_id)
+        except EngineError:
+            return False
+        return found.id == container_id and found.state.running
 
     async def _scan_volumes(self, submission: Submission, run: CreateRun) -> None:
         """Find the volumes Docker made for the new container and fix which of them are ours.
@@ -607,6 +625,9 @@ class ContainerCreateService(ProvisioningBase):
                 failure = Failure("interrupted", INTERRUPTED)
             else:
                 return
+            if run.written:
+                return
+            run.written = True
             await self._write_interrupted(
                 actor,
                 action="container_created",
@@ -616,6 +637,40 @@ class ContainerCreateService(ProvisioningBase):
                 failure=failure,
                 control=control,
             )
+
+    async def _abandon_create(
+        self,
+        actor: Principal,
+        environment_id: int,
+        run: CreateRun,
+        audit_detail: Mapping[str, DetailValue],
+    ) -> None:
+        """Write the row of a create the process no longer waits for, claiming what it made."""
+        if run.written:
+            return
+        run.written = True
+        created = run.container_id
+        await self._write_interrupted(
+            actor,
+            action="container_created",
+            environment_id=environment_id,
+            target_id=created,
+            detail={**audit_detail, "interrupted": True},
+            failure=(
+                Failure("outcome_unknown", str(EnvironmentUnavailable("outcome_unknown")))
+                if created is None
+                else None
+            ),
+            control=(
+                None
+                if created is None
+                else Claim(
+                    ResourceKey(environment_id, "container", created),
+                    actor.user_id,
+                    volumes=run.volumes,
+                )
+            ),
+        )
 
     def _settle_late_create(
         self,

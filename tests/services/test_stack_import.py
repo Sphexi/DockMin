@@ -6,6 +6,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,7 @@ from app.services.stack_deploy import (
     file_digest,
 )
 from app.services.stack_import import (
+    ArchiveAltered,
     ImportBlocked,
     StackImportChanged,
     StackImported,
@@ -38,6 +40,7 @@ from app.services.stack_import import (
     UnlockLimited,
 )
 from app.services.stack_import_plan import ImportChoices
+from app.services.stack_import_store import SPOOL_DIRECTORY
 from app.services.stacks import StackService
 from app.services.volume_views import VolumeNameInUse
 from tests.access_support import ADMIN, ENV_A, STANDARD
@@ -48,6 +51,8 @@ from tests.export_archive_support import (
     PASSPHRASE,
     PLAIN_VALUE,
     SECRET_VALUE,
+    with_changed_data,
+    with_digests_redone,
 )
 from tests.image_support import REFERENCE, binding_rows, register
 from tests.stack_import_support import (
@@ -180,7 +185,9 @@ async def test_a_compose_archive_imports_its_file_variables_files_and_volume_dat
     [event] = await rig.rows("stack_imported")
     assert event["result"] == "success" and event["target_id"] == SOURCE
     assert event["detail"]["volumes_created"] == 1
-    assert event["detail"]["variables"] == 2 and event["detail"]["format_version"] == 1
+    assert event["detail"]["variables"] == 2 and event["detail"]["format_version"] == 2
+    assert event["detail"]["integrity"] == "verified"
+    assert event["detail"]["volume_data_covered"] is True
     assert SECRET_VALUE not in json.dumps(event["detail"])
 
 
@@ -605,6 +612,7 @@ async def test_the_format_version_one_fixture_imports(
 
     assert [item.name for item in review.plan.skipped_volumes] == ["shop-data"]
     assert review.format_version == 1 and imported.volumes == ()
+    assert not review.volume_data_covered
     repository = await stored(stack_rig)
     row = await repository.get(ENV_A, SOURCE)
     assert row is not None
@@ -1343,13 +1351,13 @@ async def test_the_archive_is_decompressed_once_however_many_volumes_it_fills(
     upload_id = await uploaded(service, await build_archive(text=text, volumes=volumes))
     await opened(service, upload_id)
     reads: list[object] = []
-    original = stack_import_archive._entries
+    original = stack_import_archive._Entries
 
-    def counted(*args: object) -> object:
+    def counted(*args: Any) -> object:
         reads.append(args)
-        return original(*args)  # type: ignore[arg-type]
+        return original(*args)
 
-    monkeypatch.setattr(stack_import_archive, "_entries", counted)
+    monkeypatch.setattr(stack_import_archive, "_Entries", counted)
 
     imported = await confirm(service, upload_id)
 
@@ -1387,4 +1395,61 @@ async def test_the_unlock_budget_is_the_shared_gates_and_a_modified_archive_does
 
     assert shared_unlock_gate().remaining(SESSION) == UNLOCK_ATTEMPT_LIMIT - 1
     review = await service.review(ADMIN_SESSION, SESSION, ENV_A, "compose", upload_id)
-    assert review.unlock_remaining == UNLOCK_ATTEMPT_LIMIT - 1 and review.integrity_protected
+    assert review.unlock_remaining == UNLOCK_ATTEMPT_LIMIT - 1
+    assert review.integrity == "not_verified"
+
+
+async def test_an_archive_whose_volume_data_was_changed_is_refused_by_the_passphrase(
+    stack_rig: Rig, host: StackImportEngine
+) -> None:
+    gate = UnlockGate()
+    service, _ = build_importer(stack_rig, gate=gate)
+    upload_id = await uploaded(
+        service, with_digests_redone(with_changed_data(await build_archive()))
+    )
+
+    with pytest.raises(ArchiveAltered):
+        await opened(service, upload_id)
+
+    with pytest.raises(StackUploadGone):
+        await service.review(ADMIN_SESSION, SESSION, ENV_A, "compose", upload_id)
+    assert list((stack_rig.data_dir / SPOOL_DIRECTORY).iterdir()) == []
+    assert gate.remaining(SESSION) == UNLOCK_ATTEMPT_LIMIT and host.volumes == {}
+
+
+async def test_data_that_changed_on_disk_after_the_review_removes_the_volume_and_stores_nothing(
+    stack_rig: Rig, host: StackImportEngine
+) -> None:
+    service, _ = build_importer(stack_rig)
+    archive = await build_archive()
+    upload_id = await uploaded(service, archive)
+    await opened(service, upload_id)
+    [spooled] = (stack_rig.data_dir / SPOOL_DIRECTORY).iterdir()
+    spooled.write_bytes(with_changed_data(archive))
+
+    with pytest.raises(StackImportFailed) as failed:
+        await confirm(service, upload_id)
+
+    assert (failed.value.reason, failed.value.removed) == ("archive_invalid", (DATA_VOLUME,))
+    assert str(failed.value).startswith("Volume 0: the data does not match")
+    assert host.volumes == {}
+    repository = StackRepository(stack_rig.db, stack_rig.registry.vault, stack_rig.clock)
+    assert await repository.get(ENV_A, SOURCE) is None
+
+
+async def test_entering_the_secrets_by_hand_leaves_the_archive_unverified_until_it_is_opened(
+    stack_rig: Rig, host: StackImportEngine
+) -> None:
+    service, _ = build_importer(stack_rig)
+    upload_id = await uploaded(service)
+    choices = ImportChoices(
+        name=SOURCE,
+        entered={f"variable:{SECRET_NAME}": "typed", f"file:{SECRET_FILE}": "typed"},
+    )
+
+    entered = await service.review(ADMIN_SESSION, SESSION, ENV_A, "compose", upload_id, choices)
+    await opened(service, upload_id)
+    verified = await service.review(ADMIN_SESSION, SESSION, ENV_A, "compose", upload_id)
+
+    assert entered.can_import and entered.integrity == "not_verified"
+    assert verified.integrity == "verified" and verified.volume_data_covered

@@ -12,6 +12,7 @@ from app.docker_engine.errors import (
     EngineError,
     EnvironmentUnreachable,
     NotFound,
+    RequestOutcomeUnknown,
     ResponseTooLarge,
     VersionUnsupported,
 )
@@ -90,6 +91,13 @@ def unavailable_from(error: EngineError) -> EnvironmentUnavailable:
     if isinstance(error, EnvironmentUnreachable):
         return EnvironmentUnavailable("unreachable")
     return EnvironmentUnavailable("engine")
+
+
+def change_unavailable_from(error: EngineError) -> EnvironmentUnavailable:
+    """Map the failure of a change, which may have been made when its answer was lost."""
+    if isinstance(error, RequestOutcomeUnknown):
+        return EnvironmentUnavailable("outcome_unknown")
+    return unavailable_from(error)
 
 
 def swarm_unavailable_from(

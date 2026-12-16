@@ -521,11 +521,14 @@ def test_the_published_port_is_bound_to_the_loopback_address(compose: dict[str, 
 
 
 def test_the_grace_period_covers_the_slowest_orderly_stop(compose: dict[str, Any]) -> None:
+    from app.services.recreate_settlement import SETTLE_READ_SECONDS
+    from app.services.shutdown import work_seconds
     from app.serving.launcher import GRACEFUL_SHUTDOWN_SECONDS
 
     seconds = int(str(compose["services"]["dockmin"]["stop_grace_period"]).removesuffix("s"))
 
-    assert seconds > 2 * GRACEFUL_SHUTDOWN_SECONDS
+    assert seconds > 2 * GRACEFUL_SHUTDOWN_SECONDS + work_seconds(seconds)
+    assert work_seconds(seconds) > SETTLE_READ_SECONDS
 
 
 def test_every_setting_the_compose_file_passes_is_one_the_application_reads(

@@ -82,6 +82,7 @@ Failure reasons: those of [Activity events](Reference-Activity-Events#common-fai
 | `credential_unavailable` | The set is not available to the user or the environment, or its secret cannot be read |
 | `volume_changed` | A standard user's volume changed while the container was being created |
 | `cancelled` | The starter cancelled the pull of a job |
+| `shutting_down` | dockmin was closing; nothing was created |
 | `interrupted` | The request ended after the pull and before the container was created, or the server shut down during a job's pull |
 
 Host failures and the other common reasons: [Activity events](Reference-Activity-Events#common-failure-reasons).
@@ -100,12 +101,15 @@ Host failures and the other common reasons: [Activity events](Reference-Activity
 | `anonymous`, `credential_source`, `binding` | `pull` was requested; as for create |
 | `new_container_id` | The new container was created |
 | `old_removed` | The recreate passed its checks: whether the original was removed |
-| `kept_as` | The original was not removed, or a failure left it renamed: the name it carries |
+| `kept_as` | The original was not removed, or a failure could not put it back: the name it carries |
 | `remove_outcome_unknown` | `true` when the removal of the original timed out |
 | `changed` | Category names, comma-separated |
 | `image_changed`, `old_image_id`, `new_image_id` | The new container could be read. `old_image_id` is also set when it could not |
 | `rolled_back` | `true` when a failed recreate, or a failed verification, restored the original |
 | `rollback_failed` | `true` when the original could not be restored. For an automation, a `container_update_rolled_back` row with result `failure` is written then |
+| `rollback_step` | `rollback_failed` is `true` and a step of the rollback did not work: `remove_new`, `rename_original` or `start_original` |
+| `containers_left` | What a failed rollback left: each container's name, full id and state |
+| `recovery` | Why nothing more was changed ([Values](#recreate-recovery)) |
 | `control_moved` | `false` only: the access control could not be moved or copied |
 | `control_restricted` | After `control_moved` is `false`: whether the new container was restricted to administrators |
 | `old_control_kept` | `true` when the original was kept and its control copied |
@@ -119,10 +123,32 @@ Host failures and the other common reasons: [Activity events](Reference-Activity
 | `stage` | The step that failed, when it was not verification: `stop`, `rename`, `create` or `start` |
 | [Health evidence](Reference-Activity-Events-Host-Changes#health-evidence) | `verify_failure` is `unhealthy` or `not_healthy`: the new container's failed check |
 | `restart_count`, `start_error` | `verify_failure` is `exited`: as for [`container_exited`](Reference-Activity-Events-Host-Changes#host-side-container-changes) |
-| `interrupted`, `settled_late` | As for create |
+| `interrupted`, `settled_late` | As for create. Both are `true` on the row of a recreate [settled later](Usage-Containers-Recreate-and-Duplicate#later) |
+| `joiners_left` | The containers that still join the network of an original that was replaced |
 | `fields`, `refused` | Failure rows, as for create |
 
-Failure reasons: `verification_failed` (written by `container-updater`), `cancelled`, `not_recreatable`, `name_changed`, `credential_missing`, `reference_missing` (another referenced object is absent), and the reasons of create. Host failures and the other common reasons: [Activity events](Reference-Activity-Events#common-failure-reasons).
+Failure reasons: `verification_failed` (written by `container-updater`), `outcome_unknown` (a step was not answered, with `rolled_back` when the original was restored), `shutting_down` (dockmin was closing; nothing was changed), `cancelled`, `not_recreatable`, `name_changed`, `credential_missing`, `reference_missing` (another referenced object is absent), and the reasons of create. Host failures and the other common reasons: [Activity events](Reference-Activity-Events#common-failure-reasons).
+
+## Recreate recovery
+
+Values of `recovery` on a failed `container_recreated` row ([Interrupted recreates](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates)):
+
+| `recovery` | Meaning |
+|---|---|
+| `host_unanswered` | The host did not answer, or a step never took effect |
+| `stop_pending` | The original runs, and the stop sent to it may still arrive |
+| `original_gone`, `original_renamed`, `original_unusable` | The original is not on the host, carries another name, or is dead or being removed |
+| `original_stopped_again` | The original was started after the recreate stopped it, and is stopped again |
+| `replacement_changed` | The new container is not where the recreate left it |
+| `name_taken` | A container the recreate did not record holds the original name |
+| `step_refused` | Docker refused the step in `rollback_step` |
+| `replacement_runs`, `replacement_used` | The new container runs, or ran at another time than right after the recreate started it |
+| `original_runs` | The original runs under another name, or beside the new container |
+| `original_stopped_by_other` | The times do not show that the recreate stopped the original |
+| `acted_on` | A user or another automation acted on a container or its stack since |
+| `access_changed` | An access control changed since |
+| `not_permitted` | The user, or the automation and its owner, may no longer do it |
+| `too_old` | The recreate began more than 6 days ago |
 
 ## Terminal and attach
 

@@ -11,16 +11,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from app.auth.errors import ProductError
 from app.services.export_sealing import (
+    IntegrityKey,
     SealedValues,
     SealError,
     is_valid_archive_id,
+    open_archive,
     open_sealed,
     verify_sealed,
 )
 from app.services.volume_manifest import FORMAT_VERSION as VOLUME_FORMAT_VERSION
 from app.services.volume_manifest import VolumeManifest
 
-FORMAT_VERSION: Final = 1
+FORMAT_VERSION: Final = 2
+INTEGRITY_RECORD_SINCE: Final = 2
 MANIFEST_NAME: Final = "manifest.json"
 STACK_FILE_MEMBER: Final = "stack/compose.yaml"
 FILES_DIRECTORY: Final = "stack/files"
@@ -431,9 +434,9 @@ class ExportManifest(_Model):
         return self
 
     @property
-    def integrity_protected(self) -> bool:
-        """Report whether the manifest carries a MAC; False means nothing in it can be verified."""
-        return self.sealed is not None and self.sealed.mac is not None
+    def has_integrity_record(self) -> bool:
+        """Report whether an archive of this version ends with digests of its volumes."""
+        return self.format_version >= INTEGRITY_RECORD_SINCE
 
     def documents(self) -> dict[str, MemberRef | CompanionFile | ContextEntry]:
         """Return the non-volume members the manifest declares, by member path."""
@@ -507,6 +510,17 @@ def open_manifest_secrets(
         manifest.archive_id,
         names,
         authenticated=authenticated_bytes(manifest),
+    )
+
+
+def open_manifest(
+    manifest: ExportManifest, passphrase: str
+) -> tuple[dict[str, bytes], IntegrityKey]:
+    """Open every sealed value as `open_manifest_secrets` does; return the record's key too."""
+    if manifest.sealed is None:
+        raise SealError
+    return open_archive(
+        manifest.sealed, passphrase, manifest.archive_id, authenticated_bytes(manifest)
     )
 
 

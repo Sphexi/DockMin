@@ -915,3 +915,44 @@ def test_from_form_does_not_validate_what_it_collects() -> None:
     assert state.get("memory") == "not a size"
     assert state.checked("init")
     assert state.errors == {}
+
+
+TOO_MANY_PORTS = "Port mappings may cover at most 4096 ports in total."
+
+
+class CountedOnly:
+    """A port range that may be measured and never walked."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __iter__(self) -> Any:
+        raise AssertionError("the ports were expanded")
+
+
+def test_port_ranges_over_the_limit_are_refused_without_being_expanded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.container_spec.PortMapping.container_ports", lambda row: CountedOnly(65535)
+    )
+    rows = {f"port-{n}-container_port": "1-65535" for n in range(ROW_CAPS["ports"])}
+
+    errors = errors_of(**rows)
+
+    assert errors == {"ports": TOO_MANY_PORTS}
+
+
+def test_port_ranges_at_the_limit_still_name_the_row_that_repeats_one() -> None:
+    errors = errors_of(**{"port-0-container_port": "1-4095", "port-1-container_port": "4095"})
+
+    assert list(errors) == ["port-1-container_port"]
+
+
+def test_one_port_over_the_limit_is_refused() -> None:
+    errors = errors_of(**{"port-0-container_port": "1-4096", "port-1-container_port": "5000"})
+
+    assert errors == {"ports": TOO_MANY_PORTS}

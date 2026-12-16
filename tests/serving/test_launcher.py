@@ -663,6 +663,28 @@ async def test_a_second_interrupt_forces_both_listeners_while_the_secondary_igno
     assert fakes[0].events.index("secondary:done") < fakes[0].events.index("primary:told")
 
 
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
+async def test_a_second_signal_of_either_kind_hurries_the_shutdown_and_the_first_does_not(
+    fakes: list[FakeServer], monkeypatch: pytest.MonkeyPatch, second: signal.Signals
+) -> None:
+    monkeypatch.setattr(FakeServer, "ignore_stop", True)
+    hurried: list[str] = []
+
+    def hurry() -> None:
+        hurried.append("hurried")
+        for server in fakes:
+            server.force_exit = True
+
+    supervising = asyncio.ensure_future(launcher._supervise(fake_configs(), hurry))
+    sender = asyncio.create_task(deliver_after_start(fakes, supervising, signal.SIGTERM))
+    await sender
+    after_one = list(hurried)
+    signal.raise_signal(second)
+    status = await supervising
+
+    assert (after_one, hurried, status) == ([], ["hurried"], launcher.EXIT_OK)
+
+
 async def test_a_secondary_that_fails_still_has_the_primary_stopped_and_the_error_propagates(
     fakes: list[FakeServer], monkeypatch: pytest.MonkeyPatch
 ) -> None:

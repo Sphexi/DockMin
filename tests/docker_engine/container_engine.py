@@ -179,6 +179,7 @@ class Box:
     restart_count: int = 0
     exit_code: int = 0
     started_at: str | None = None
+    finished_at: str | None = None
     after_restart: str = "running"
     created_text: str | None = None
     image_id: str = "sha256:aaa"
@@ -222,7 +223,9 @@ class Box:
             "Restarting": self.state == "restarting",
             "ExitCode": 0 if live else self.exit_code,
             "StartedAt": self.started_at or engine_time(CREATED + 60),
-            "FinishedAt": "0001-01-01T00:00:00Z" if live else engine_time(CREATED + 120),
+            "FinishedAt": (
+                "0001-01-01T00:00:00Z" if live else self.finished_at or engine_time(CREATED + 120)
+            ),
         }
         if self.health is not None:
             state["Health"] = {

@@ -343,6 +343,7 @@ class _Failure:
     title: str
     message: str
     busy: BusyView | None = None
+    unknown: bool = False
 
 
 def _failure_of(error: Exception, services: ContainerServices, actor: Principal) -> _Failure:
@@ -364,7 +365,8 @@ def _failure_of(error: Exception, services: ContainerServices, actor: Principal)
     if isinstance(error, EngineRefused):
         return _Failure(502, "Docker refused the action", str(error))
     if isinstance(error, EnvironmentUnavailable):
-        return _Failure(503, *unreachable_copy(error))
+        unknown = error.kind == "outcome_unknown"
+        return _Failure(503, *unreachable_copy(error), unknown=unknown)
     if isinstance(error, ContainerTooLarge):
         return _Failure(503, "The container cannot be read", str(error))
     if isinstance(error, PermissionDenied):
@@ -1504,6 +1506,7 @@ def _action_result_context(
         "view": view,
         "outcome": outcome,
         "busy": None if failure is None else failure.busy,
+        "unknown": failure is not None and failure.unknown,
         "failure_title": "" if failure is None else failure.title,
         "failure_message": "" if failure is None else failure.message,
         "can_retry": failure is not None and failure.status in RETRYABLE,

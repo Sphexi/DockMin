@@ -1,4 +1,4 @@
-"""Writes a stack or container export as one gzip stream: manifest, documents, then volumes."""
+"""Writes a stack or container export as one gzip stream, ending with its integrity record."""
 
 import tarfile
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -6,6 +6,12 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass
 
 from app.services.export_build import PreparedExport
+from app.services.export_integrity import (
+    INTEGRITY_NAME,
+    VolumeDigest,
+    WrittenVolume,
+    integrity_record,
+)
 from app.services.volume_export_writer import (
     GzipTarStream,
     SkippedMember,
@@ -47,10 +53,10 @@ class ExportArchiveStream(GzipTarStream):
     """The export archive as gzip chunks; `volumes[i]` supplies `prepared.manifest.volumes[i]`.
 
     Members are written in this order: `manifest.json`, the documents, then for each volume its
-    manifest, its files under `<prefix>/data/` and `<prefix>/skipped.json`. Volume data is read
-    only as it is written, never held. StreamMalformed when a volume's tar is not that of one
-    directory; any error of a source or its context manager is raised as it came. `volume_results`
-    fills in as volumes complete.
+    manifest, its files under `<prefix>/data/` and `<prefix>/skipped.json`, and last
+    `integrity.json`. Volume data is read and digested only as it is written, never held.
+    StreamMalformed when a volume's tar is not that of one directory; any error of a source or its
+    context manager is raised as it came. `volume_results` fills in as volumes complete.
     """
 
     def __init__(self, prepared: PreparedExport, volumes: Sequence[VolumeSource] = ()) -> None:
@@ -69,8 +75,20 @@ class ExportArchiveStream(GzipTarStream):
         add_document(out, manifest.member, manifest.content)
         for document in self._prepared.documents:
             add_document(out, document.member, document.content)
+        digests: list[VolumeDigest] = []
         for section, source in zip(self._prepared.manifest.volumes, self._sources, strict=True):
-            self._write_volume(out, section.prefix, section.manifest, source)
+            written = WrittenVolume(section.prefix)
+            with written.tap(out):
+                self._write_volume(out, section.prefix, section.manifest, source)
+            # The volume's manifest and skipped.json are members too.
+            digests.append(written.digest(self.volume_results[-1].entries + 2))
+        add_document(
+            out,
+            INTEGRITY_NAME,
+            integrity_record(
+                self._prepared.manifest, manifest.content, digests, self._prepared.integrity_key
+            ),
+        )
 
     def _write_volume(
         self, out: tarfile.TarFile, prefix: str, manifest: VolumeManifest, source: VolumeSource

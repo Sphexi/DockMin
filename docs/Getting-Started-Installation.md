@@ -89,7 +89,7 @@ docker run -d --name dockmin --restart unless-stopped \
   --memory 1g \
   --cpus 2 \
   --pids-limit 512 \
-  --stop-timeout 45 \
+  --stop-timeout 150 \
   --log-opt max-size=10m \
   --log-opt max-file=5 \
   ghcr.io/sphexi/dockmin:latest
@@ -102,7 +102,7 @@ docker run -d --name dockmin --restart unless-stopped \
 | `--cap-drop ALL` | No Linux capabilities |
 | `--security-opt no-new-privileges:true` | A process cannot gain privileges through `exec` |
 | `--memory 1g`, `--cpus 2`, `--pids-limit 512` | Resource limits |
-| `--stop-timeout 45` | Seconds Docker waits for the shutdown sequence before killing the container |
+| `--stop-timeout 150` | Seconds Docker waits for the shutdown sequence before killing the container ([Time allowed for a stop](Reference-Deployment-Startup#time-allowed-for-a-stop)) |
 | `--log-opt max-size=10m`, `--log-opt max-file=5` | Five log files of 10 MB each |
 
 Success: `docker ps --filter name=dockmin` reports `(healthy)`. Failure: a `startup_check_failed` line in `docker logs dockmin` ([Self-check failures](Troubleshooting-Startup#self-check-failures)).

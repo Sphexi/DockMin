@@ -8,6 +8,7 @@ from httpx import AsyncClient, Response
 from app.registry_client.manifests import ManifestCheckFailed, ManifestCheckKind
 from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
+from app.registry_client.reuse import SetReuse
 from tests.access_support import container_id
 from tests.auth_support import STANDARD_USERNAME
 from tests.docker_engine.container_engine import ContainerEngine
@@ -137,7 +138,12 @@ class ScriptedManifests:
         self.calls: list[tuple[RegistryTarget, ImageReference, RegistryLogin | None]] = []
 
     async def head_digest(
-        self, target: RegistryTarget, reference: ImageReference, login: RegistryLogin | None
+        self,
+        target: RegistryTarget,
+        reference: ImageReference,
+        login: RegistryLogin | None,
+        *,
+        reuse: SetReuse | None = None,
     ) -> str:
         self.calls.append((target, reference, login))
         answer = self.answers.get(reference.key, digest(2))

@@ -13,6 +13,7 @@ from app.auth.principal import Principal
 from app.registry_client.manifests import ManifestCheckKind, check_message
 from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
+from app.registry_client.reuse import SetReuse
 from app.services.bulk_binding_plan import (
     BulkBindingReview,
     LeftOutImage,
@@ -70,7 +71,12 @@ class ByLogin(ScriptedManifests):
         self.by_login: dict[str | None, str | ManifestCheckKind] = dict(answers)
 
     async def head_digest(
-        self, target: RegistryTarget, reference: ImageReference, login: RegistryLogin | None
+        self,
+        target: RegistryTarget,
+        reference: ImageReference,
+        login: RegistryLogin | None,
+        *,
+        reuse: SetReuse | None = None,
     ) -> str:
         self.default = self.by_login.get(
             None if login is None else login.username, ManifestCheckKind.AUTHENTICATION

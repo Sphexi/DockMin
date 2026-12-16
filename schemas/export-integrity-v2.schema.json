@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "export-integrity-v2.schema.json",
+  "title": "IntegrityRecord",
+  "$defs": {
+    "VolumeDigest": {
+      "additionalProperties": false,
+      "description": "The digest of every tar byte of one volume, from its first header to its last padding.",
+      "properties": {
+        "prefix": {
+          "description": "Member prefix `volumes/{index}`.",
+          "pattern": "^volumes/[0-9]{1,3}$",
+          "title": "Prefix",
+          "type": "string"
+        },
+        "members": {
+          "description": "Number of members under the prefix, `manifest.json` included.",
+          "minimum": 1,
+          "title": "Members",
+          "type": "integer"
+        },
+        "size": {
+          "description": "Tar bytes of those members: headers, contents and padding.",
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "SHA-256 of those bytes in archive order, 64 hex digits.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefix",
+        "members",
+        "size",
+        "sha256"
+      ],
+      "title": "VolumeDigest",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What `integrity.json` records of the archive it ends.",
+  "properties": {
+    "format_version": {
+      "const": 2,
+      "description": "Archive format version, equal to the manifest's.",
+      "minimum": 1,
+      "title": "Format Version",
+      "type": "integer"
+    },
+    "archive_id": {
+      "description": "The manifest's `archive_id`.",
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Archive Id",
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "description": "SHA-256 of the archive's `manifest.json`, 64 hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Manifest Sha256",
+      "type": "string"
+    },
+    "volumes": {
+      "description": "One entry for each volume, in archive order.",
+      "items": {
+        "$ref": "#/$defs/VolumeDigest"
+      },
+      "maxItems": 64,
+      "title": "Volumes",
+      "type": "array"
+    },
+    "mac": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9+/]{43}=$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Base64 HMAC-SHA-256 over the record without `mac`, under a key derived from the passphrase; null when the archive has no sealed values.",
+      "title": "Mac"
+    }
+  },
+  "required": [
+    "format_version",
+    "archive_id",
+    "manifest_sha256",
+    "volumes",
+    "mac"
+  ],
+  "type": "object"
+}

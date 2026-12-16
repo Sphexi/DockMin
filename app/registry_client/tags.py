@@ -97,6 +97,8 @@ class TagClient:
         except Exception as error:
             _log.error("tag_list_crashed", extra={"error": type(error).__name__}, exc_info=error)
             failure = ManifestCheckKind.PROTOCOL
+        finally:
+            attempt.close()
         if failure is not None:
             _log.debug("tag_list_failed", extra={"kind": failure.value})
             raise TagListFailed(failure)

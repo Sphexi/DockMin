@@ -1017,15 +1017,25 @@ def _label_errors(spec: ContainerSpec, add: _Add) -> None:
 
 
 def _port_errors(spec: ContainerSpec, add: _Add) -> None:
+    if sum(len(row.container_ports()) for row in spec.ports) > MAX_EXPANDED_PORTS:
+        add("ports", f"Port mappings may cover at most {MAX_EXPANDED_PORTS} ports in total.")
+    else:
+        _duplicate_port_errors(spec, add)
+    if spec.network_mode in ("host", "none"):
+        if spec.ports:
+            add("ports", "Ports cannot be published in host or none network mode.")
+        if spec.publish_all:
+            add("publish_all", "Ports cannot be published in host or none network mode.")
+
+
+def _duplicate_port_errors(spec: ContainerSpec, add: _Add) -> None:
     published: set[tuple[str, int, str]] = set()
     bindings: set[tuple[str, int | None, int, str]] = set()
-    expanded = 0
     for ordinal, row in enumerate(spec.ports):
         slot = _slot(spec.ports, ordinal)
         ip = "0.0.0.0" if row.host_ip in ("", "0.0.0.0") else row.host_ip
         host_ports = row.host_ports()
         for index, container_port in enumerate(row.container_ports()):
-            expanded += 1
             host_port = None if host_ports is None else host_ports[index]
             if host_port is not None:
                 key = (ip, host_port, row.protocol)
@@ -1041,13 +1051,6 @@ def _port_errors(spec: ContainerSpec, add: _Add) -> None:
                     "This container port is mapped twice to the same host binding.",
                 )
             bindings.add(full)
-    if expanded > MAX_EXPANDED_PORTS:
-        add("ports", f"Port mappings may cover at most {MAX_EXPANDED_PORTS} ports in total.")
-    if spec.network_mode in ("host", "none"):
-        if spec.ports:
-            add("ports", "Ports cannot be published in host or none network mode.")
-        if spec.publish_all:
-            add("publish_all", "Ports cannot be published in host or none network mode.")
 
 
 def _mount_errors(spec: ContainerSpec, add: _Add) -> None:

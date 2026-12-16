@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from types import MappingProxyType
 from typing import Final, Literal
 
@@ -311,7 +312,7 @@ class JobService:
         length = PAUSE_DURATIONS.get(duration)
         if length is None:
             raise ValidationFailed({"duration": PAUSE_CHOICES})
-        with after_commit(self._db, self._scheduler.wake):
+        with after_commit(self._db, partial(self._scheduler.wake, (job_id,))):
             async with self._db.transaction():
                 job = await self._rule_less(job_id)
                 current_audit().detail["subsystem"] = job.subsystem
@@ -328,7 +329,8 @@ class JobService:
     async def resume(self, actor: Principal, job_id: int) -> None:
         """Clear the pause on a rule-less job; administrators only."""
         require_administrator(actor)
-        with after_commit(self._db, self._scheduler.wake):
+        changed: list[int] = []
+        with after_commit(self._db, partial(self._scheduler.wake, changed)):
             async with self._db.transaction():
                 job = await self._rule_less(job_id)
                 current_audit().detail["subsystem"] = job.subsystem
@@ -337,6 +339,7 @@ class JobService:
                     return
                 resumed = replace(job, paused_until=None)
                 await self._jobs.set_paused(job_id, None, await self._next_run(resumed, None))
+                changed.append(job_id)
 
     async def enable(self, actor: Principal, job_id: int) -> None:
         """Re-enable a job disabled after repeated failures; administrators only."""
@@ -405,10 +408,10 @@ class JobService:
         require_administrator(actor)
         if name not in SUBSYSTEMS or name in UNSCHEDULED_SUBSYSTEMS:
             raise ResourceNotFound("not found")
-        with after_commit(self._db, self._scheduler.wake):
-            changed = await self._switch_subsystem(actor, name, enabled=enabled)
-            if changed:
-                await self._reschedule_subsystem(name, enabled=enabled)
+        job_ids = await self._jobs.ids_for_subsystem(name)
+        if await self._switch_subsystem(actor, name, enabled=enabled):
+            self._scheduler.wake(job_ids)
+            await self._reschedule_subsystem(name, enabled=enabled)
 
     @audited(
         action=lambda a: "subsystem_enabled" if a["enabled"] else "subsystem_disabled",
@@ -430,22 +433,24 @@ class JobService:
         available = self._subsystems.get(name) is not None
         job_ids = await self._jobs.ids_for_subsystem(name)
         for start in range(0, len(job_ids), SUBSYSTEM_BATCH):
-            async with self._db.transaction():
-                now = self._clock()
-                for job_id in job_ids[start : start + SUBSYSTEM_BATCH]:
-                    summary = await self._jobs.summary(job_id)
-                    if summary is None:
-                        continue
-                    await self._jobs.set_next_run(
-                        job_id,
-                        next_run_text(
-                            summary.job,
-                            summary.rule_gate,
-                            subsystem_enabled=enabled,
-                            available=available,
-                            now=now,
-                        ),
-                    )
+            batch = job_ids[start : start + SUBSYSTEM_BATCH]
+            with after_commit(self._db, partial(self._scheduler.wake, batch)):
+                async with self._db.transaction():
+                    now = self._clock()
+                    for job_id in batch:
+                        summary = await self._jobs.summary(job_id)
+                        if summary is None:
+                            continue
+                        await self._jobs.set_next_run(
+                            job_id,
+                            next_run_text(
+                                summary.job,
+                                summary.rule_gate,
+                                subsystem_enabled=enabled,
+                                available=available,
+                                now=now,
+                            ),
+                        )
 
     @audited(
         action="scheduled_job_enabled",
@@ -455,7 +460,8 @@ class JobService:
     )
     async def _enable(self, actor: Principal, job_id: int, *, environment_id: int | None) -> None:
         require_administrator(actor)
-        with after_commit(self._db, self._scheduler.wake):
+        changed: list[int] = []
+        with after_commit(self._db, partial(self._scheduler.wake, changed)):
             async with self._db.transaction():
                 job = await self._required_job(job_id)
                 if job.is_enabled:
@@ -465,6 +471,7 @@ class JobService:
                 current_audit().detail.update(_job_names(job, rule))
                 enabled = replace(job, is_enabled=True, consecutive_failures=0)
                 await self._jobs.enable(job_id, await self._next_run(enabled, rule))
+                changed.append(job_id)
 
     @audited(
         action="job_run_requested",

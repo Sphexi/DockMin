@@ -39,10 +39,10 @@
 | `Up to date`, same image | Counted `up_to_date` | Counted `up_to_date` |
 | `Pinned` | Skipped, `pinned` | Skipped, `pinned` |
 | `Unknown` with a credential or address reason | Failed object, reason `credential_mismatch`, `credential_unavailable`, `authentication_required` or `private_address` | [Refused](Operations-Automation-Container-Updater-Holds-and-Cleanup#refusals-and-holds) |
-| `Unknown` with `no_local_digest` | Counted `unknown` | Counted `unknown` |
+| `Unknown` with `no_local_digest` or `busy` | Counted `unknown` | Counted `unknown` |
 | Any other `Unknown`: the registry failures of [Images](Usage-Images-Update-Checks#results) | Failed object, reason the check's | Failed object, reason the check's. Nothing is written |
 
-- A result that could not be decided is never treated as up to date. Except for `no_local_digest`, it fails the object, so the run is `partial` or `failure` and notifies ([Outcomes](Operations-Automation-Runs#outcomes)).
+- A result that could not be decided is never treated as up to date. Except for `no_local_digest` and `busy` (no check slot came free), it fails the object, so the run is `partial` or `failure` and notifies ([Outcomes](Operations-Automation-Runs#outcomes)).
 - A reference with no binding is checked and pulled anonymously. A registry that refuses it gives `authentication_required`, which update mode refuses once and then holds until the image is bound to a credential set ([Credential bindings](Usage-Images-Credential-Bindings#bindings)) or the reason changes.
 - A binding whose set was deleted, or whose registry address changed, behaves as no binding. Each such reference is counted `anonymous_fallback` in the run detail.
 - Entries with authentication off, among them those a new instance starts with ([Registries](Administration-Registries#entries-a-new-instance-starts-with)), are required only for a registry on a private network. With an entry granted at the registry address the [address policy](Reference-Security#address-policy) applies; without one every address that is not globally routable is refused as `private_address`.
@@ -93,6 +93,7 @@ A container or labels target. Containers are handled in name order. The first co
 | Restrictions | By the owner's role. A standard-user owner is refused a container that uses administrator-only options, and is checked for access to its volumes and networks as a user is |
 | Name | A different name at the recreate than when the container was examined fails with `name_changed` |
 | Not running | Skipped, `not_running`. Nothing changes |
+| Left by an earlier run | In update mode, a run first settles the recreates this automation left open on the host ([Interrupted recreates](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates)), then lists its containers. One that cannot be settled does not stop the run |
 | Locks | The container, and for a container of a stack also the stack. Held by another action after the lock wait: `busy` |
 | Old container | Removed after verification passes. If it cannot be removed, the original is kept |
 | Failure reasons | `verification_failed`, `not_recreatable`, `restricted_option`, `name_changed`, `object_busy` and the other [recreate reasons](Usage-Containers-Recreate-and-Duplicate#failures-and-rollback) |

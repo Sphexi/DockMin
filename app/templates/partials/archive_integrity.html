@@ -1,0 +1,27 @@
+{% macro integrity_fact(review) %}
+{% if review.integrity == "unprotected" %}None: the archive has no passphrase
+{% elif review.integrity == "not_verified" %}Not verified: the passphrase has not opened the archive
+{% elif review.volume_data_covered %}Verified with the passphrase
+{% else %}Verified with the passphrase, except the volume data
+{% endif %}
+{% endmacro %}
+
+{% macro integrity_alerts(review, contents, advice="") %}
+{% if review.integrity == "unprotected" %}
+<div class="panel panel--alert" role="note">
+  <h2>This archive has no integrity protection</h2>
+  <p>It holds no sealed values, so no passphrase can verify it. Nothing in it can be verified as unmodified: {{ contents }}. The checks made at upload find damage, not a deliberate change.{% if advice %} {{ advice }}{% endif %}</p>
+</div>
+{% elif review.integrity == "not_verified" %}
+<div class="panel panel--alert" role="note">
+  <h2>This archive has not been verified</h2>
+  <p>Only opening the sealed values with the passphrase verifies that it is unmodified. Entering the secret values by hand does not. Until then nothing in it is verified: {{ contents }}.{% if advice %} {{ advice }}{% endif %}</p>
+</div>
+{% endif %}
+{% if review.integrity != "unprotected" and not review.volume_data_covered %}
+<div class="panel panel--alert" role="note">
+  <h2>The passphrase does not cover the volume data</h2>
+  <p>The archive has format version {{ review.format_version }}, which holds no digest of the volumes' files. A change to them cannot be found, with or without the passphrase. Export it again to cover them.</p>
+</div>
+{% endif %}
+{% endmacro %}

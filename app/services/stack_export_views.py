@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from app.db.repositories.stack import StackKind
+from app.services.export_integrity import INTEGRITY_NAME
 from app.services.export_manifest import (
     CONTEXTS_DIRECTORY,
     FILES_DIRECTORY,
@@ -114,6 +115,7 @@ class StackExportConfirmation:
             STACK_FILE_MEMBER,
             *(item.member for item in self.files if item.member is not None),
             *(item.member for item in self.contexts),
+            INTEGRITY_NAME,
         )
 
     @property

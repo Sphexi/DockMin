@@ -179,7 +179,7 @@ async def test_the_review_names_what_the_archive_creates_and_never_a_secret_valu
 
     assert review.status_code == OK and review.headers["cache-control"] == "no-store"
     assert "shop-web-1" in text and "shop_default" in text and DATA_VOLUME in text
-    assert "Format version 1" in text and "DB_PASSWORD" in text and "tls.key" in text
+    assert "Format version 2" in text and "DB_PASSWORD" in text and "tls.key" in text
     assert "Sealed values" in text and "Open the sealed values" in text
     assert hidden_values(review, "expected_plan") and hidden_values(review, "csrf_token")
     assert "hx-" not in review.text.split("<main", 1)[1]
@@ -376,6 +376,7 @@ async def test_the_review_always_shows_the_stack_file_and_says_when_nothing_prot
 
     assert "image: nginx:1" in sealed.text and "image: nginx:1" in unprotected.text
     assert "no integrity protection" not in visible_text(sealed)
+    assert "This archive has not been verified" in visible_text(sealed)
     assert "no integrity protection" in visible_text(unprotected)
 
 

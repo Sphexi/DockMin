@@ -13,6 +13,7 @@ from app.docker_engine.transport import configure_tls_workdir
 from app.services.bulk_binding_store import BulkBindingReviewStore
 from app.services.compose_setup import ComposeRuntime
 from app.services.container_import_store import PreparedContainerStore
+from app.services.critical_sections import CriticalSections
 from app.services.environment_connector import ProbeCoordinator
 from app.services.environment_snapshots import (
     EnvironmentSnapshotService,
@@ -62,6 +63,7 @@ class EngineRuntime:
     imported_volumes: ImportedVolumes = field(default_factory=ImportedVolumes)
     prepared_containers: PreparedContainerStore = field(default_factory=PreparedContainerStore)
     instance_name: str = DEFAULT_INSTANCE_NAME
+    sections: CriticalSections = field(default_factory=CriticalSections)
 
     @property
     def stale_after(self) -> timedelta:

@@ -1,7 +1,7 @@
 """One plain sentence for each activity event, built from what the row recorded."""
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, NamedTuple
 
@@ -16,6 +16,8 @@ SHORT_ID: Final = 12
 SHORT_COMMIT: Final = 7
 TIMED_OUT_EXIT_CODE: Final = -1
 
+_LEFT_CONTAINER: Final = re.compile(r"(\S+) \(([0-9a-f]{64}), ([a-z]+)\)")
+_RUNNING: Final = frozenset({"running", "paused", "restarting"})
 _HEX_ID: Final = re.compile(r"(?:sha256:)?([0-9a-f]{40,64})")
 _CLASS_NAME: Final = re.compile(r"(?:[A-Z][a-z0-9]+)+")
 _LISTED_REASON: Final = re.compile(r"\(([a-z_]{1,64})\)")
@@ -44,6 +46,7 @@ _REASONS: Final[Mapping[str, str]] = {
     "rollback_failed": "the previous version could not be put back",
     "conflict": "its state did not allow it",
     "verification_failed": "the new container did not pass its checks",
+    "shutting_down": "dockmin was shutting down",
 }
 
 _VERIFY_FAILURES: Final[Mapping[str, str]] = {
@@ -127,6 +130,11 @@ class _Facts:
     @property
     def failed(self) -> bool:
         return self.event.result == "failure"
+
+    @property
+    def unconfirmed(self) -> bool:
+        """Report a change that was sent and never confirmed, so it may have happened."""
+        return self.failed and self.detail.get("reason") == "outcome_unknown"
 
     def text(self, key: str, limit: int = MAX_VALUE) -> str:
         value = self.detail.get(key)
@@ -228,6 +236,8 @@ def summary_of(
 
 
 def _plain(facts: _Facts, subject: str, done: str) -> Summary:
+    if facts.unconfirmed:
+        return Summary(f"It is not known whether {subject} was {done}{facts.by}", facts.why)
     if facts.failed:
         return Summary(f"{subject} could not be {done}{facts.by}", facts.why)
     cut_short = " (interrupted)" if facts.flag("interrupted") else ""
@@ -306,6 +316,8 @@ def _restarted(facts: _Facts, _: bool) -> Summary:
     subject, joined = facts.container, facts.text("joined")
     if facts.failed:
         headline = f"{subject} could not be restarted{facts.by}"
+        if facts.unconfirmed:
+            headline = f"It is not known whether {subject} was restarted{facts.by}"
         shared = f"it shares the network of {joined}; " if joined else ""
         return Summary(headline, f"{shared}{facts.why}")
     headline = f"{subject} was restarted{facts.by}"
@@ -359,6 +371,8 @@ def _recreated(facts: _Facts, _: bool) -> Summary:
     updated = bool(facts.text("image_after") or facts.text("digest_after"))
     done = f"updated to {reference}" if updated and reference else "recreated"
     if facts.failed:
+        if left := _left_behind(facts):
+            return Summary(f"{subject} could not be {done}{facts.by}", left)
         why = facts.why
         if facts.flag("rolled_back"):
             why = f"{why}; the old container was put back"
@@ -372,10 +386,54 @@ def _recreated(facts: _Facts, _: bool) -> Summary:
     return Summary(headline)
 
 
+def _left_behind(facts: _Facts) -> str:
+    """Name each container a failed recreate left, its state, and what is left to do by hand."""
+    found = _LEFT_CONTAINER.findall(str(facts.detail.get("containers_left") or ""))
+    if not found:
+        return ""
+    cause = (
+        "it was interrupted" if facts.flag("interrupted") else reason_words(facts.text("reason"))
+    )
+    named = ", ".join(f"{clean(name)} ({clean(state)})" for name, _, state in found)
+    return f"{cause}. Left on the host: {named}. {_left_to_do(facts, found)}"
+
+
+def _left_to_do(facts: _Facts, found: Sequence[tuple[str, str, str]]) -> str:
+    original = next((each for each in found if each[1] == facts.event.target_id), None)
+    others = [each for each in found if each is not original]
+    recovery = facts.text("recovery")
+    if original is None:
+        return f"The original no longer exists; check that {clean(others[0][0])} is the one wanted"
+    if recovery == "name_taken":
+        back = _back(facts, original)
+        return f"Another container has the name {facts.container}: free it, then {back}"
+    if others:
+        other = clean(others[0][0])
+        if others[0][2] in _RUNNING:
+            return f"Keep one: remove the original, or remove {other} and {_back(facts, original)}"
+        return f"Remove {other}, then {_back(facts, original)}"
+    if recovery == "stop_pending":
+        return "The stop may still take effect: start it again if it does"
+    return f"To finish, {_back(facts, original)}"
+
+
+def _back(facts: _Facts, original: tuple[str, str, str]) -> str:
+    """Say how the original gets its name and its process back."""
+    steps = []
+    if original[0] != facts.recorded_name:
+        steps.append(f"rename the original to {facts.container}")
+    if original[2] not in _RUNNING:
+        steps.append("start it" if steps else "start the original if it should run")
+    return " and ".join(steps) or "check the original"
+
+
 def _rolled_back(facts: _Facts, output: bool) -> Summary:
     subject = facts.container if facts.event.target_type == "container" else facts.named("Service")
     if facts.failed:
-        return Summary(f"{subject} could not be rolled back after a failed update", facts.why)
+        return Summary(
+            f"{subject} could not be rolled back after a failed update",
+            _left_behind(facts) or facts.why,
+        )
     failure = facts.text("verify_failure")
     cause = _VERIFY_FAILURES.get(failure) or reason_words(
         failure or facts.text("rollback_reason") or facts.text("reason")

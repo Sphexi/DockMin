@@ -40,7 +40,7 @@ The stack export limits and the export format version apply to a container expor
 |Write stall|60 s without a byte accepted by the host; the host's reply is waited for 600 s|Volume, stack and container import|The import fails. A volume import removes the volume it created|
 |Write time|No total limit|Volume, stack and container import|—|
 
-- Decompressed bytes read, stack import: the file data limit, plus the volume allowance (8 KiB for each allowed entry and 2 MiB), plus 128 KiB, 20 files of 64 KiB and 64 MiB for the documents, plus the 16 MiB manifest and 17 MiB for each volume's manifest and `skipped.json`.
+- Decompressed bytes read, stack import: the file data limit, plus the volume allowance (8 KiB for each allowed entry and 2 MiB), plus 128 KiB, 20 files of 64 KiB and 64 MiB for the documents, plus the 16 MiB manifest and 17 MiB for each volume's manifest and `skipped.json`, plus 64 KiB for `integrity.json`.
 - Reverse proxy limits for imports: [Reverse proxy](Getting-Started-Installation-Reverse-Proxy).
 
 ## Archive entry limits
@@ -51,6 +51,7 @@ The stack export limits and the export format version apply to a container expor
 |`manifest.json`|1 MiB|Volume import|`The archive's manifest.json is not a valid volume manifest.`|
 |`skipped.json`|16 MiB|Volume import|`The file is not a readable volume export archive.`|
 |`manifest.json`|16 MiB|Stack import|`The archive's manifest.json is too large.`|
+|`integrity.json`|64 KiB|Stack and container import|`The archive holds a document that is not usable.`|
 |Extension headers|16 and 1 MiB for one entry. Each counts toward the 2,000,000 entries|Volume and container import|`The file is not a readable volume export archive.`|
 |Path depth|128 components below `data/`|Volume and container import|`The archive holds an entry nested too deeply.`|
 |Entry names held|64 MiB of name space, each component counting its length plus 32 bytes|Volume and container import|`The archive's entry names take more space than allowed.`|

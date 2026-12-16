@@ -251,7 +251,7 @@ async def test_the_post_downloads_an_archive_with_the_headers_of_an_attachment(
     assert response.headers["cache-control"] == NO_STORE
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-type"] == "application/gzip"
-    assert (manifest.format_version, manifest.kind) == (1, "compose_stack")
+    assert (manifest.format_version, manifest.kind) == (2, "compose_stack")
     assert members[f"volumes/0/data/{NOTE_FILE}"][1] == NOTE
     assert manifest.sealed is not None
     assert (

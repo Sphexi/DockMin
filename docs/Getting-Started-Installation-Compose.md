@@ -22,7 +22,7 @@ The shipped [`compose.yaml`](https://github.com/Sphexi/DockMin/blob/main/compose
 | Capabilities | `cap_drop: [ALL]` |
 | Privileges | `security_opt: [no-new-privileges:true]` |
 | Limits | `cpus: "2"`, `memory: 1g`, `pids: 512` |
-| Stop grace period | `45s` |
+| Stop grace period | `150s` ([Time allowed for a stop](Reference-Deployment-Startup#time-allowed-for-a-stop)) |
 | Logging | `json-file`, `max-size: 10m`, `max-file: "5"` |
 | Restart | `unless-stopped` |
 | Variables passed | [Variables passed by `compose.yaml`](Reference-Configuration#variables-passed-by-composeyaml) |

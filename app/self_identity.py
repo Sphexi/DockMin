@@ -61,6 +61,7 @@ class SelfIdentity:
     unreadable: tuple[int, ...] = ()
     listing_failed: bool = False
     mount_sources: Mapping[int, frozenset[str]] = field(default_factory=dict)
+    stop_timeout: int | None = None
 
     @property
     def containerised(self) -> bool:
@@ -236,6 +237,7 @@ class ContainerFacts:
     swarm_service_id: str | None = None
     swarm_node_id: str | None = None
     mount_sources: frozenset[str] | None = None
+    stop_timeout: int | None = None
 
 
 class HostProbe(Protocol):
@@ -460,6 +462,7 @@ def _retained(previous: SelfIdentity, ref: EnvironmentRef) -> _Home | None:
             previous.swarm_service.get(environment_id),
             previous.swarm_node.get(environment_id),
             previous.mount_sources.get(environment_id),
+            previous.stop_timeout,
         ),
     )
 
@@ -499,4 +502,7 @@ def _identity_of(
             for h in ordered
             if h.facts.mount_sources is not None
         },
+        stop_timeout=next(
+            (h.facts.stop_timeout for h in ordered if h.facts.stop_timeout is not None), None
+        ),
     )

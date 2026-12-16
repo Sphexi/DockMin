@@ -1,6 +1,7 @@
 """Create forms, a recreatable container, and a recording pull-credential resolver."""
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -60,6 +61,24 @@ class ResolverStub:
         return self.credentials
 
 
+class SettleClock:
+    """A recovery's sleep and monotonic clock: a nap passes at once, then runs the script."""
+
+    def __init__(self, script: Callable[[int], None] | None = None) -> None:
+        self.now = 0.0
+        self.naps = 0
+        self._script = script
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.naps += 1
+        if self._script is not None:
+            self._script(self.naps)
+
+    def monotonic(self) -> float:
+        return self.now
+
+
 def creation_with(
     rig: ContainerRig, clock: Clock, resolver: ResolverStub
 ) -> ContainerCreateService:
@@ -80,11 +99,15 @@ def creation_with(
 
 
 def recreation_with(
-    rig: ContainerRig, clock: Clock, resolver: ResolverStub
+    rig: ContainerRig,
+    clock: Clock,
+    resolver: ResolverStub,
+    settle: SettleClock | None = None,
 ) -> ContainerRecreateService:
-    """The rig's recreation service, rebuilt around a different credential resolver."""
+    """The rig's recreation service, rebuilt around a credential resolver and a settle clock."""
     db: Session = rig.db
     database: Database = rig.database
+    waits = settle or SettleClock()
     return ContainerRecreateService(
         db=db,
         database=database,
@@ -95,6 +118,9 @@ def recreation_with(
         activity=ActivityRecorder(db, clock),
         clock=clock,
         credentials=resolver,
+        sections=rig.engine.sections,
+        sleep=waits.sleep,
+        monotonic=waits.monotonic,
     )
 
 

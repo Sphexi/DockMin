@@ -146,7 +146,7 @@ async def test_the_post_downloads_an_archive_that_matches_the_confirmation(
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-type"] == "application/gzip"
-    assert (manifest.format_version, manifest.secrets) == (1, "sealed")
+    assert (manifest.format_version, manifest.secrets) == (2, "sealed")
     assert [v.manifest.name for v in manifest.volumes] == [VOLUME]
     assert members[f"{manifest.volumes[0].prefix}/data/{NOTE_FILE}"][1] == NOTE
     assert SECRET_VALUE not in archive_text(members) and PLAIN_VALUE in archive_text(members)

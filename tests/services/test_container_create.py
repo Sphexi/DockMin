@@ -726,6 +726,29 @@ async def test_the_source_of_a_duplicate_is_recorded_only_when_the_caller_may_re
     assert ("duplicate_of" in row["detail"]) is recorded
 
 
+async def test_a_create_given_up_at_shutdown_is_recorded_and_its_container_claimed(
+    stocked: ContainerRig, host: ContainerEngine
+) -> None:
+    gate = host.hold("start")
+    task = asyncio.ensure_future(
+        stocked.services.creation.create(STANDARD, ENV_A, create_form(name="slow"))
+    )
+    await gate.entered.wait()
+    task.cancel()
+
+    left = await stocked.engine.sections.drain(0.0)
+    rows = await created_rows(stocked)
+    owner = (await control_of(stocked, FIRST)).owner_user_id
+    gate.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert "create of slow" in left
+    assert [(row["target_id"], row["detail"]["interrupted"]) for row in rows] == [(FIRST, True)]
+    assert owner == STANDARD_ID
+    assert len(await created_rows(stocked)) == 1
+
+
 async def test_a_cancel_during_the_create_call_still_claims_the_container_and_writes_the_row(
     stocked: ContainerRig, host: ContainerEngine
 ) -> None:

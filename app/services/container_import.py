@@ -54,11 +54,16 @@ from app.services.container_import_plan import (
 from app.services.container_import_store import PreparedContainer, PreparedContainerStore
 from app.services.container_spec import FormState
 from app.services.containers import display_name
+from app.services.export_integrity import (
+    ArchiveIntegrity,
+    IntegrityMismatch,
+    archive_integrity,
+    open_verified,
+)
 from app.services.export_manifest import (
     ContainerSection,
     ExportManifest,
     NetworkEntry,
-    open_manifest_secrets,
     sealed_name,
 )
 from app.services.export_sealing import SealError
@@ -97,6 +102,7 @@ from app.services.object_locks import LockHolder, ObjectKey, ObjectLockRegistry
 from app.services.resource_controls import ResourceControlService
 from app.services.stack_export_host import image_references
 from app.services.stack_import import (
+    ArchiveAltered,
     ImportBlocked,
     StackImportChanged,
     StackUploadGone,
@@ -179,7 +185,8 @@ class ContainerImportReview:
     secrets_mode: str
     opened: bool
     unlock_remaining: int
-    integrity_protected: bool
+    integrity: ArchiveIntegrity
+    volume_data_covered: bool
     plan: ContainerImportPlan
 
 
@@ -336,7 +343,8 @@ def _failed(error: Exception, removed: Sequence[str], kept: Sequence[str]) -> Co
             kept=kept,
             cause=str(error),
         )
-    return ContainerImportFailed(_failure_of(error), removed=removed, kept=kept)
+    cause = error.message if isinstance(error, StackArchiveRefused) else ""
+    return ContainerImportFailed(_failure_of(error), removed=removed, kept=kept, cause=cause)
 
 
 class ContainerImportService:
@@ -447,7 +455,8 @@ class ContainerImportService:
             secrets_mode=manifest.secrets,
             opened=held.opened is not None,
             unlock_remaining=self._gate.remaining(session_id),
-            integrity_protected=manifest.integrity_protected,
+            integrity=archive_integrity(manifest, opened=held.opened is not None),
+            volume_data_covered=manifest.has_integrity_record or not manifest.volumes,
             plan=plan,
         )
 
@@ -463,7 +472,8 @@ class ContainerImportService:
 
         The passphrase is used once, in a worker thread, and kept nowhere. UnlockFailed counts
         against the session's attempts; UnlockLimited once they are used. The manifest's MAC is
-        verified first, so a modified archive does not open.
+        verified first, then the integrity record's, so every volume is verified before anything
+        is created. ArchiveAltered, with the upload discarded, when only the record fails.
         """
         await self._require_environment(actor, environment_id)
         held = await self._held(actor, session_id, environment_id, upload_id)
@@ -478,12 +488,21 @@ class ContainerImportService:
             raise UnlockLimited() from None
         async with self._gate.slot():
             try:
-                opened = await asyncio.to_thread(open_manifest_secrets, manifest, passphrase)
+                opened = await asyncio.to_thread(
+                    open_verified, manifest, held.summary.integrity, passphrase
+                )
             except SealError:
                 logger.warning(
                     "container_import_unlock_failed", extra={"environment_id": environment_id}
                 )
                 raise UnlockFailed(reservation.remaining) from None
+            except IntegrityMismatch:
+                reservation.refund()
+                logger.warning(
+                    "container_import_archive_altered", extra={"environment_id": environment_id}
+                )
+                await self._store.discard(held.id)
+                raise ArchiveAltered() from None
         reservation.refund()
         held.opened = opened
 
@@ -548,6 +567,8 @@ class ContainerImportService:
         audit.detail.update(
             format_version=manifest.format_version,
             volumes_archived=len(held.summary.volumes),
+            integrity=archive_integrity(manifest, opened=held.opened is not None).value,
+            volume_data_covered=manifest.has_integrity_record or not manifest.volumes,
             environment=len(section.environment),
             secret_values=sum(1 for item in section.environment if item.secret),
         )
@@ -986,7 +1007,7 @@ class ContainerImportService:
         for path in plan.host_paths:
             if path.choice == VOLUME:
                 await self._require_absent(client, path.volume)
-        feed = VolumeFeed(held.path)
+        feed = VolumeFeed(held.path, digests=held.summary.digests)
         try:
             for item in plan.volumes:
                 await self._require_absent(client, item.name)

@@ -59,10 +59,11 @@ from app.services.container_derivation import (
 from app.services.container_review import container_document, image_document
 from app.services.containers import display_name
 from app.services.pull_credentials import CredentialChoice
+from app.services.shutdown import ASSUMED_STOP_TIMEOUT
 
 logger = get_logger(__name__)
 
-DEFAULT_STOP_TIMEOUT: Final = 45
+DEFAULT_STOP_TIMEOUT: Final = ASSUMED_STOP_TIMEOUT
 MAX_DISPLAYED_NAME: Final = 128
 UPDATE_DIRECTORY: Final = "update"
 PLAN_FILE: Final = "plan.json"

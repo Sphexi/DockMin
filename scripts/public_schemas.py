@@ -15,6 +15,7 @@ from app.main import AppOptions, build_app
 from app.notifications.formats import SCHEMA_VERSION as WEBHOOK_SCHEMA_VERSION
 from app.notifications.formats import WebhookBody
 from app.services.activity_ndjson import ActivityRecord
+from app.services.export_integrity import IntegrityRecord
 from app.services.export_manifest import ExportManifest
 from app.services.log_ndjson import LogFileRecord
 from app.services.volume_manifest import VolumeManifest
@@ -42,10 +43,16 @@ FORMATS: tuple[tuple[str, Any, str, dict[str, Any]], ...] = (
         {"schema_version": 2},
     ),
     (
-        "export-manifest-v1.schema.json",
+        "export-manifest-v2.schema.json",
         ExportManifest,
-        "dockmin export manifest, version 1",
-        {"format_version": 1},
+        "dockmin export manifest, version 2",
+        {"format_version": 2},
+    ),
+    (
+        "export-integrity-v2.schema.json",
+        IntegrityRecord,
+        "dockmin export integrity record, version 2",
+        {"format_version": 2},
     ),
     (
         "volume-manifest-v1.schema.json",

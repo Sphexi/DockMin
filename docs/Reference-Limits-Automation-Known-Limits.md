@@ -8,6 +8,7 @@ Cases in which automation or a Swarm update skips, refuses or leaves an object u
 | Panel and hidden labels | An automation that matches by a label the viewer cannot see is not listed on the panel |
 | Event history | The budget is counted from the activity log. Events removed by retention stop counting |
 | Stack rollback | A Compose stack that fails to redeploy is not rolled back. Its status is `error` |
+| One listing for several stacks | Kept for at most 30 seconds. A stack the run changed, and one connected to it, is listed again. Each stack is read again under its lock before it is changed |
 | Event history and retention | With retention set, events younger than the retention age (at least 7 days) are never removed, and the newest event of each automation's action on each target is kept for the holds and carried state |
 | Stopped containers | Not updated and not started. A container that is not `running` is skipped, `not_running` |
 | Stack that builds | A Compose stack whose file has a `build` section is skipped in update mode, `built_image`. Redeploy it by hand to build again |
@@ -17,7 +18,7 @@ Cases in which automation or a Swarm update skips, refuses or leaves an object u
 | Replaced images and dry runs | A dry run lists only records already stored |
 | `verify_seconds` of 0 | The new container is read once, right after the start. A container that has not crashed yet passes, and a restart loop is not seen |
 | Cancelled run | A run cancelled while a container is being verified writes `container_recreated` with `interrupted: true`. A rollback that follows writes `container_update_rolled_back` as well |
-| Recreate not settled | A recreate that has not settled when the request stops waiting is recorded `outcome_unknown`, and its later outcome is written with `settled_late` |
+| Recreate not settled | A recreate that has not settled when the request stops waiting is recorded `outcome_unknown`, and its later outcome is written with `settled_late`. One cut off with dockmin is [settled later](Usage-Containers-Recreate-and-Duplicate#interrupted-recreates) |
 | Host lost during a recreate step | A step that fails because the host became unreachable and is then rolled back writes no `container_update_rolled_back` row. The `container_recreated` row records `rolled_back` |
 
 ## Known limits of the restarter on Swarm

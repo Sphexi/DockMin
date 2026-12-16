@@ -17,6 +17,7 @@ from tests.export_archive_support import (
     container_description,
     prepared,
     volume_manifest,
+    with_digests_redone,
     write_archive,
 )
 from tests.volume_export_support import volume_tar
@@ -114,7 +115,7 @@ async def container_archive(
 
 
 def with_manifest(archive: bytes, **changes: object) -> bytes:
-    """Return the archive with fields of its manifest replaced and every other member kept."""
+    """Return the archive with fields of its manifest replaced and its digests redone to fit."""
     members: list[tuple[tarfile.TarInfo, bytes]] = []
     with tarfile.open(fileobj=io.BytesIO(gzip.decompress(archive))) as tar:
         for member in tar:
@@ -130,7 +131,7 @@ def with_manifest(archive: bytes, **changes: object) -> bytes:
                 data = json.dumps({**json.loads(data), **changes}).encode("utf-8")
                 member.size = len(data)
             out.addfile(member, io.BytesIO(data) if member.isreg() else None)
-    return rebuilt.getvalue()
+    return with_digests_redone(rebuilt.getvalue())
 
 
 FIXTURE = (

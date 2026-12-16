@@ -28,6 +28,15 @@ Events dockmin writes to its own log, by area, with its level and fields. The `m
 | `application_started` | info | `version`, `revision`, `instance_name`, `http_mode`, `https_port`, `http_port`, `access_log` |
 | `application_stopped` | info | none |
 | `shutdown_step_failed` | error | `step`, `error` |
+| `shutdown_step_timed_out` | error | `step`, `seconds` |
+| `shutdown_work_abandoned` | warning | `sections`, `count` |
+| `shutdown_work_unrecorded` | error | `section`, `error` |
+| `shutdown_forced` | error | `seconds` |
+| `database_sessions_abandoned` | warning | `count` |
+| `open_recreates_found` | warning | `count` |
+| `open_recreates_pass_failed` | error | `error` |
+| `updater_holds_not_checked` | warning | `environment_id`, `error` |
+| `open_recreate_not_settled`, `open_recreate_host_unavailable` | error, warning | `environment_id`, `container_id`, `error` |
 
 ## Application started
 
@@ -135,8 +144,12 @@ Events dockmin writes to its own log, by area, with its level and fields. The `m
 | `subsystem_event_missing` | error | A run acted and recorded no required event | none |
 | `scheduler_tick_failed` | error | A scheduling pass failed. The loop pauses 5 seconds and continues | none |
 | `scheduler_job_failed`, `scheduler_job_unscheduled` | error | A job could not be served. After three failures in a row it is left without a next run | none |
+| `scheduler_job_busy` | warning | The database stayed busy while a job was served. The job stays due | `job_id` |
+| `scheduler_job_rearmed` | info | The hourly pass gave a job without a next run one | `job_id` |
+| `scheduler_job_rearm_failed`, `job_rearm_failed` | error | The hourly pass could not schedule one job, or any job, again | `job_id` for one job, `error` (class name) |
+| `updater_hold_write_failed` | error | A hold of an updating automation could not be stored, so its next run may try the object again | `rule_id`, `environment_id`, `target_type`, `target_id`, `kind`, `error` (class name) |
 | `scheduler_job_unscheduled_unrecorded` | error | A job was left without a next run and its activity row could not be written | `job_id`, `error` (class name) |
-| `scheduler_housekeeping` | info | The hourly pass removed runs or activity events | `runs_pruned`, `events_removed` |
+| `scheduler_housekeeping` | info | The hourly pass removed runs or activity events, or scheduled jobs again | `runs_pruned`, `events_removed`, `jobs_rearmed` |
 | `run_pruning_failed` | error | A step of the hourly pass failed | none |
 
 ## Engine events

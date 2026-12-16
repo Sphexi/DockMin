@@ -14,6 +14,7 @@ from app.auth.principal import Principal
 from app.registry_client.manifests import ManifestCheckKind
 from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
+from app.registry_client.reuse import SetReuse
 from app.services.activity import ActivityRecorder
 from app.services.assembly import build_host_clients, build_image_bindings, build_registry_resolver
 from app.services.image_bindings import (
@@ -59,7 +60,12 @@ class TransactionProbe(ScriptedManifests):
         self.in_transaction: list[bool] = []
 
     async def head_digest(
-        self, target: RegistryTarget, reference: ImageReference, login: RegistryLogin | None
+        self,
+        target: RegistryTarget,
+        reference: ImageReference,
+        login: RegistryLogin | None,
+        *,
+        reuse: SetReuse | None = None,
     ) -> str:
         self.in_transaction.append(self._rig.db.in_transaction)
         return await super().head_digest(target, reference, login)

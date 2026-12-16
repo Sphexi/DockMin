@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/archive_integrity.html" import integrity_alerts, integrity_fact %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/page_header.html" import page_header %}
@@ -32,18 +33,13 @@
     <dt>Volume data in the archive</dt>
     <dd>{{ plan.archive_bytes|filesize }} in {{ plan.archive_volumes }} {{ "volume" if plan.archive_volumes == 1 else "volumes" }}</dd>
     <dt>Integrity</dt>
-    <dd>{% if review.integrity_protected %}Protected by a MAC that opening the sealed values verifies{% else %}None{% endif %}</dd>
+    <dd>{{ integrity_fact(review) }}</dd>
     <dt>SHA-256</dt>
     <dd class="mono cell-wrap">{{ review.archive_digest }}</dd>
   </dl>
 </section>
 
-{% if not review.integrity_protected %}
-<div class="panel panel--alert" role="note">
-  <h2>This archive has no integrity protection</h2>
-  <p>Nothing in it can be verified as unmodified: not the stack file below, not the volume data, not the variables. Read the stack file before importing.</p>
-</div>
-{% endif %}
+{{ integrity_alerts(review, "not the stack file below, not the volume data, not the variables", "Read the stack file before importing.") }}
 
 <section class="panel" aria-labelledby="file-heading">
   <h2 id="file-heading">The stack file</h2>

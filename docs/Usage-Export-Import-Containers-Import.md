@@ -16,9 +16,10 @@ The whole archive is read once before the review is shown. The checks:
 | Check | Rule |
 |---|---|
 | Kind | The manifest kind is `container`. A Compose or Swarm stack archive is refused |
-| Documents | A container manifest declares none. The first member after `manifest.json` is under `volumes/`, or there is none |
+| Documents | A container manifest declares none. The first member after `manifest.json` is under `volumes/`, or is `integrity.json` |
 | Volumes | Each `volumes/{index}/` comes in the manifest's order. It holds a `manifest.json` equal to the same volume's section of the top-level manifest, then its entries, then `skipped.json` when present |
 | Empty volume | Accepted |
+| Integrity record | Format version 2: each volume's data matches its digest in `integrity.json`, the last member ([Integrity record](Reference-Archive-Formats#integrity-record)) |
 | Format version | A version newer than this build reads is refused |
 | Size | 2,000,000 entries and 64 GiB of file data across every volume together ([Limits](Reference-Limits-Export-and-Import#import-limits)) |
 | Free space | At least 256 MiB must remain free on the data volume after the upload |
@@ -33,8 +34,10 @@ The review page creates and records nothing. It carries the heading `Review the 
 
 | Section | Content |
 |---|---|
-| `The archive` | Environment, format version and the dockmin version that wrote it, export time, source container, size as uploaded, volume data size and count, SHA-256 of the uploaded file |
-| Alert `This archive has no integrity protection` | Shown when secrets were left out or none were marked: `Nothing in it can be verified as unmodified: not the form's values, not the networks, not the volume data.` |
+| `The archive` | Environment, format version and the dockmin version that wrote it, export time, source container, size as uploaded, volume data size and count, `Integrity`, SHA-256 of the uploaded file |
+| Alert `This archive has no integrity protection` | Shown when secrets were left out or none were marked. Nothing in the archive can be verified as unmodified |
+| Alert `This archive has not been verified` | Shown when the archive is sealed and the passphrase has not opened it, also when the secrets are entered by hand |
+| Alert `The passphrase does not cover the volume data` | Shown for a sealed archive of format version 1 with a volume. Export it again to cover the data |
 | `Sealed values` | Shown when the archive is sealed. See [Secret values](#secret-values) |
 | `Networks` | See [Networks](#networks) |
 | `Volumes and their data` | See [Volumes and data](#volumes-and-data) |
@@ -46,6 +49,8 @@ The review page creates and records nothing. It carries the heading `Review the 
 | Buttons | `Create networks and volumes, then open the form`, `Check the choices`, `Back to containers`, `Discard the upload` |
 
 The main button is absent while the plan has a problem, or when volume data is to be written and the host has no image.
+
+`Integrity` reads `Verified with the passphrase`, `Verified with the passphrase, except the volume data`, `Not verified: the passphrase has not opened the archive` or `None: the archive has no passphrase`.
 
 `What happens` states:
 
@@ -142,7 +147,8 @@ An undecided host path refuses the import with `Choose what to do with each host
 - Panel text before opening: `The archive's secret environment values are sealed under a passphrase. Enter it to open them, or enter each value by hand in the form below. The passphrase is used once and is not stored or shown again. {N} attempts left in this session.` One attempt reads `1 attempt left in this session.`
 - Panel text after opening: `The sealed environment values were opened with the passphrase. They are held until the create form has been opened, you discard the upload or it expires, and are never shown on this page.`
 - Success shows the notice `The sealed values were opened.`
-- A wrong passphrase, an altered sealed value or a modified archive shows `The passphrase did not open the archive. {N} attempts left in this session.` (`1 attempt left in this session.` for one) beside `Passphrase`. The sealed values stay unopened. The manifest's MAC is checked first, so a modified archive reads as a wrong passphrase.
+- A wrong passphrase, an altered sealed value or a modified manifest shows `The passphrase did not open the archive. {N} attempts left in this session.` (`1 attempt left in this session.` for one) beside `Passphrase`. The sealed values stay unopened.
+- With the right passphrase and changed volume data, the page `The archive was changed` is shown and the upload is discarded ([Secret value messages](Troubleshooting-Export-Import#secret-value-messages)).
 - Attempts are limited for each sign-in and shared with stack import ([Limits](Reference-Limits-Export-and-Import#held-uploads)). A success returns the attempt. A failure and a cancelled request keep it. After the last attempt: `Too many wrong passphrases in this session. Sign in again to try more, or enter the secret values by hand.`
 - An empty passphrase shows `Enter the passphrase.` and is not counted. A passphrase on an archive with no sealed values shows `This archive holds no sealed values.`
 

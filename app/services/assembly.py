@@ -433,6 +433,7 @@ def build_container_services(
         credentials=credentials,
         bindings=None if registries is None else bindings,
         self_identity=self_identity,
+        sections=engine.sections,
     )
     return ContainerServices(
         queries=ContainerService(
@@ -456,6 +457,7 @@ def build_container_services(
             credentials=credentials,
             bindings=None if registries is None else bindings,
             self_identity=self_identity,
+            sections=engine.sections,
         ),
         recreation=recreation,
         joiners=ContainerJoinerService(

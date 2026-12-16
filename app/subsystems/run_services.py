@@ -173,6 +173,7 @@ def run_services(
             context.db, deps.auth, access.authoriser, hosts, context.activity
         ),
         self_identity=self_identity,
+        sections=engine.sections,
     )
     return RunServices(
         hosts,

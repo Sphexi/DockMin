@@ -94,7 +94,6 @@ def test_an_unmodified_stack_manifest_verifies_and_opens_after_a_json_round_trip
     opened = open_manifest_secrets(manifest, PASSPHRASE)
 
     assert opened["variable:DB_PASSWORD"] == SECRET_VALUE.encode()
-    assert manifest.integrity_protected
 
 
 def test_an_unmodified_container_manifest_opens_only_the_names_asked_for() -> None:
@@ -173,23 +172,6 @@ def test_a_manifest_with_nothing_sealed_is_refused_by_both_checks() -> None:
 
 
 @pytest.mark.parametrize(
-    ("manifest", "protected"),
-    [
-        (stack_manifest(), True),
-        (prepared(stack_description(), passphrase=None).manifest, False),
-        (prepared(stack_description(secret=False)).manifest, False),
-        (prepared(container_description(), passphrase=None).manifest, False),
-    ],
-    ids=["sealed", "omitted", "none", "container-omitted"],
-)
-def test_only_a_sealed_manifest_reports_integrity_protection(
-    manifest: ExportManifest, protected: bool
-) -> None:
-    assert manifest.integrity_protected is protected
-    assert (manifest.sealed is not None) is protected
-
-
-@pytest.mark.parametrize(
     "kdf",
     [
         {"memory_kib": MAX_MEMORY_KIB + 1},
@@ -225,5 +207,5 @@ def test_the_format_1_fixtures_verify_with_the_test_passphrase(
 
     opened = open_manifest_secrets(manifest, FIXTURE_PASSPHRASE)
 
-    assert manifest.integrity_protected and name in opened
+    assert name in opened
     assert value is None or opened[name] == value

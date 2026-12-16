@@ -8,17 +8,23 @@ import pytest
 
 import app.subsystems.container_updater as updater
 from app.db.repositories.job_run import MAX_RUN_DETAIL_KEYS
+from app.db.repositories.updater_hold import (
+    Hold,
+    HoldTarget,
+    RefusedReference,
+    UpdaterHoldRepository,
+)
 from app.docker_engine.errors import EngineError
 from app.registry_client.manifests import ManifestCheckKind
 from app.scheduler.model import RunResult
 from app.scheduler.policy import failures_after
-from app.services.activity import ActivityRecorder, SubsystemActor, UserActor
+from app.services.activity import ActivityRecorder, UserActor
 from app.services.image_bindings import BindingPullCredentials, SetCandidates
 from app.services.image_updates import ImageUpdateService
 from app.services.object_locks import LockHolder, ObjectKey
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.subsystems.container_updater import ContainerUpdater
-from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD
+from tests.access_support import ADMIN, ENV_A, PEER_ID, STANDARD, container_id
 from tests.automation_support import Subject, counts
 from tests.docker_engine.container_engine import created_id
 from tests.docker_engine.fake_engine import Refuse
@@ -47,6 +53,7 @@ from tests.updater_support import (
     as_webhook,
     container,
     labelled,
+    take_every_check_slot,
 )
 
 SWARM_LABEL = "com.docker.swarm.service.id"
@@ -61,6 +68,7 @@ FULL_IMAGE_ID = "sha256:" + SHORT_IMAGE_ID + "0" * 52
 PINNED_REFERENCE = f"{ADDRESS}/app@{digest(5)}"
 RECREATE_VERBS = ["pull", "stop", "rename", "create", "start", "remove"]
 BUDGET_RUNNING_OUT = timedelta(minutes=31)
+AFTER_SUPPRESSION = 3601
 COMPOSE_PROJECT = "shop"
 MANAGED_NOTE = f"composed is managed by the Compose project {COMPOSE_PROJECT}"
 
@@ -86,18 +94,38 @@ def compose_managed_web(world: World) -> None:
     world.host.add_configured(THIRD, "composed", body, "running")
 
 
-async def hand_refusal(world: World, rule_id: int, signature: str) -> None:
-    """Write the refusal row a container carried before its reason stopped refusing."""
-    await ActivityRecorder(world.db, world.rig.runtime.clock).record_failure(
-        SubsystemActor(UPDATER, rule_id, None, "Heal web"),
-        action="image_update_refused",
+async def hand_refusal(world: World, rule_id: int, *refusals: RefusedReference) -> None:
+    await UpdaterHoldRepository(world.db, world.rig.runtime.clock).put(
+        HoldTarget(rule_id, ENV_A, "container", OLD),
+        Hold("credential_refusal", refusals=refusals),
+    )
+
+
+async def restart_by_hand(world: World) -> None:
+    """Record a user's action on the updated container, after any hold on it."""
+    world.advance(10)
+    await ActivityRecorder(world.db, world.rig.runtime.clock).record_event(
+        UserActor(ADMIN.user_id),
+        action="container_restarted",
         target_type="container",
         target_id=OLD,
         environment_id=ENV_A,
-        reason="credential_missing",
-        detail={"name": "web", "reference": REFERENCE, "refused": signature},
-        message="x",
+        result="success",
     )
+    world.advance(AFTER_SUPPRESSION)
+
+
+async def test_a_run_ends_the_holds_of_containers_the_host_no_longer_has(world: World) -> None:
+    rule_id, job = await world.rule(container("web"))
+    world.container_like_web("other", 0xB7)
+    still_there, gone = container_id(0xB7), "f" * 64
+    holds = UpdaterHoldRepository(world.db, world.rig.runtime.clock)
+    await holds.put(HoldTarget(rule_id, ENV_A, "container", still_there), Hold("rollback"))
+    await holds.put(HoldTarget(rule_id, ENV_A, "container", gone), Hold("rollback"))
+
+    await world.run(job)
+
+    assert await holds.held_containers(rule_id, ENV_A) == {still_there}
 
 
 async def failed_update(world: World) -> tuple[int, int]:
@@ -374,7 +402,7 @@ async def test_a_stored_refusal_for_a_retired_reason_is_ignored_and_the_image_up
     world: World,
 ) -> None:
     rule_id, job = await world.rule(container("web"))
-    await hand_refusal(world, rule_id, f"{REFERENCE}=not_bound")
+    await hand_refusal(world, rule_id, (REFERENCE, "not_bound"))
 
     result = await world.run(job)
 
@@ -383,7 +411,7 @@ async def test_a_stored_refusal_for_a_retired_reason_is_ignored_and_the_image_up
     assert world.verbs()[:6] == RECREATE_VERBS
 
 
-async def test_a_failed_start_rolls_back_records_both_rows_and_then_holds_until_a_rule_save(
+async def test_a_failed_start_rolls_back_and_holds_through_a_rule_save_until_a_user_acts(
     world: World,
 ) -> None:
     rule_id, job = await failed_update(world)
@@ -393,8 +421,9 @@ async def test_a_failed_start_rolls_back_records_both_rows_and_then_holds_until_
     restored = world.host.boxes[OLD].state
     held_before = len(world.rows())
     world.advance(10)
-    held = await world.run(job)
     await world.save_rule(rule_id)
+    held = await world.run(job)
+    await restart_by_hand(world)
     released = await world.run(job)
 
     assert (failure["result"], failure["detail"]["rolled_back"]) == ("failure", True)
@@ -405,6 +434,25 @@ async def test_a_failed_start_rolls_back_records_both_rows_and_then_holds_until_
     assert (held.outcome, counts(held)["held"]) == ("success", 1)
     assert "held" not in counts(released)
     assert held_before == 3
+
+
+async def test_a_rollback_hold_outlives_the_events_that_recorded_it(world: World) -> None:
+    _, job = await failed_update(world)
+    await world.db.execute("DELETE FROM activity_event")
+
+    held = await world.run(job)
+
+    assert counts(held)["held"] == 1 and world.rows() == []
+
+
+async def test_a_rollback_hold_ends_when_the_registry_has_another_digest(world: World) -> None:
+    _, job = await failed_update(world)
+    world.host.clear_faults()
+    world.new_image(4)
+
+    updated = await world.run(job)
+
+    assert counts(updated)["updated"] == 1
 
 
 async def test_a_rolled_back_row_records_image_ids_with_the_engine_prefix(world: World) -> None:
@@ -444,7 +492,9 @@ async def test_a_rollback_hold_on_a_local_image_compares_the_image_id_not_the_di
     assert len(world.rows("container_recreated")) == 1
 
 
-async def test_a_permanent_recreate_refusal_is_held_until_the_rule_is_saved(world: World) -> None:
+async def test_a_permanent_recreate_refusal_is_held_through_a_rule_save_until_a_user_acts(
+    world: World,
+) -> None:
     network_id = next(iter(world.host.networks))
     world.host.boxes.pop(OLD)
     world.host.add_configured(
@@ -457,8 +507,9 @@ async def test_a_permanent_recreate_refusal_is_held_until_the_rule_is_saved(worl
 
     first = await world.run(job)
     world.advance(10)
-    second = await world.run(job)
     await world.save_rule(rule_id)
+    second = await world.run(job)
+    await restart_by_hand(world)
     third = await world.run(job)
 
     [failed, *_] = world.rows("container_recreated")
@@ -902,6 +953,7 @@ class TestStandardOwnerCredentialGrant:
             references: Any,
             *,
             authorise_set: Any = None,
+            owner_id: int | None = None,
         ) -> Any:
             return await original(self, principal, environment_id, references)
 
@@ -1096,3 +1148,15 @@ async def test_a_webhook_run_fails_owner_access_lost_once_the_owner_is_disabled(
 
     assert (result.outcome, result.reason) == ("failure", "owner_access_lost")
     assert world.rows() == [] and world.verbs() == []
+
+
+async def test_a_container_whose_check_found_no_free_slot_is_unknown_and_not_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take_every_check_slot(monkeypatch)
+    _, job = await world.rule(container("web"))
+
+    result = await world.run(job)
+
+    assert (result.outcome, counts(result)["unknown"]) == ("success", 1)
+    assert "failed" not in counts(result) and world.rows() == []

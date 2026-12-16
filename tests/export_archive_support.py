@@ -1,7 +1,9 @@
 """Descriptions, volume sources and readers for the stack and container export tests."""
 
 import gzip
+import hashlib
 import io
+import json
 import tarfile
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -18,6 +20,7 @@ from app.services.export_build import (
     VariableInput,
     prepare_export,
 )
+from app.services.export_integrity import INTEGRITY_NAME
 from app.services.export_manifest import ImageReference
 from app.services.export_sealing import MINIMUM_COST
 from app.services.volume_manifest import VolumeManifest, build_manifest
@@ -26,6 +29,7 @@ from tests.volume_export_support import ROOT, chunked, volume_tar
 FIXTURE = (
     Path(__file__).resolve().parent / "fixtures" / "export_archive" / "format_version_1.tar.gz"
 )
+FIXTURE_2 = FIXTURE.with_name("format_version_2.tar.gz")
 FIXTURE_PASSPHRASE = "fixture passphrase 1"
 FIXTURE_SECRET_NAME = "variable:DB_PASSWORD"
 FIXTURE_SECRET_VALUE = b"fixture-db-password"
@@ -135,6 +139,50 @@ class FakeVolume:
                 raise ConnectionError("the source failed")
             sent += 1
             yield chunk
+
+
+def with_changed_data(archive: bytes) -> bytes:
+    """Return the archive with one byte of its first volume file changed and nothing else."""
+    raw = bytearray(gzip.decompress(archive))
+    with tarfile.open(fileobj=io.BytesIO(bytes(raw))) as tar:
+        target = next(m for m in tar if "/data/" in m.name and m.size)
+    raw[target.offset_data] ^= 1
+    return gzip.compress(bytes(raw), mtime=0)
+
+
+def with_digests_redone(archive: bytes) -> bytes:
+    """Return the archive with its record's digests made to fit it and the MAC left as it was."""
+    raw = gzip.decompress(archive)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        members = tar.getmembers()
+        manifest, last = (tar.extractfile(members[0]), tar.extractfile(members[-1]))
+        assert manifest is not None and last is not None and members[-1].name == INTEGRITY_NAME
+        manifest_content, record = manifest.read(), json.loads(last.read())
+    document = json.loads(manifest_content)
+    record.update(
+        format_version=document["format_version"],
+        archive_id=document["archive_id"],
+        manifest_sha256=hashlib.sha256(manifest_content).hexdigest(),
+    )
+    for item in record["volumes"]:
+        held = [i for i, m in enumerate(members) if m.name.startswith(f"{item['prefix']}/")]
+        data = raw[members[held[0]].offset : members[held[-1] + 1].offset]
+        item.update(members=len(held), size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    return with_record(archive, json.dumps(record).encode("utf-8"))
+
+
+def with_record(archive: bytes, *records: bytes) -> bytes:
+    """Return the archive ending with these integrity records in place of its own."""
+    raw = gzip.decompress(archive)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        kept = raw[: tar.getmember(INTEGRITY_NAME).offset]
+    tail = io.BytesIO()
+    with tarfile.open(fileobj=tail, mode="w", format=tarfile.PAX_FORMAT) as out:
+        for content in records:
+            info = tarfile.TarInfo(INTEGRITY_NAME)
+            info.size = len(content)
+            out.addfile(info, io.BytesIO(content))
+    return gzip.compress(kept + tail.getvalue(), mtime=0)
 
 
 async def write_archive(stream: ExportArchiveStream) -> bytes:

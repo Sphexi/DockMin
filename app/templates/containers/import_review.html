@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/archive_integrity.html" import integrity_alerts, integrity_fact %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/page_header.html" import page_header %}
@@ -28,17 +29,14 @@
     <dd>{{ review.archive_size|filesize }}</dd>
     <dt>Volume data</dt>
     <dd>{{ plan.data_bytes|filesize }} in {{ plan.volumes|length }} {{ "volume" if plan.volumes|length == 1 else "volumes" }}</dd>
+    <dt>Integrity</dt>
+    <dd>{{ integrity_fact(review) }}</dd>
     <dt>SHA-256</dt>
     <dd class="mono cell-wrap">{{ review.archive_digest }}</dd>
   </dl>
 </section>
 
-{% if not review.integrity_protected %}
-<div class="panel panel--alert" role="note">
-  <h2>This archive has no integrity protection</h2>
-  <p>Nothing in it can be verified as unmodified: not the form's values, not the networks, not the volume data.</p>
-</div>
-{% endif %}
+{{ integrity_alerts(review, "not the form's values, not the networks, not the volume data") }}
 
 {% if review.secrets_mode == "sealed" %}
 <section class="panel" aria-labelledby="unlock-heading">
