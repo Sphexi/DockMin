@@ -13,8 +13,8 @@ The `Automation` tab of a container, Compose stack, Swarm service or managed Swa
 
 - Counts exclude objects the owner cannot read. Such an object is not matched and not counted in `matched`, `unhealthy`, `not_permitted` or any other key. `not_permitted` counts objects the owner can read but not change.
 - Run detail holds counts. Names appear only in a dry run's `would_restart`, `would_update` and `would_refresh`, and in the keys that report the names the owner typed as targets.
-- No activity event holds a label value from a target, text from the Engine, or a container's environment.
-- No `container-updater` event or run detail holds text from a registry or the Engine, health check output, a Swarm update message or task error, a registry credential or the header it travels in.
+- No activity event holds a label value from a target or a container's environment. Health check output and Docker's start error are on events, which only administrators read, and never in run detail, which the owner reads.
+- No `container-updater` event or run detail holds text from a registry, a Swarm update message or task error, a registry credential or the header it travels in.
 - Counts, previews and the panel list only what the owner or the viewer can read. A Swarm stack's preview counts only the services the viewer can read.
 
 ## Per-object panel

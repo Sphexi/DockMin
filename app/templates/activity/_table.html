@@ -1,7 +1,7 @@
 {% from "activity/_filters.html" import filter_form with context %}
 {% from "partials/data_table.html" import data_table %}
 {% from "partials/error_summary.html" import error_summary %}
-{% from "activity/_parts.html" import actor_cell, environment_cell, result_badge, target_cell, when with context %}
+{% from "activity/_parts.html" import actor_cell, environment_cell, state_badge, summary_text, target_cell, when with context %}
 
 {% macro activity_table(rows, columns, pager, target_hrefs=none) %}
 {% set here = list_origin("activity") %}
@@ -11,10 +11,15 @@
 <tr>
   <th scope="row"><a href="{{ route_path('activity_event_detail', event_id=event.id) }}">{{ when(event) }}</a></th>
   <td>{{ actor_cell(view, here) }}</td>
-  <td class="mono cell-wrap">{{ event.action|visible_text }}</td>
+  <td>
+    <div class="cell-stack">
+      {{ summary_text(view) }}
+      <span class="cell-note mono cell-wrap">{{ event.action|visible_text }}</span>
+    </div>
+  </td>
   <td>{{ target_cell(event, (target_hrefs or {}).get(event.id), here) }}</td>
   <td>{{ environment_cell(view, here) }}</td>
-  <td>{{ result_badge(event.result) }}</td>
+  <td>{{ state_badge(view) }}</td>
 </tr>
 {% endfor %}
 {% endcall %}

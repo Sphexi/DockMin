@@ -39,6 +39,5 @@ def build_scheduler_runtime(
         handlers,
         clock=clock,
         retention=retention,
-        development_checks=settings.development_checks,
     )
     return SchedulerRuntime(scheduler=scheduler, handlers=handlers, suppressions=suppressions)

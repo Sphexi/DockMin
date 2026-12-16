@@ -707,5 +707,7 @@ def _item(section: Section, label: str, status: ItemStatus, message: str) -> App
 
 def _failed(section: Section, label: str, error: Exception) -> ApplyItem:
     if not isinstance(error, ProductError):
-        logger.error("onboarding_item_failed", extra={"error": type(error).__name__})
+        logger.error(
+            "onboarding_item_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
     return ApplyItem(section, label, "failed", _message_of(error))

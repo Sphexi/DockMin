@@ -79,7 +79,7 @@ Backup rows: category `automation` for `backup-syncer`, with the rule and the ru
 | `backup_downloaded` | `failure` | When production fails, with one failed backup record | `reason`, `message` |
 | `backup_uploaded` | `success` | An archive was stored | `object_path`, `size_bytes`, `archive_sha256`, `schema_version`, `key_version`, `key_fingerprint`, `target_name`, `backup_record_id`, `multipart`, `parts` |
 | `backup_uploaded` | `failure` | The run stopped before or during the upload | `reason`, `message`, `stage` (`produce` or `upload`), `target_name`, `object_path` when known, `storage_status`, `storage_code` when the server answered |
-| `backup_remote_pruned` | `success` | A retention pass deleted at least one archive | `folder_path` (with a trailing slash), `retention_count`, `deleted`, `deleted_paths`, `deleted_paths_truncated`, `kept`, `other_objects` |
+| `backup_remote_pruned` | `success` | A retention pass deleted at least one archive | `target_name`, `folder_path` (with a trailing slash), `retention_count`, `deleted`, `deleted_paths`, `deleted_paths_truncated`, `kept`, `other_objects` |
 | `backup_remote_pruned` | `failure` | The listing or a deletion failed | The keys above, `reason`, `message`, and `storage_status`, `storage_code` when the server answered |
 
 - `backup_downloaded`: category `user_action`, actor the administrator, target type `backup`, target id the id of the backup record, no environment. A failure row has a target id only when its failed record was written. A request refused as busy writes no row and no record.
@@ -148,16 +148,17 @@ Category `user_action`, no environment.
 | `instance_update_requested` | The administrator | `instance`, the container id | `success`, `failure` | An update of dockmin is requested after its review | `update_id`, `container_name`, `environment_id`, `current_reference`, `current_digest`, `target_reference`, `target_digest`, `helper_digest`, `credential_set_id`, `stop_timeout`, `health_timeout`. On failure `reason` |
 | `instance_updated` | The requesting user | `instance`, the new container id | `success` | The update's result is `succeeded` | `update_id`, `request_event_id`, `container_name`, and `previous_container_left` when `<name>-previous` could not be removed |
 | `instance_update_rolled_back` | The requesting user | `instance`, the old container's id | `failure` | The update's result is `rolled_back` or `rollback_failed` | `update_id`, `request_event_id`, `container_name`, `reason`, `message`, `log_excerpt`, and `cause` when the rollback failed |
-| `instance_update_abandoned` | The requesting user | `instance`, the old container's id | `failure` | The update's result is `not_started` or unreadable, or the helper is gone | `update_id`, `request_event_id`, `container_name`, `reason`, `message` |
+| `instance_update_lost` | The requesting user | `instance`, the old container's id | `failure` | The helper stopped or is gone and left no result, or its result could not be read | `update_id`, `request_event_id`, `container_name`, `reason` (`helper_lost` or `result_unreadable`), `message`, `database_copy_kept` (whether the update directory holds a database copy), and `previous_container_left` when `<name>-previous` is on the host |
+| `instance_update_abandoned` | The requesting user | `instance`, the old container's id | `failure` | The update's result is `not_started`, or the helper was never started | `update_id`, `request_event_id`, `container_name`, `reason`, `message` |
 
 - `image_pulled` rows of an update, one for the image and one for the helper, are written by the administrator ([Usage events](Reference-Activity-Events-Usage#images)).
 - `instance_restart_requested`: the row is written, and committed, before the restart is sent. When it cannot be written, nothing is sent and the request is refused with the reason `record_failed`. `success` means the restart was requested; it does not report the Engine's answer, because the call runs after the response and the process ends with it. `environment_id` in `detail` is the environment the restart went through.
 - Restart failure reasons: `not_containerised`, `not_restartable`, `restore_in_progress`, `rekey_in_progress`, `update_in_progress`, `container_missing`, `container_unreadable`, `record_failed`.
 - `log_excerpt` is the newest lines that fit 512 characters, scrubbed. The `reason` of a rollback is the helper's reason, or `rollback_failed` with the helper's reason as `cause`.
-- The `reason` of an abandoned update is `pull_failed`, `digest_changed`, `plan_failed` or `helper_failed` before the helper starts, and `previous_exists`, `image_changed`, `plan_invalid`, `locked`, `engine_error`, `helper_lost` or `result_unreadable` after.
-- A failed update request is a `failure` row of `instance_update_requested` with the reason of the refusal, such as `stale_review`, `digest_changed` or `record_failed`.
+- The `reason` of an abandoned update is `pull_failed`, `digest_changed`, `plan_failed` or `helper_failed` before the helper starts, and `previous_exists`, `image_changed`, `plan_invalid`, `locked`, `engine_error` or `helper_not_started` after.
+- A failed update request is a `failure` row of `instance_update_requested` with the reason of the refusal, such as `record_failed`. A request refused because dockmin or the registry's image changed since the review writes no row.
 - A refusal that the Instance page answers before the request reaches the service writes no row, for a restart and for an update. The Instance page writes no row when it is opened.
-- `instance_updated` and `instance_update_rolled_back` can be reported through a notification channel.
+- `instance_updated`, `instance_update_rolled_back` and `instance_update_lost` can be reported through a notification channel.
 
 | Log line | Level | When |
 |---|---|---|
@@ -173,7 +174,7 @@ Rows of the retention pruner and the exporter.
 
 | Action | Actor | Target | Written when |
 |---|---|---|---|
-| `activity_log_pruned` | `activity-log-pruner`; no automation, no run | `activity_log` | One row for each batch that removes events. A batch that removes nothing writes none |
+| `activity_log_pruned` | `activity-log-pruner`; no automation, no run | `activity_log` | One row for each batch that removes events. A batch that removes nothing writes none. One `failure` row when more than 50,000 anchors stop removal |
 | `activity_log_exported` | `activity-log-exporter`, with the automation and the run | `object_storage_target`, the target's id | A failed export. Result `failure` only |
 
 Pruning row: category `automation`, result `success`; `rule_id`, `job_run_id`, `request_id`, `environment_id` and `target_id` null.
@@ -188,6 +189,7 @@ Pruning row: category `automation`, result `success`; `rule_id`, `job_run_id`, `
 | `kept_for_automation` | Candidates the batch read and kept as anchors or release evidence |
 | `export_watermark` | The watermark, or null when no exporter automation exists |
 
+- Failure row: reason `anchor_limit`, with `message`, `retention_days`, `cutoff` and `anchor_limit`. It is not repeated while it is the pruner's newest row.
 - Pruning rows are never removed by retention. The row commits with the deletion; no removal commits without its row.
 
 Export failure row: category `automation`, result `failure`, `environment_id` null.
@@ -215,7 +217,7 @@ Export failure row: category `automation`, result `failure`, `environment_id` nu
 | `notification_channel_created` | User | `notification_channel`, the channel's id | A channel is added | `name`, `kind`, `is_enabled`, `secrets`: the names of the secret fields set |
 | `notification_channel_updated` | User | `notification_channel`, the id | A channel is saved with a change | `name`, `kind`, `changed`: the names of the fields that changed, `secrets_replaced`: the names of the secret fields entered or removed |
 | `notification_channel_deleted` | User | `notification_channel`, the id | A channel's deletion is confirmed | `name`, `kind` |
-| `notification_channel_tested` | User | `notification_channel`, the id | `Send a test message` is chosen | `name`, `kind`, `duration_ms`. On failure `reason`: an error code, `secrets_unreadable` or `invalid_target` |
+| `notification_channel_tested` | User | `notification_channel`, the id | `Send a test message` is chosen | `name`, `kind`, `duration_ms`, `sample`: the event type key when a sample was sent. On failure `reason`: an error code, `secrets_unreadable`, `invalid_target` or `unknown_sample` |
 | `notification_subscriptions_changed` | User | `notification_channel`, the id | `Save subscriptions` is chosen | `name`, `scope`, `environments`: how many are listed, `added`, `removed`: event type keys |
 | `notification_settings_updated` | User | `notification_settings` | `Save link base URL` is chosen | `link_base_url_set` |
 | `notification_delivery_failed` | `notification-sender` | `notification_channel`, the id | A message failed every delivery attempt | `reason`: an error code, `message`, `name`, `kind`, `events`: how many events were in the message, `event_types`: their keys, comma-separated, cut to 512 characters |

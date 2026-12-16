@@ -541,6 +541,7 @@ class ContainerExportService:
         helper = await self._helper_image(client) if volumes else None
         mode = "none" if not marked else "omitted" if passphrase is None else "sealed"
         audit.detail.update(
+            name=snapshot.name,
             environment=len(snapshot.environment),
             secret_values=len(marked),
             secrets=mode,
@@ -631,6 +632,7 @@ class ContainerExportService:
             logger.error(
                 "activity_event_write_failed",
                 extra={"action": "container_exported", "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _readable(

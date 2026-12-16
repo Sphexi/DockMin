@@ -177,6 +177,7 @@ class Session:
         # Taken inside the worker so a cancelled await cannot let two statements overlap.
         self._lock = threading.Lock()
         self._in_transaction = False
+        self._on_this_commit: list[AfterCommitCallback] = []
         self._savepoint_count = 0
         self._commit_hooks: list[_CommitHook] = []
         self._commit_callbacks: list[AfterCommitCallback] = []
@@ -256,6 +257,7 @@ class Session:
                 await self._abandon_begin(begin)
                 raise
             self._in_transaction = True
+            self._on_this_commit = []
             hooks: list[_CommitHook] = []
             try:
                 yield
@@ -272,7 +274,7 @@ class Session:
                 raise
             spent = [hook for hook in hooks if hook.once]
             self._commit_hooks = [hook for hook in self._commit_hooks if hook not in spent]
-            for callback in list(self._commit_callbacks):
+            for callback in [*self._on_this_commit, *self._commit_callbacks]:
                 callback()
 
     def before_commit(self, hook: BeforeCommitHook, *, once: bool = False) -> Callable[[], None]:
@@ -300,6 +302,12 @@ class Session:
                 self._commit_callbacks.remove(callback)
 
         return remove
+
+    def on_this_commit(self, callback: AfterCommitCallback) -> None:
+        """Call callback once if the open transaction commits; a rollback forgets it."""
+        if not self._in_transaction:
+            raise DatabaseError("no transaction is open")
+        self._on_this_commit.append(callback)
 
     @asynccontextmanager
     async def savepoint(self) -> AsyncIterator[None]:

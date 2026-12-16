@@ -1277,6 +1277,7 @@ class SwarmServiceActions(SwarmServiceBase):
             logger.error(
                 "service_binding_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             audit.detail["binding"] = "not_recorded"
 
@@ -1565,4 +1566,5 @@ class SwarmServiceActions(SwarmServiceBase):
                 "service_id": key.resource_id,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )

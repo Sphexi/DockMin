@@ -34,6 +34,13 @@ WINDOW_SECONDS = 300
 AUTO_RELEASE = {"max_restarts": 1, "window_seconds": WINDOW_SECONDS, "auto_release": True}
 SHORT_INTERVAL = "60"
 SHOP_STACK = {"kind": "stack", "names": ["shop"]}
+CHECK_OUTPUT = "probe failed: connection refused"
+FAILED_CHECK = {
+    "ExitCode": 1,
+    "Output": f"{CHECK_OUTPUT}\n",
+    "Start": "2026-01-01T00:00:01Z",
+    "End": "2026-01-01T00:00:02Z",
+}
 
 
 def started(health: Subject, seconds_ago: float) -> str:
@@ -78,7 +85,7 @@ async def run_until_exhausted(health: Subject, job: int, restarts: int) -> None:
 async def test_an_unhealthy_container_is_restarted_and_its_row_names_the_subsystem_rule_and_run(
     health: Subject,
 ) -> None:
-    add_unhealthy(health, 1, "web")
+    add_unhealthy(health, 1, "web", health_log=[FAILED_CHECK])
     health.host.add(cid(2), "ok", health="healthy")
     rule_id, job = await health.rule(container("web"), name="my rule")
 
@@ -108,8 +115,46 @@ async def test_an_unhealthy_container_is_restarted_and_its_row_names_the_subsyst
         "trigger": "unhealthy",
         "failing_streak": 3,
         "restarts_in_window": 1,
+        "max_restarts": 3,
+        "window_seconds": 3600,
+        "reference": "nginx:1",
+        "health_exit_code": 1,
+        "health_output": CHECK_OUTPUT,
+        "health_checked_at": "2026-01-01T00:00:02Z",
+        "health_duration_ms": 1000,
     }
+    assert CHECK_OUTPUT not in str(result)
     assert {event["actor_subsystem"] for event in health.events()} == {HEALTH}
+
+
+async def record_unhealthy_turn(health: Subject, at: datetime) -> int:
+    nano = int(at.timestamp()) * 1_000_000_000
+    async with health.database.session() as db:
+        return await ActivityRecorder(db, health.clock).record_event(
+            SubsystemActor("container-state-recorder", None),
+            action="container_unhealthy",
+            target_type="container",
+            target_id=cid(1),
+            environment_id=ENV_A,
+            result="success",
+            detail={"engine_time_nano": nano},
+        )
+
+
+@pytest.mark.parametrize(("turned_seconds_ago", "linked"), [(60, True), (900, False)])
+async def test_a_restart_names_the_unhealthy_turn_of_the_containers_current_run(
+    health: Subject, turned_seconds_ago: int, linked: bool
+) -> None:
+    add_unhealthy(health, 1, "web", started_at=started(health, 600))
+    turn = await record_unhealthy_turn(
+        health, health.clock() - timedelta(seconds=turned_seconds_ago)
+    )
+    _, job = await health.rule(container("web"))
+
+    await health.run(job)
+
+    [row] = health.events(RESTARTED)
+    assert (detail_of(row).get("cause_event_id") == turn) is linked
 
 
 async def test_only_running_containers_that_report_unhealthy_are_restarted(
@@ -299,6 +344,7 @@ async def test_a_crash_looping_container_is_restarted_up_to_its_budget_then_held
     assert row["job_run_id"] is not None
     assert detail_of(row) == {
         "name": "web",
+        "health_unavailable": "no_result",
         "restarts": 2,
         "max_restarts": 2,
         "window_seconds": 300,
@@ -1185,6 +1231,21 @@ async def test_a_joiner_on_a_stale_network_is_restarted_and_one_whose_owner_is_d
     again = await health.run(job)
     assert counts(again).get("restarted", 0) == 0
     assert counts(again)["exhausted"] == 1
+
+
+async def test_a_container_restarted_with_another_does_not_carry_the_others_check_result(
+    health: Subject, fast_waits: list[float]
+) -> None:
+    add_unhealthy(health, 1, "vpn", health_log=[FAILED_CHECK])
+    health.host.add(cid(2), "torrent", host_config=joining(cid(1)))
+    _, job = await health.rule(container("vpn"))
+
+    await health.run(job)
+
+    rows = {row["target_id"]: detail_of(row) for row in health.events(RESTARTED)}
+    assert rows[cid(1)]["health_output"] == CHECK_OUTPUT
+    assert rows[cid(2)]["joined"] == "vpn"
+    assert [key for key in rows[cid(2)] if key.startswith("health_")] == []
 
 
 async def test_a_joiner_that_is_in_order_costs_no_evaluation_and_no_tally(

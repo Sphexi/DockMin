@@ -349,9 +349,10 @@ async def test_pause_resume_and_disable_write_the_same_activity_rows_as_the_page
 
 
 def normal(event: dict[str, Any]) -> dict[str, Any]:
-    """Drop what differs between two rules by design: the ids and the moment a pause ends."""
+    """Drop what differs between two rules by design: ids, names and the moment a pause ends."""
     detail = json.loads(event["detail"] or "{}")
     detail.pop("paused_until", None)
+    detail.pop("name")
     return {
         key: event[key]
         for key in (

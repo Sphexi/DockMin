@@ -89,7 +89,7 @@ The limits apply to everyone. The field is the Compose path.
 |Limit|Value|Applies to|What happens at the limit|
 |---|---|---|---|
 |Containers read in one stack log view|20 after the service filter|Stack logs|`N more containers are not shown; filter by service.`|
-|Stack log views per environment|3, streams, downloads and recent-lines reads together. 1 per standard user, and 2 of the 3 for standard users together|Stack logs|`Too many live views are open`, or for a standard user `You already have a stack log view open in this environment. Close it, then try again.`|
+|Stack log views per environment|3, streams, downloads and recent-lines reads together. A download counts until it ends. 1 per standard user, and 2 of the 3 for standard users together|Stack logs|`Too many live views are open`, or for a standard user `You already have a stack log view open in this environment. Close it, then try again.`|
 |Newest lines per container|At most 500 in the live stream. 0 to 10000 or `all` in a download. A download without a count reads 500 per container|Stack logs|The value is limited|
 |Merged stack log output|At most containers × newest lines and 4 MiB of line text|Stack logs|The oldest lines are dropped: `[older lines were left out of the merged output]`|
 |Initial read of a stack log|30 seconds|Stack logs|`[older lines may be missing: reading stopped at the 30-second limit]`|

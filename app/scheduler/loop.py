@@ -5,11 +5,12 @@ import contextvars
 import itertools
 import math
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from app.auth.errors import ProductError
@@ -38,7 +39,7 @@ from app.notifications.catalogue import (
     AUTOMATION_RUN_PARTIAL_ACTION,
     AUTOMATION_RUN_SUCCEEDED_ACTION,
 )
-from app.scheduler.events import rule_detail
+from app.scheduler.events import UnscheduledReason, record_unscheduled, rule_detail
 from app.scheduler.gates import job_gates, moment_of, next_run_text, stored_of
 from app.scheduler.housekeeping import Housekeeping
 from app.scheduler.model import (
@@ -183,6 +184,7 @@ class _Outcome:
     message: str | None = None
     detail: dict[str, DetailValue] | None = None
     attempted: int = 0
+    event_detail: Mapping[str, DetailValue] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,13 +218,32 @@ def _result_outcome(result: RunResult) -> _Outcome:
     match result.outcome:
         case "failure" | "skipped":
             return _Outcome(
-                result.outcome, reason_or_fallback(result.reason), result.message, detail
+                result.outcome,
+                reason_or_fallback(result.reason),
+                result.message,
+                detail,
+                event_detail=result.event_detail,
             )
         case _:
             reason = (
                 result.reason if result.reason is not None and is_reason(result.reason) else None
             )
-            return _Outcome(result.outcome, reason, result.message, detail, result.attempted)
+            return _Outcome(
+                result.outcome,
+                reason,
+                result.message,
+                detail,
+                result.attempted,
+                result.event_detail,
+            )
+
+
+def _event_facts(outcome: _Outcome) -> dict[str, DetailValue]:
+    counts = outcome.detail or {}
+    return {
+        **{key: counts[key] for key in ("matched", "unhealthy") if key in counts},
+        **outcome.event_detail,
+    }
 
 
 class Scheduler:
@@ -241,7 +262,6 @@ class Scheduler:
         sleeper: Sleeper | None = None,
         rng: Callable[[], float] = random.random,
         retention: RetentionPolicy | None = None,
-        development_checks: bool = False,
         subsystem_enabled: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self._database = database
@@ -249,7 +269,6 @@ class Scheduler:
         self._clock = clock
         self._sleeper: Sleeper = MonotonicSleeper(clock) if sleeper is None else sleeper
         self._rng = rng
-        self._development_checks = development_checks
         self._subsystem_enabled = subsystem_enabled
         self._housekeeping = Housekeeping(database, clock=clock, retention=retention)
         self._wake = asyncio.Event()
@@ -590,7 +609,9 @@ class Scheduler:
                 await self._maintain()
                 deadline = await self._deadline()
             except Exception as error:
-                logger.error("scheduler_tick_failed", extra={"error": type(error).__name__})
+                logger.error(
+                    "scheduler_tick_failed", extra={"error": type(error).__name__}, exc_info=error
+                )
                 await self._pause()
                 continue
             if self._errored:
@@ -656,17 +677,38 @@ class Scheduler:
         failures = self._serve_failures.get(job.id, 0) + 1
         self._serve_failures[job.id] = failures
         logger.error(
-            "scheduler_job_failed", extra={"job_id": job.id, "error": type(error).__name__}
+            "scheduler_job_failed",
+            extra={"job_id": job.id, "error": type(error).__name__},
+            exc_info=error,
         )
         if failures < SERVE_FAILURES_BEFORE_UNSCHEDULE:
             return
         self._serve_failures.pop(job.id, None)
+        jobs = ScheduledJobRepository(db, self._clock)
+
+        async def unschedule() -> None:
+            async with db.transaction():
+                await jobs.set_next_run(job.id, None)
+                await record_unscheduled(
+                    db, self._clock, job, "serve_failed", error=type(error).__name__
+                )
+
         try:
-            await ScheduledJobRepository(db, self._clock).set_next_run(job.id, None)
+            try:
+                await retry_busy(unschedule)
+            except Exception as unrecorded:
+                # An unreadable row can fail the event as it failed the job, which must still stop.
+                logger.error(
+                    "scheduler_job_unscheduled_unrecorded",
+                    extra={"job_id": job.id, "error": type(unrecorded).__name__},
+                    exc_info=unrecorded,
+                )
+                await jobs.set_next_run(job.id, None)
         except Exception as unscheduled:
             logger.error(
                 "scheduler_job_unschedule_failed",
                 extra={"job_id": job.id, "error": type(unscheduled).__name__},
+                exc_info=unscheduled,
             )
             return
         logger.error("scheduler_job_unscheduled", extra={"job_id": job.id})
@@ -688,6 +730,7 @@ class Scheduler:
                 logger.error(
                     "scheduler_dropped_fire_unrecorded",
                     extra={"job_id": job_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
 
     async def _serve(self, db: Session, job: ScheduledJob, now: datetime) -> Served:
@@ -697,12 +740,22 @@ class Scheduler:
         handler = self._handlers.get(job.subsystem)
         enabled = await self._is_enabled(db, job.subsystem)
         schedule = self._schedule_of(job)
-        if handler is None or not enabled or schedule is None:
+        if handler is None or not enabled:
             await self._commit(db, job, None)
+            return "recorded"
+        if schedule is None:
+            await self._commit(db, job, None, gave_up="schedule_invalid")
             return "recorded"
         if job.schedule_kind == "webhook":
             return await self._serve_called(db, job)
         following = self._following(job, schedule, previous=due, now=now)
+        commit = partial(
+            self._commit,
+            db,
+            job,
+            following,
+            gave_up="schedule_exhausted" if following is None else None,
+        )
         decision = due_decision(due, now, catch_up=job.catch_up)
         if decision == "skip_missed":
             count = await asyncio.to_thread(missed_count, schedule, due, now)
@@ -713,7 +766,7 @@ class Scheduler:
                 "schedule",
                 {"first_missed": job.next_run_at, "missed_count": count},
             )
-            await self._commit(db, job, following, skip=skip)
+            await commit(skip=skip)
             self._capacity_deferred.discard(job.id)
             return "recorded"
         trigger: RunTrigger = "schedule" if decision == "run" else "catch_up"
@@ -736,7 +789,7 @@ class Scheduler:
                 if room is not None:
                     self._capacity_deferred.add(job.id)
                     return "deferred"
-                claim = await self._commit(db, job, following, start=trigger)
+                claim = await commit(start=trigger)
                 self._capacity_deferred.discard(job.id)
                 if claim.run is None:
                     return "recorded"
@@ -746,7 +799,7 @@ class Scheduler:
                 self._launch(claim.run, job, owner_id=owner_id)
                 return "started"
             case "cancel_previous":
-                claim = await self._commit(db, job, following, start=trigger)
+                claim = await commit(start=trigger)
                 if claim.run is None:
                     return "recorded"
                 self._launch(
@@ -754,7 +807,7 @@ class Scheduler:
                 )
                 return "started"
             case "queue":
-                claim = await self._commit(db, job, following)
+                claim = await commit()
                 if claim.claimed:
                     self._queued[job.id] = due
                 return "recorded"
@@ -762,7 +815,7 @@ class Scheduler:
                 skip = _Skip("overrun_collapsed", COLLAPSED_MESSAGE, trigger, detail)
             case _:
                 skip = _Skip("overrun", OVERRUN_MESSAGE, trigger, detail)
-        await self._commit(db, job, following, skip=skip)
+        await commit(skip=skip)
         return "recorded"
 
     async def _serve_called(self, db: Session, job: ScheduledJob) -> Served:
@@ -832,6 +885,7 @@ class Scheduler:
         *,
         start: RunTrigger | None = None,
         skip: _Skip | None = None,
+        gave_up: UnscheduledReason | None = None,
     ) -> _Claim:
         jobs = ScheduledJobRepository(db, self._clock)
         runs = JobRunRepository(db, self._clock)
@@ -853,6 +907,8 @@ class Scheduler:
                     message=skip.message,
                     detail=skip.detail,
                 )
+            if claimed and gave_up is not None:
+                await record_unscheduled(db, self._clock, job, gave_up)
         return _Claim(claimed, run)
 
     def _leaves_no_row(self, job: ScheduledJob, trigger: RunTrigger) -> bool:
@@ -945,6 +1001,7 @@ class Scheduler:
                     "job_id": run.scheduled_job_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
             await self._settle_unsettled(run)
         finally:
@@ -959,6 +1016,7 @@ class Scheduler:
             logger.error(
                 "scheduler_run_unsettled",
                 extra={"run_id": run.id, "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _load(self, job_id: int) -> ScheduledJob | None:
@@ -1027,7 +1085,7 @@ class Scheduler:
                     "job_id": dispatch.job.id,
                     "error": type(error).__name__,
                 },
-                exc_info=error if self._development_checks else None,
+                exc_info=error,
             )
             message = str(error) if isinstance(error, ProductError | RepositoryError) else None
             return _Outcome("failure", reason_of(error), message)
@@ -1192,9 +1250,15 @@ class Scheduler:
     ) -> None:
         rule = await rule_detail(db, self._clock, job)
         name = rule.get("rule_name")
-        detail: dict[str, DetailValue] = {**rule}
+        detail: dict[str, DetailValue] = {
+            **rule,
+            "trigger": run.trigger,
+            **_event_facts(outcome),
+        }
         if outcome.reason is not None:
             detail["reason"] = outcome.reason
+        if outcome.message is not None:
+            detail["message"] = outcome.message
         await recorder.record_event(
             SubsystemActor(
                 job.subsystem, job.rule_id, run.id, name if isinstance(name, str) else None
@@ -1230,7 +1294,12 @@ class Scheduler:
             target_id=str(job.id),
             environment_id=job.environment_id,
             result="success",
-            detail={**rule, "attempted": outcome.attempted},
+            detail={
+                **rule,
+                "trigger": run.trigger,
+                "attempted": outcome.attempted,
+                **_event_facts(outcome),
+            },
         )
 
     def _after_failure(self, job: ScheduledJob, failures: int) -> datetime | None:
@@ -1267,6 +1336,7 @@ class Scheduler:
             logger.error(
                 "scheduler_interruption_unrecorded",
                 extra={"run_id": active.run_id, "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _finish_up(self, active: _Active) -> None:
@@ -1277,6 +1347,7 @@ class Scheduler:
             logger.error(
                 "scheduler_queued_run_failed",
                 extra={"job_id": active.job_id, "error": type(error).__name__},
+                exc_info=error,
             )
         finally:
             self._active.pop(active.run_id, None)

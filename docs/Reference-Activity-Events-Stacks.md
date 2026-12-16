@@ -47,7 +47,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 | `containers` | `stack_removed`, `stack_adopted`: containers found |
 | `control_released` | `stack_removed`, `stack_forgotten` |
 | `deploy_requested` | `stack_adopted` |
-| `trigger`, `references_updated` | `stack_redeployed` by `container-updater`: `update`, and the number of image references that changed |
+| `trigger`, `references_updated`, `updated_references` | `stack_redeployed` by `container-updater`: `update`, the number of image references that changed, and the references ([Operations events](Reference-Activity-Events-Operations#container-updater)) |
 
 - `stack_variable_revealed`, `stack_dismissed` and `stack_dismissal_cleared` do not start a refresh of the environment's counts.
 - A refusal on access leaves no row, and so does a non-administrator's forget, adopt or read. Every other failure leaves a row.
@@ -96,7 +96,7 @@ Every operation writes one row for success and for failure, with the stack's nam
 | `stack_updated`, for a file change | User | `file_written` (the name of the file added or replaced) or `file_removed` (the name removed), and `file_kind` (`plain` or `secret`), with `stack_id` and `compose_version`. A Swarm stack's row adds `kind` `swarm` |
 | `stack_updated`, for a build context | User (an administrator) | `context_written` (the stored name of the context added or replaced) or `context_removed` (the name removed), `context_size` (bytes) and `context_digest` (SHA-256 of the archive), with `stack_id` and `compose_version` |
 | `stack_deployed`, `stack_redeployed`, for a stack that builds | User (an administrator) | `built`, as described below |
-| `stack_restarted` | User, category `user_action`; or `stack-restarter`, category `automation` | `method` `stop_start`, `services`, `stop_exit_code` (the exit status of the stop phase), `compose_version`; on failure `phase` (`stop` or `start`) and `unstarted` (the services the restart named). By `stack-restarter` also `rule_id` and `rule_name` |
+| `stack_restarted` | User, category `user_action`; or `stack-restarter`, category `automation` | `method` `stop_start`, `services`, `stop_exit_code` (the exit status of the stop phase), `compose_version`; on failure `phase` (`stop` or `start`) and `unstarted` (the services the restart named). By `stack-restarter` also `trigger` `schedule`, `rule_id` and `rule_name` |
 
 | `stack_files_read` key | Content |
 |---|---|
@@ -164,7 +164,7 @@ Failed and unsettled Swarm operations write these rows.
 | `outcome_unknown` | The deadline passed, the operation did not settle within 30 seconds of it, or its result could not be recorded |
 | `settled_late` | A second row written when an operation recorded as `outcome_unknown` ends |
 
-A redeploy of a Swarm stack by `container-updater` is a `stack_redeployed` row with actor the subsystem, the rule and the run, category `automation`, `trigger` `update`, `references_updated` (the number of distinct references with a newer image), `kind` `swarm` and `remove_orphans` `false`. A refusal records a failure with the reason and the counts that caused it. `object_busy` records no row.
+A redeploy of a Swarm stack by `container-updater` is a `stack_redeployed` row with actor the subsystem, the rule and the run, category `automation`, `trigger` `update`, `references_updated` (the number of distinct references with a newer image), `updated_references` (the references), `kind` `swarm` and `remove_orphans` `false`. A refusal records a failure with the reason and the counts that caused it. `object_busy` records no row.
 
 | Reason | Counts recorded when above zero |
 |---|---|

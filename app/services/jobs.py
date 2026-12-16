@@ -12,6 +12,7 @@ from typing import Final, Literal
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Session
+from app.db.repositories.activity_event import ActivityEventRepository, ActivityFilter, DetailValue
 from app.db.repositories.automation_rule import AutomationRule, AutomationRuleRepository
 from app.db.repositories.clocked import Clock, format_timestamp
 from app.db.repositories.job_run import JobRun, JobRunRepository
@@ -25,6 +26,8 @@ from app.db.repositories.scheduled_job import (
 )
 from app.db.repositories.setting import SettingRepository
 from app.logging import get_logger
+from app.notifications.catalogue import JOB_UNSCHEDULED_ACTION
+from app.scheduler.events import UNSCHEDULED_MESSAGES
 from app.scheduler.gates import (
     RuleState,
     effective_pause,
@@ -133,13 +136,23 @@ class JobNotRunnable(SchedulerBusy):
 
 
 @dataclass(frozen=True, slots=True)
+class Unscheduled:
+    """Why and when the scheduler left a job with no next run, and the event that records it."""
+
+    message: str
+    occurred_at: str
+    event_id: int
+
+
+@dataclass(frozen=True, slots=True)
 class JobView:
     """A job as shown: its summary, the schedule in words, and the state derived from every gate.
 
     paused_until is the pause still in force, whichever of the rule and the job holds it.
     supports_dry_run is whether the job's subsystem declares that a dry run changes nothing.
     The last_run fields describe the latest run, recorded or not; last_run_id is None for a run
-    that left no job_run row.
+    that left no job_run row. unscheduled is set only in that state, and is None there too when
+    the activity log no longer holds the event.
     """
 
     summary: JobSummary
@@ -154,6 +167,7 @@ class JobView:
     last_run_id: int | None = None
     last_run_at: str | None = None
     last_run_outcome: str | None = None
+    unscheduled: Unscheduled | None = None
 
 
 @contextmanager
@@ -300,6 +314,7 @@ class JobService:
         with after_commit(self._db, self._scheduler.wake):
             async with self._db.transaction():
                 job = await self._rule_less(job_id)
+                current_audit().detail["subsystem"] = job.subsystem
                 until = format_timestamp(self._clock() + length)
                 paused = replace(job, paused_until=until)
                 await self._jobs.set_paused(job_id, until, await self._next_run(paused, None))
@@ -316,6 +331,7 @@ class JobService:
         with after_commit(self._db, self._scheduler.wake):
             async with self._db.transaction():
                 job = await self._rule_less(job_id)
+                current_audit().detail["subsystem"] = job.subsystem
                 if job.paused_until is None:
                     current_audit().unchanged()
                     return
@@ -446,6 +462,7 @@ class JobService:
                     current_audit().unchanged()
                     return
                 rule = None if job.rule_id is None else await self._rules.get(job.rule_id)
+                current_audit().detail.update(_job_names(job, rule))
                 enabled = replace(job, is_enabled=True, consecutive_failures=0)
                 await self._jobs.enable(job_id, await self._next_run(enabled, rule))
 
@@ -481,6 +498,7 @@ class JobService:
             async with self._db.transaction():
                 job = await self._required_job(job_id)
                 rule = None if job.rule_id is None else await self._rules.get(job.rule_id)
+                current_audit().detail.update(_job_names(job, rule))
                 if guard is not None and (changed := guard(job, rule)) is not None:
                     current_audit().reason = "changed_since_review"
                     raise ValidationFailed({"job": changed})
@@ -559,17 +577,18 @@ class JobService:
         handler = self._subsystems.get(job.subsystem)
         running = self._scheduler.running(job.id)
         last_id, last_at, last_outcome = self._latest_run(summary)
+        state = job_state(
+            job,
+            gate,
+            running=running,
+            subsystem_enabled=switches[job.subsystem],
+            available=handler is not None,
+            now=now,
+        )
         return JobView(
             summary=summary,
             schedule=describe_schedule(job),
-            state=job_state(
-                job,
-                gate,
-                running=running,
-                subsystem_enabled=switches[job.subsystem],
-                available=handler is not None,
-                now=now,
-            ),
+            state=state,
             running=running,
             rule_enabled=None if gate is None else gate.is_enabled,
             paused_until=effective_pause(job, gate, now),
@@ -579,7 +598,24 @@ class JobService:
             last_run_id=last_id,
             last_run_at=last_at,
             last_run_outcome=last_outcome,
+            unscheduled=await self._unscheduled(job) if state == "unscheduled" else None,
         )
+
+    async def _unscheduled(self, job: ScheduledJob) -> Unscheduled | None:
+        found = await ActivityEventRepository(self._db).page(
+            ActivityFilter(
+                action=JOB_UNSCHEDULED_ACTION,
+                target_type="scheduled_job",
+                target_id=str(job.id),
+                environment_id=job.environment_id,
+            ),
+            limit=1,
+        )
+        if not found.items:
+            return None
+        event = found.items[0]
+        message = UNSCHEDULED_MESSAGES.get(str((event.detail or {}).get("reason")))
+        return None if message is None else Unscheduled(message, event.occurred_at, event.id)
 
     def _latest_run(self, summary: JobSummary) -> tuple[int | None, str | None, str | None]:
         recorded = summary.last_run
@@ -643,3 +679,10 @@ def describe_schedule(job: ScheduledJob) -> str:
         ).describe()
     except ScheduleInvalid:
         return job.schedule_expression
+
+
+def _job_names(job: ScheduledJob, rule: AutomationRule | None) -> dict[str, DetailValue]:
+    names: dict[str, DetailValue] = {"subsystem": job.subsystem}
+    if rule is not None:
+        names["rule_name"] = rule.name
+    return names

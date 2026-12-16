@@ -215,6 +215,7 @@ class RegistryProbeCoordinator:
             _log.error(
                 "registry_test_crashed",
                 extra={"error": type(error).__name__},
+                exc_info=error,
             )
             run.crashed()
         return run.finish()

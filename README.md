@@ -93,6 +93,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Health checker](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Health-Checker) | container-health-checker and stack-restarter |
 | [Container updater](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Container-Updater) | container-updater: detection, standalone and Compose updates |
 | [Swarm](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Container-Updater-Swarm) | container-updater for Swarm services and stacks |
+| [Confirmations](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Container-Updater-Confirmations) | container-updater list column and update mode confirmations |
 | [Holds and cleanup](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Container-Updater-Holds-and-Cleanup) | container-updater refusals, holds and image removal |
 | [Log exporter](https://github.com/Sphexi/DockMin/wiki/Operations-Automation-Log-Exporter) | container-log-exporter |
 | [Webhooks](https://github.com/Sphexi/DockMin/wiki/Operations-Webhooks) | Webhook triggers for automations |
@@ -113,15 +114,18 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Command line](https://github.com/Sphexi/DockMin/wiki/Administration-Backups-Restore-Command-Line) | Restore with python -m app restore |
 | [Certificate](https://github.com/Sphexi/DockMin/wiki/Administration-Certificate) | HTTPS certificate source, supplied and self-signed |
 | [Notifications](https://github.com/Sphexi/DockMin/wiki/Administration-Notifications) | Notification channels and event delivery |
+| [Event types](https://github.com/Sphexi/DockMin/wiki/Administration-Notifications-Event-Types) | Notification event types, what raises each and which are limited |
 | [Message bodies](https://github.com/Sphexi/DockMin/wiki/Administration-Notifications-Messages) | Notification message content, webhook body and per-kind limits |
 | [Encryption](https://github.com/Sphexi/DockMin/wiki/Administration-Encryption) | Encryption at rest, key sources, key loss |
 | [Re-key](https://github.com/Sphexi/DockMin/wiki/Administration-Encryption-Re-key) | Re-encrypt stored secrets and re-key |
 | [Instance](https://github.com/Sphexi/DockMin/wiki/Administration-Instance) | Instance page, restart, manual recovery |
 | [Self update](https://github.com/Sphexi/DockMin/wiki/Administration-Instance-Self-Update) | Self-update of a docker run instance |
+| [Update helper](https://github.com/Sphexi/DockMin/wiki/Administration-Instance-Self-Update-Helper) | The helper container of an update, its steps, rollback and files |
 | [Jobs](https://github.com/Sphexi/DockMin/wiki/Administration-Jobs) | Scheduled jobs, schedules, run now, pause and resume |
 | [Runs](https://github.com/Sphexi/DockMin/wiki/Administration-Jobs-Runs) | Job runs, history, locks and suppression |
 | [Cron and time zones](https://github.com/Sphexi/DockMin/wiki/Administration-Jobs-Cron-and-Time-Zones) | Cron expressions and time zones of job schedules |
 | [Activity](https://github.com/Sphexi/DockMin/wiki/Administration-Activity) | Activity log, filters, event page, CSV download |
+| [Targets](https://github.com/Sphexi/DockMin/wiki/Administration-Activity-Targets) | Links to event targets and the check for deleted targets |
 | [Retention and export](https://github.com/Sphexi/DockMin/wiki/Administration-Activity-Retention-and-Export) | Activity retention and export to a bucket |
 | [Log ingestion](https://github.com/Sphexi/DockMin/wiki/Administration-Activity-Log-Ingestion) | Ingesting dockmin logs from a bucket |
 | [Configuration](https://github.com/Sphexi/DockMin/wiki/Reference-Configuration) | Environment variables |
@@ -140,6 +144,7 @@ The written-out procedure, with the first-run setup and the encryption key copy:
 | [Activity events](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events) | Activity event conventions and catalogue |
 | [Usage](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Usage) | Activity events of usage features |
 | [Containers](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Containers) | Activity events of containers: lifecycle, create, recreate, terminal |
+| [Host changes](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Host-Changes) | Activity actions of containers that exit, turn unhealthy or recover, and health check results |
 | [Stacks](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Stacks) | Activity events of Compose and Swarm stacks |
 | [Swarm](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Swarm) | Activity events of Swarm services, nodes, configs and secrets |
 | [Export and import](https://github.com/Sphexi/DockMin/wiki/Reference-Activity-Events-Export-and-Import) | Activity events of export and import |

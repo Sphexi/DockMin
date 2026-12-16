@@ -441,6 +441,7 @@ class ReplacedImages:
             logger.warning(
                 "image_prune_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return _Result("failed")
         await self._drop(rule, record, False)

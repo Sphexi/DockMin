@@ -322,6 +322,7 @@ async def test_a_host_that_goes_down_and_comes_back_records_both_changes_in_orde
 ) -> None:
     engine = stocked_engine()
     await rig.add("alpha", engine)
+    await rig.service.refresh_one(rig.ids["alpha"])
     engine.route("GET", "/info", Reply(500))
     await rig.service.refresh_one(rig.ids["alpha"])
     engine.route("GET", "/info", json_reply(info_document()))
@@ -329,10 +330,10 @@ async def test_a_host_that_goes_down_and_comes_back_records_both_changes_in_orde
 
     await rig.service.refresh_one(rig.ids["alpha"])
 
-    assert [event["action"] for event in await rig.events()] == [
-        "environment_unreachable",
-        "environment_reachable",
-    ]
+    down, up = await rig.events()
+    assert (down["action"], up["action"]) == ("environment_unreachable", "environment_reachable")
+    assert down["detail"]["message"]
+    assert up["detail"]["unreachable_seconds"] == 60
 
 
 async def test_a_refresh_that_leaves_the_status_as_it_was_records_nothing(rig: Rig) -> None:

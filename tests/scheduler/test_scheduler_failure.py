@@ -180,6 +180,7 @@ async def test_a_partial_rule_run_records_a_notifiable_row_with_the_reason(rig: 
     assert detail_of(event) == {
         "rule_id": rule,
         "rule_name": "nightly",
+        "trigger": run.trigger,
         "reason": "authentication_required",
     }
     assert [
@@ -324,7 +325,13 @@ async def test_a_failed_rule_run_records_the_rule_the_run_and_the_reason(
         run.id,
         environment,
     )
-    assert detail_of(event) == {"rule_id": rule, "rule_name": "nightly", "reason": "host_down"}
+    assert detail_of(event) == {
+        "rule_id": rule,
+        "rule_name": "nightly",
+        "trigger": trigger,
+        "reason": "host_down",
+        "message": "The host did not answer.",
+    }
     assert [
         raised.key for raised in match(event["action"], event["result"], event["actor_subsystem"])
     ] == ["automation_run_failed"]

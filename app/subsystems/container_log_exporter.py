@@ -587,6 +587,13 @@ class ContainerLogExporter(Subsystem):
             if isinstance(params, ContainerLogExporterParameters)
             else None
         )
+        known = (
+            None
+            if target_id is None
+            else await ObjectStorageTargets(context.db, self._deps.engine.vault).prefix_of(
+                int(target_id)
+            )
+        )
         await context.activity.record_failure(
             context.actor,
             action=EXPORTED_ACTION,
@@ -594,6 +601,7 @@ class ContainerLogExporter(Subsystem):
             target_id=target_id,
             environment_id=context.rule.environment_id if context.rule is not None else None,
             reason=failed.reason,
+            detail={} if known is None else {"target_name": known[0]},
             message=failed.message,
         )
 
@@ -906,7 +914,7 @@ class ContainerLogExporter(Subsystem):
             ) from None
         run.objects += 1
         run.lines += collector.lines
-        run.tally.record("done", attempted=False)
+        run.tally.record("done", attempted=False, name=candidate.name)
 
     async def _upload(
         self, run: _Run, client: ObjectStorageClient, path: str, collector: _Collector
@@ -975,7 +983,7 @@ class ContainerLogExporter(Subsystem):
                 message=message,
             )
             run.attempted += 1
-        run.tally.record("failed", attempted=False, reason=reason)
+        run.tally.record("failed", attempted=False, name=name, reason=reason)
 
     def _defer(self, run: _Run, origins: Sequence[str | None]) -> None:
         for origin in origins:
@@ -1412,7 +1420,7 @@ class ContainerLogExporter(Subsystem):
             ) from None
         run.objects += 1
         run.lines += collector.lines
-        run.tally.record("done", attempted=False)
+        run.tally.record("done", attempted=False, name=service.spec.name)
 
     async def _settle_service(self, run: _Run, plan: _ServicePlan, finishing: set[str]) -> None:
         rule, service_id = run.rule, plan.service.id
@@ -1644,12 +1652,14 @@ class ContainerLogExporter(Subsystem):
             environment_id=run.environment_id,
         )
         run.pending = True
+        summary = self._summary(run)
         return RunResult(
             "partial" if run.objects else "failure",
             attempted=run.attempted,
             reason=stopped.reason,
             message=stopped.message,
-            detail=self._summary(run).detail,
+            detail=summary.detail,
+            event_detail=summary.event_detail,
         )
 
     def _summary(self, run: _Run) -> RunResult:

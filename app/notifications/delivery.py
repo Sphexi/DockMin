@@ -80,6 +80,10 @@ def message_for(code: str) -> str:
         raise ValueError("unknown delivery error code") from None
 
 
+# Deliveries at once; a wait for a free connection would count against the receiver's time.
+MAX_DELIVERIES: Final = 8
+
+
 class DeliveryError(Exception):
     """A failed delivery: `code` is a product code, `carried` the events its message held."""
 
@@ -316,7 +320,7 @@ class HttpDeliverer:
         if self._client is None:
             transport = self._transport or policy_transport(
                 verify=system_trust_context(),
-                limits=httpx.Limits(max_connections=4, max_keepalive_connections=0),
+                limits=httpx.Limits(max_connections=MAX_DELIVERIES, max_keepalive_connections=0),
             )
             self._client = httpx.AsyncClient(
                 transport=transport,

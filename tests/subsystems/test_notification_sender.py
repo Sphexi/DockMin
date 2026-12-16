@@ -5,8 +5,9 @@
 import asyncio
 import json
 import ssl
+from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
@@ -24,6 +25,7 @@ from app.db.repositories.scheduled_job import ScheduledJobRepository
 from app.notifications import catalogue, formats
 from app.notifications.catalogue import EventType
 from app.notifications.delivery import message_for
+from app.notifications.poker import NotificationPoker
 from app.scheduler.model import RunResult
 from app.services import notifications as notification_module
 from app.services.activity import (
@@ -53,6 +55,11 @@ HEADER = "header-value-sentinel"
 DETAIL_NOTE = "detail-note-sentinel"
 URL = "https://hooks.example.test/receive"
 SLOW_URL = "https://slow.example.test/receive"
+HOST = "hooks.example.test"
+SLOW_HOST = "slow.example.test"
+RECORDER = "container-state-recorder"
+RESTARTED = "container_restarted_by_automation"
+CHECK_OUTPUT = "check-output-sentinel"
 REFRESHER = "environment-snapshot-refresher"
 UNREACHABLE = "environment_unreachable"
 FIRST_RETRY = timedelta(seconds=120)
@@ -97,6 +104,8 @@ STARTING_EVENTS: list[tuple[str, str, Outcome, str | None]] = [
     ("log_export_failed", "activity_log_exported", "failure", "activity-log-exporter"),
     ("environment_unreachable", "environment_unreachable", "success", REFRESHER),
     ("environment_reachable", "environment_reachable", "success", REFRESHER),
+    (RESTARTED, "container_restarted", "success", "stack-restarter"),
+    ("container_restart_failed", "container_restarted", "failure", "stack-restarter"),
     ("dockmin_updated", "instance_updated", "success", None),
     ("dockmin_update_rolled_back", "instance_update_rolled_back", "success", None),
 ]
@@ -110,16 +119,32 @@ class Receiver(httpx.AsyncBaseTransport):
         self.statuses: dict[str, int] = {}
         self.default_status = 204
         self.gates: dict[str, asyncio.Event] = {}
-        self.poke_on_arrival: Callable[[], None] | None = None
+        self.in_flight: Counter[str] = Counter()
+        self.most_in_flight: Counter[str] = Counter()
+        self._answered = asyncio.Condition()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        gate = self.gates.get(request.url.host)
+        host = request.url.host
+        self.in_flight[host] += 1
+        self.most_in_flight[host] = max(self.most_in_flight[host], self.in_flight[host])
+        gate = self.gates.get(host)
         if gate is not None:
             await gate.wait()
         await request.aread()
         self.requests.append(request)
+        self.in_flight[host] -= 1
+        async with self._answered:
+            self._answered.notify_all()
         status = self.statuses.get(request.url.host, self.default_status)
         return httpx.Response(status, stream=httpx.ByteStream(b""))
+
+    async def answered(self, host: str, count: int) -> None:
+        """Wait until the host has answered this many requests."""
+        async with self._answered:
+            await self._answered.wait_for(lambda: len(self.bodies(host)) >= count)
+
+    def event_ids(self, host: str) -> list[int]:
+        return [event["id"] for body in self.bodies(host) for event in body["events"]]
 
     def bodies(self, host: str | None = None) -> list[dict[str, Any]]:
         return [
@@ -154,6 +179,19 @@ class Bench:
                 ADMIN, channel_id, SubscriptionInput(frozenset(event_types), "all", frozenset())
             )
         return channel_id
+
+    async def rename_channel(self, name: str) -> None:
+        async with self.rig.database.session() as db:
+            service = NotificationService(
+                db, self.vault, self.rig.clock, ActivityRecorder(db, self.rig.clock)
+            )
+            view = await service.get(ADMIN, self.channel_id)
+            await service.update(
+                ADMIN,
+                self.channel_id,
+                webhook_form(name, header_value=HEADER),
+                expected_updated_at=view.updated_at,
+            )
 
     async def emit(
         self,
@@ -238,6 +276,7 @@ async def build(
     form: ChannelInput | None = None,
     event_types: set[str] | None = None,
     ssl_context: ssl.SSLContext | None = None,
+    poker: NotificationPoker | None = None,
 ) -> Bench:
     deps, _ = rig.deps(settings)
     deps.engine.vault = vault
@@ -247,7 +286,7 @@ async def build(
     bench = Bench(
         rig=rig,
         vault=vault,
-        sender=NotificationSender(deps, transport=transport, ssl_context=ssl_context),
+        sender=NotificationSender(deps, poker=poker, transport=transport, ssl_context=ssl_context),
         job=job,
         channel_id=0,
         environment=environment,
@@ -461,6 +500,110 @@ async def test_each_channels_result_is_recorded_on_its_own(
     assert bench.channel(other)["last_success_at"] is None
 
 
+async def test_a_stalled_channel_holds_back_neither_a_healthy_one_nor_its_new_events(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver, poker = Receiver(), NotificationPoker()
+    receiver.gates[SLOW_HOST] = asyncio.Event()
+    bench = await build(rig, settings, vault, receiver, poker=poker)
+    await bench.create_channel("slow", webhook_form("slow", SLOW_URL), {UNREACHABLE})
+    await bench.emit()
+    run = asyncio.ensure_future(bench.run())
+    await receiver.answered(HOST, 1)
+
+    await bench.emit()
+    poker.poke()
+    await receiver.answered(HOST, 2)
+    stalled = receiver.event_ids(SLOW_HOST)
+    receiver.gates[SLOW_HOST].set()
+    result = await run
+
+    assert stalled == []
+    assert len(receiver.event_ids(HOST)) == 2
+    assert receiver.event_ids(HOST) == sorted(receiver.event_ids(HOST))
+    assert receiver.event_ids(SLOW_HOST) == receiver.event_ids(HOST)
+    assert dict(receiver.most_in_flight) == {HOST: 1, SLOW_HOST: 1}
+    assert dict(result.detail)["failed"] == 0 and bench.outbox() == []
+
+
+async def test_a_failed_channel_is_left_alone_until_its_backoff_ends_even_when_events_arrive(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    receiver.default_status = 503
+    bench = await build(rig, settings, vault, receiver)
+    await bench.emit()
+    await bench.run()
+    receiver.default_status = 204
+    rig.clock.jump(FIRST_RETRY.total_seconds() - 1)
+    await bench.emit()
+
+    await bench.run()
+    tried_early = len(receiver.requests)
+    waiting = [row["attempts"] for row in bench.outbox()]
+    rig.clock.jump(1)
+    await bench.run()
+
+    first, *delivered = receiver.event_ids(HOST)
+    assert (tried_early, waiting) == (1, [1, 0])
+    assert delivered == sorted(delivered) and delivered[0] == first and len(delivered) == 2
+    assert bench.outbox() == []
+
+
+async def test_a_saved_change_to_a_failed_channel_ends_its_backoff(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    receiver.default_status = 503
+    bench = await build(rig, settings, vault, receiver)
+    await bench.emit()
+    await bench.run()
+    receiver.default_status = 204
+    rig.clock.jump(1)
+    await bench.rename_channel("renamed")
+    await bench.emit()
+
+    await bench.run()
+
+    assert [body["channel"] for body in receiver.bodies()] == ["chat", "renamed", "renamed"]
+    failed, *delivered = receiver.event_ids(HOST)
+    assert delivered[0] == failed and delivered == sorted(delivered)
+
+
+async def test_a_restart_names_its_cause_and_only_a_channel_with_the_switch_on_gets_the_output(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    bench = await build(rig, settings, vault, receiver, event_types={RESTARTED})
+    included = replace(webhook_form("slow", SLOW_URL), include_output=True)
+    await bench.create_channel("slow", included, {RESTARTED})
+    restarter = await bench.actor_for("container-health-checker")
+    async with rig.database.session() as db:
+        recorder = ActivityRecorder(db, rig.clock)
+        await recorder.record_event(
+            SubsystemActor(RECORDER, None),
+            action="container_unhealthy",
+            target_type="container",
+            result="success",
+            detail={"name": "web"},
+        )
+        [cause] = rig.events("container_unhealthy")
+        await recorder.record_event(
+            restarter,
+            action="container_restarted",
+            target_type="container",
+            result="success",
+            detail={"name": "web", "health_output": CHECK_OUTPUT, "cause_event_id": cause["id"]},
+        )
+
+    await bench.run()
+
+    [without], [with_output] = receiver.bodies(HOST), receiver.bodies(SLOW_HOST)
+    assert [event["earlier_event_id"] for event in without["events"]] == [cause["id"]]
+    assert CHECK_OUTPUT not in json.dumps(without)
+    assert [event["output"] for event in with_output["events"]] == [CHECK_OUTPUT]
+
+
 async def test_a_cancelled_run_keeps_what_it_recorded_and_the_next_never_resends_it(
     rig: Rig, settings: Settings, vault: Vault
 ) -> None:
@@ -597,6 +740,33 @@ async def test_every_starting_event_type_reaches_the_receiver_with_its_label(
         (key, catalogue.event_type(key).label)  # type: ignore[union-attr]
         for key, *_ in STARTING_EVENTS
     ]
+
+
+async def test_a_failed_rollback_reaches_a_subscriber_under_a_title_that_says_it_failed(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver = Receiver()
+    bench = await build(rig, settings, vault, receiver, event_types={"update_rolled_back"})
+    actor = await bench.actor_for("container-updater")
+    async with rig.database.session() as db:
+        await ActivityRecorder(db, rig.clock).record_failure(
+            actor,
+            action="container_update_rolled_back",
+            target_type="container",
+            target_id="1",
+            reason="rollback_failed",
+            detail={"name": "web"},
+        )
+
+    await bench.run()
+
+    [body] = receiver.bodies()
+    [event] = body["events"]
+    assert (event["type"], event["label"], event["result"]) == (
+        "update_rolled_back",
+        "Update rollback failed",
+        "failure",
+    )
 
 
 async def test_a_catalogue_row_added_later_is_subscribable_queued_and_sent_without_another_change(
@@ -838,8 +1008,8 @@ async def test_twenty_maximal_events_to_discord_send_what_fits_and_the_rest_on_l
     receiver = await receivers()
     monkeypatch.setattr(
         sender_module,
-        "_notification_event",
-        lambda row, kind, link_base, target: maximal_event(id=row.event.id),
+        "notification_event",
+        lambda row, *_, **__: maximal_event(id=row.event.id),
     )
     monkeypatch.setattr(sender_module, "MAX_PASSES", SINGLE_PASS)
     bench = await build(rig, settings, vault, None, form=discord_form(receiver))
@@ -868,8 +1038,8 @@ async def test_a_retryable_failure_defers_only_the_events_the_message_carried(
     receiver = await receivers(status=503)
     monkeypatch.setattr(
         sender_module,
-        "_notification_event",
-        lambda row, kind, link_base, target: maximal_event(id=row.event.id),
+        "notification_event",
+        lambda row, *_, **__: maximal_event(id=row.event.id),
     )
     monkeypatch.setattr(sender_module, "MAX_PASSES", SINGLE_PASS)
     bench = await build(rig, settings, vault, None, form=discord_form(receiver))
@@ -965,6 +1135,56 @@ async def test_a_capped_only_channel_gets_at_most_one_message_per_interval(
     assert held_back == ([3], 2)
     assert receiver.sizes() == [3, 2]
     assert bench.outbox() == []
+
+
+async def test_a_fault_in_one_channel_leaves_the_others_to_finish_and_fails_the_run(
+    rig: Rig, settings: Settings, vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = Receiver()
+    bench = await build(rig, settings, vault, receiver)
+    other = await bench.create_channel("slow", webhook_form("slow", SLOW_URL), {UNREACHABLE})
+    settle = NotificationSender._settle
+
+    async def faulty(self: Any, context: Any, batch: Any, tally: Any) -> None:
+        if batch.channel.id != other:
+            raise RuntimeError("the write failed")
+        await settle(self, context, batch, tally)
+
+    monkeypatch.setattr(NotificationSender, "_settle", faulty)
+    receiver.gates[SLOW_HOST] = asyncio.Event()
+    await bench.emit()
+    run = asyncio.ensure_future(bench.run())
+    await receiver.answered(HOST, 1)
+    receiver.gates[SLOW_HOST].set()
+
+    with pytest.raises(RuntimeError, match="the write failed"):
+        await run
+
+    assert len(receiver.event_ids(SLOW_HOST)) == 1
+    assert other not in {row["channel_id"] for row in bench.outbox()}
+
+
+async def test_an_uncapped_event_reaches_a_channel_waiting_out_its_capped_interval(
+    rig: Rig, settings: Settings, vault: Vault
+) -> None:
+    receiver, poker = Receiver(), NotificationPoker()
+    receiver.gates[SLOW_HOST] = asyncio.Event()
+    types = {"user_changed", UNREACHABLE}
+    bench = await build(rig, settings, vault, receiver, event_types=types, poker=poker)
+    await user_changes(rig, 1)
+    await bench.run()
+    await bench.create_channel("slow", webhook_form("slow", SLOW_URL), {"user_changed"})
+    await user_changes(rig, 1)
+    run = asyncio.ensure_future(bench.run())
+    await asyncio.sleep(0)
+
+    await bench.emit()
+    poker.poke()
+    await receiver.answered(HOST, 2)
+    receiver.gates[SLOW_HOST].set()
+    await run
+
+    assert receiver.bodies(HOST)[1]["events"][0]["type"] == UNREACHABLE
 
 
 async def test_a_failed_channel_is_not_tried_again_in_the_same_run(

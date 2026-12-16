@@ -38,9 +38,11 @@ from app.services.swarm_common import ServiceImage, split_service_image
 from app.services.swarm_service_views import ServiceUpdateFailed, ServiceVerifyPolicy
 from app.services.swarm_stacks import read_namespace
 from app.subsystems.acting_run import (
+    EVENT_NAMES_LIMIT,
     act_on,
     check_suppressed,
     forecast_busy,
+    listing,
     permitted,
     rechecking,
     record_unwritable,
@@ -81,6 +83,8 @@ REFRESH_INTERVAL: Final = timedelta(hours=6)
 MAX_SERVICES: Final = 200
 MAX_REFRESHES: Final = 25
 ROLLBACK_REASONS: Final = frozenset({"update_paused", "tasks_not_running"})
+ROLLBACK_NOT_STARTED: Final = "rollback_not_started"
+ROLLBACK_NOT_STARTED_MESSAGE: Final = "The service could not be read, so it was not rolled back."
 ROLLED_BACK_BY_SWARM: Final = frozenset({"rolled_back_by_swarm", "rollback_paused"})
 IN_PROGRESS: Final = frozenset({"updating", "rollback_started"})
 PAUSED: Final = frozenset({"paused", "rollback_paused"})
@@ -143,7 +147,7 @@ class _Update:
     image_before: str = ""
     refusals: tuple[tuple[str, str], ...] = ()
     members: tuple[ObjectKey, ...] = ()
-    updated: int = 0
+    updated: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,7 +567,7 @@ class SwarmPass:
                 name,
                 True,
                 members=keys,
-                updated=len(updatable),
+                updated=tuple(sorted(updatable)),
             )
         )
         return "update"
@@ -885,14 +889,17 @@ class SwarmPass:
         """Return the service to its previous configuration; the update stays failed either way."""
         host = self.host
         actions = host.services.service_actions
-        if actions is None or failure.version is None:
-            host.counts["rollback_failed"] += 1
-            return
         note = host.note(
             rollback_reason=failure.reason,
             reference=plan.reference[:SIGNATURE_LIMIT],
             failed_digest=plan.digest,
         )
+        if actions is None or failure.version is None:
+            host.counts["rollback_failed"] += 1
+            await self._record_rollback_failed(
+                authority, plan, note, ROLLBACK_NOT_STARTED, ROLLBACK_NOT_STARTED_MESSAGE
+            )
+            return
         try:
             await actions.rollback(
                 authority,
@@ -903,10 +910,45 @@ class SwarmPass:
                 expected_image=f"{plan.reference}@{plan.digest}",
                 expected_previous_image=plan.image_before,
             )
-        except (ProductError, RunSkipped):
+        except (ProductError, RunSkipped) as error:
             host.counts["rollback_failed"] += 1
+            if not await self._rollback_recorded(authority, plan.target_id):
+                reason = error.reason if isinstance(error, RunSkipped) else reason_of(error)
+                await self._record_rollback_failed(authority, plan, note, reason, str(error))
         else:
             host.counts["rolled_back"] += 1
+
+    async def _rollback_recorded(self, authority: AutomationAuthority, service_id: str) -> bool:
+        """Report whether this run already has a rollback row for the service."""
+        host = self.host
+        newest = await ActivityEventRepository(host.context.db).latest_subsystem_event(
+            host.environment_id,
+            "service",
+            service_id,
+            subsystem=host.settings.subsystem,
+            rule_id=host.rule_id,
+            actions={ROLLED_BACK_ACTION},
+        )
+        return newest is not None and newest.job_run_id == authority.actor.job_run_id
+
+    async def _record_rollback_failed(
+        self,
+        authority: AutomationAuthority,
+        plan: _Update,
+        note: Mapping[str, DetailValue],
+        reason: str,
+        message: str,
+    ) -> None:
+        host = self.host
+        await host.context.activity.record_event(
+            authority.actor,
+            action=ROLLED_BACK_ACTION,
+            target_type="service",
+            target_id=plan.target_id,
+            environment_id=host.environment_id,
+            result="failure",
+            detail={**note, "name": plan.subject, "reason": reason, "message": message},
+        )
 
     def _stack_work(self, plan: _Update) -> Callable[[AutomationAuthority], Awaitable[None]]:
         host = self.host
@@ -928,7 +970,10 @@ class SwarmPass:
                     plan.subject,
                     note=host.note()
                     if host.settings.redeploy
-                    else host.note(references_updated=plan.updated),
+                    else host.note(
+                        references_updated=len(plan.updated),
+                        updated_references=listing(plan.updated, EVENT_NAMES_LIMIT),
+                    ),
                 )
             except StackRejected as rejected:
                 refusals = credential_refusals(rejected)

@@ -226,3 +226,13 @@ def test_unhealthy_map_evicts_oldest_and_recovers_the_rest() -> None:
 
     assert evicted is None
     assert kept is not None and kept.action == HEALTH_RECOVERED_ACTION
+
+
+def test_a_recovery_after_missed_events_does_not_say_what_fixed_it() -> None:
+    classifier = ContainerStateClassifier(lambda: 0.0)
+    classifier.classify(ev(UNHEALTHY_EVENT))
+    classifier.interrupted()
+
+    recovered = classifier.classify(ev(HEALTHY_EVENT))
+
+    assert recovered is not None and "recovered_by" not in recovered.detail

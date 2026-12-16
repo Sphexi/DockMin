@@ -12,7 +12,6 @@ from app.db.migrations import MIGRATIONS_DIR, migrate
 from tests.db.helpers import CREATED_STAMP
 
 MIGRATION = "0014_activity_retention.sql"
-CHECK_FAILED = "CHECK constraint failed"
 FOREIGN_KEY_FAILED = "FOREIGN KEY constraint failed"
 PRUNER = "activity-log-pruner"
 EXPORTER = "activity-log-exporter"
@@ -148,10 +147,6 @@ PRE_MIGRATION_EVENTS = [
     ),
 ]
 
-REFUSED_ACTORS = [
-    pytest.param("scheduler", id="scheduler"),
-    pytest.param("container-restarter", id="unknown-subsystem"),
-]
 REFUSED_CURSORS = [
     pytest.param(
         "UPDATE activity_export_cursor SET last_event_id = -1", id="negative-last-event-id"
@@ -266,14 +261,6 @@ def test_the_pruner_is_a_permitted_actor_and_an_id_is_never_reissued_after_a_ful
     raw_connection.execute(INSERT_ANONYMOUS_EVENT, (CREATED_STAMP,))
 
     assert raw_connection.execute("SELECT min(id) FROM activity_event").fetchone()[0] == newest + 1
-
-
-@pytest.mark.parametrize("subsystem", REFUSED_ACTORS)
-def test_a_subsystem_outside_the_permitted_names_is_refused(
-    raw_connection: sqlite3.Connection, subsystem: str
-) -> None:
-    with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):
-        raw_connection.execute(INSERT_PRUNER_EVENT, (subsystem, CREATED_STAMP))
 
 
 def test_a_deleted_run_rule_or_environment_clears_its_reference_and_a_user_is_restricted(

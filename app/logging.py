@@ -7,13 +7,16 @@ import re
 import sys
 import threading
 import time
+import traceback
 import uuid
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Final, TextIO
 
+from pydantic import ValidationError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -144,6 +147,58 @@ _COMPACT_JWS = re.compile(
 _PRIVATE_KEY_BLOCK = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL
 )
+
+# Some readers split lines on these, which would turn one record into two.
+_LINE_BREAKS = str.maketrans({0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"})
+
+# The host of an address; sign-in details, path and query are matched so they can be dropped.
+_ADDRESS = re.compile(
+    r"""\b([a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@'"]*@)?([^\s/?#'"]+)[^\s'"]*""", re.I
+)
+
+# HTTP libraries quote a refused header, whose value can be a credential, as bytes.
+_HEADER_VALUE = re.compile(r"""\bb'(?:[^'\\]|\\.)*'|\bb"(?:[^"\\]|\\.)*"|\bBasic\s+\S+""")
+
+# An error raised here can quote a credential nothing registered, so its message is not logged.
+_CREDENTIAL_CODE = tuple(
+    str(Path(__file__).resolve().parent / part)
+    for part in (
+        "auth",
+        "backup",
+        "crypto",
+        "git_remote",
+        "notifications",
+        "object_storage",
+        "registry_client",
+        "compose_cli",
+        "db/repositories/encrypted",
+        "services/container_provisioning",
+        "services/encryption",
+        "services/export_sealing",
+        "services/export_unlock",
+        "services/git_",
+        "services/image_updates",
+        "services/notifications",
+        "services/object_storage",
+        "services/pull_credentials",
+        "services/registr",
+        "services/restore",
+        "services/stack_git",
+        "services/stack_import",
+        "services/stack_runs",
+        "services/stack_variable_reveal",
+        "services/stacks",
+        "services/swarm_configs",
+        "services/swarm_services",
+        "services/swarm_stack",
+        "services/webhooks",
+    )
+)
+
+MAX_CHAINED_ERRORS = 5
+MAX_ERROR_FRAMES = 20
+MAX_ERROR_READ = 4096
+MAX_ERROR_MESSAGE = 500
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
@@ -321,10 +376,79 @@ class WebSocketPayloadFilter(logging.Filter):
         return record.levelno > logging.DEBUG or WEBSOCKETS_PACKAGE_DIRECTORY not in record.pathname
 
 
+def _record_message(record: logging.LogRecord) -> str:
+    """Return the message; asyncio quotes the exception after its first line, so that is cut."""
+    message = record.getMessage()
+    return message.partition("\n")[0] if record.name == "asyncio" else message
+
+
 def _escape_ansi(value: object) -> object:
     if isinstance(value, str):
         return value.replace("\x1b", "\\u001b").replace("\x9b", "\\u009b")
     return value
+
+
+def exception_text(error: BaseException) -> str:
+    """Render an exception with its frames and causes, its message cut and without addresses.
+
+    A message can quote what the caller handled: only the host of an address is kept, a
+    validation error is reduced to the places it names, and one raised under code that handles
+    credentials is left out.
+    """
+    chain = _chain(error)
+    frames = [traceback.extract_tb(each.__traceback__) for each in chain]
+    withheld = any(_under_credential_code(stack) for stack in frames)
+    parts = []
+    for each, stack in zip(chain, frames, strict=True):
+        message = "(message withheld)" if withheld else _error_message(each)
+        shown = "".join(traceback.format_list(stack[-MAX_ERROR_FRAMES:]))
+        parts.append(f"{shown}{type(each).__qualname__}: {message}".rstrip(": "))
+    return "\ncaused by:\n".join(parts)
+
+
+def _under_credential_code(stack: traceback.StackSummary) -> bool:
+    """Report whether a frame belongs to code that handles credentials.
+
+    The middleware's `__call__` is left out: sign-in is a frame of every request.
+    """
+    return any(
+        frame.filename.startswith(_CREDENTIAL_CODE) and frame.name != "__call__" for frame in stack
+    )
+
+
+def _chain(error: BaseException) -> list[BaseException]:
+    found: list[BaseException] = []
+    current: BaseException | None = error
+    while (
+        current is not None
+        and len(found) < MAX_CHAINED_ERRORS
+        and all(current is not each for each in found)
+    ):
+        found.append(current)
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    return found
+
+
+def _error_message(error: BaseException) -> str:
+    if isinstance(error, ValidationError):
+        places = [
+            ".".join(str(step) for step in problem["loc"]) + f" ({problem['type']})"
+            for problem in error.errors(include_input=False, include_context=False)
+        ]
+        return ", ".join(places)[:MAX_ERROR_MESSAGE]
+    if isinstance(error, BaseExceptionGroup):
+        inner = ", ".join(type(each).__name__ for each in error.exceptions)
+        return f"{len(error.exceptions)} errors: {inner}"[:MAX_ERROR_MESSAGE]
+    try:
+        text = str(error)
+    except Exception:
+        return "(no message)"
+    # Scrubbed before the cut: a secret cut in half no longer matches.
+    text = DEFAULT_SCRUBBER.scrub_text(text[:MAX_ERROR_READ])
+    text = _HEADER_VALUE.sub(REDACTED, _ADDRESS.sub(r"\1\2", text))
+    return text[:MAX_ERROR_MESSAGE]
 
 
 class JsonFormatter(logging.Formatter):
@@ -340,7 +464,7 @@ class JsonFormatter(logging.Formatter):
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname,
             "logger": UVICORN_SERVER_NAME if record.name == UVICORN_ERROR_LOGGER else record.name,
-            "message": record.getMessage(),
+            "message": _record_message(record),
             "request_id": request_id_var.get(),
         }
         payload.update(
@@ -350,9 +474,10 @@ class JsonFormatter(logging.Formatter):
                 if k not in _STANDARD_RECORD_FIELDS and k not in _UNLOGGED_EXTRAS
             }
         )
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(self._scrubber.scrub(payload), ensure_ascii=False)
+        if record.exc_info and record.exc_info[1] is not None:
+            payload["exception"] = _escape_ansi(exception_text(record.exc_info[1]))
+        line = json.dumps(self._scrubber.scrub(payload), ensure_ascii=False)
+        return line.translate(_LINE_BREAKS)
 
 
 def configure_logging(

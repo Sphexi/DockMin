@@ -8,7 +8,7 @@ Templates, macros and swap rules of the Activity pages in `templates/activity/`,
 | `_filters.html` | The filter form | `filter_form(f, oob=false)`, `moment_field(name, label, value, error)`; imports `choice_select`, `form_field` |
 | `_table.html` | The results area and its table | `activity_table(rows, columns, pager)`, `activity_results(rows, columns, pager, export_href, errors)`, `activity_failed(errors, filters)` |
 | `detail.html` | One event | Imports from `_parts.html` |
-| `_parts.html` | Event vocabulary, imported with context | `result_badge`, `when`, `actor_cell`, `target_cell`, `environment_cell`, `detail_value` |
+| `_parts.html` | Event vocabulary, imported with context | `state_badge`, `summary_text`, `when`, `actor_cell`, `target_cell`, `environment_cell`, `detail_value` |
 
 | Element | Id |
 |---|---|

@@ -350,7 +350,7 @@ def outcome_of(error: Exception, kind: JobKind | None = None) -> JobOutcome:
         case ProductError():
             return JobOutcome(False, str(error), "failed")
         case _:
-            logger.error("image_job_crashed", extra={"error": type(error).__name__})
+            logger.error("image_job_crashed", extra={"error": type(error).__name__}, exc_info=error)
             text = "The review failed." if kind in _REVIEW_KINDS else "The transfer failed."
             return JobOutcome(False, text, "failed")
 

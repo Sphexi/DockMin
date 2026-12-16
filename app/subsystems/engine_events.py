@@ -258,7 +258,11 @@ class EngineEventWatchers:
         try:
             await self.reconcile()
         except Exception as error:
-            logger.error("engine_events_reconcile_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "engine_events_reconcile_failed",
+                extra={"error": type(error).__name__},
+                exc_info=error,
+            )
 
     async def _stop(self, environment_id: int) -> None:
         task = self._tasks.pop(environment_id)
@@ -276,6 +280,7 @@ class EngineEventWatchers:
                 logger.warning(
                     "engine_events_failed",
                     extra={"environment_id": environment_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
             if (self._clock() - began).total_seconds() >= RESTART_RESET_AFTER_SECONDS:
                 failures = 0
@@ -341,4 +346,5 @@ class EngineEventWatchers:
                 "error": type(error).__name__,
                 "suppressed": 0 if held is None else held[1],
             },
+            exc_info=error,
         )

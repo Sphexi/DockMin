@@ -19,12 +19,13 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 |---|---|
 | Name | 1 to 100 characters, no control characters. Unique ignoring case |
 | Send notifications through this channel | On by default. Off keeps the settings and stops sending |
+| Include command output | On for a new channel. Off for a channel carried over from a release without the switch ([Command output](#command-output)) |
 | Channels | At most 200 |
 
 - The introduction reads `Channels that receive a message when a subscribed event is recorded.` An empty list reads `No channels yet` with `Add a channel, then subscribe it to the events it should report.` `Add channel` opens the kind chooser.
 - A new channel is enabled, subscribes to nothing and reports every environment. The channel page notes `No event types are subscribed, so this channel receives nothing.` with a link to the subscriptions page.
 - `Last success` and `Last error` are independent. A later success does not clear the last error.
-- The channel page lists `State`, `Destination`, each field, `Event types`, `Environments` (`All` or `<n> listed`), `Added` and `Last changed`, then `Delivery` (`Last success`, `Last error`) and `Test`.
+- The channel page lists `State`, `Destination`, each field, `Command output` (`Included` or `Not included`), `Event types`, `Environments` (`All` or `<n> listed`), `Added` and `Last changed`, then `Delivery` (`Last success`, `Last error`) and `Test`.
 - A save that finds the channel changed since the form was loaded is refused. Messages: [Notification delivery](Troubleshooting-Automation-Notifications#notification-delivery).
 
 ## Channel types
@@ -87,7 +88,7 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 
 1. Open `Notifications` and select `Add channel`.
 2. Choose a kind. The form for that kind opens.
-3. Enter the `Name` and the fields of the kind ([Channel types](#channel-types)). Leave `Send notifications through this channel` ticked.
+3. Enter the `Name` and the fields of the kind ([Channel types](#channel-types)). Leave `Send notifications through this channel` ticked. Untick `Include command output` when the receiver must not get it.
 4. Select `Add channel`. A refused field re-renders the form with the message beside the field. Secrets are not sent back; enter them again.
 5. The channel page opens with `The channel is saved. Send a test message to check it.`
 6. Select `Send a test message`. The result reads `Accepted` with `The test message was accepted by the receiver.` When it reads `Failed`, use the error texts under [Notification delivery](Troubleshooting-Automation-Notifications#notification-delivery).
@@ -127,13 +128,27 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 - The stored secrets are decrypted in memory to build the masks, and only the masks leave the process.
 - A 24-character mask discloses that the value has at least 24 printable characters, and its first and last four.
 
+## Command output
+
+Health check output and Docker error text are written by the container or the host. They can hold addresses, paths or tokens that dockmin does not recognise as secrets.
+
+| `Include command output` | Messages carry |
+|---|---|
+| On | The last 512 characters of the output, with known secrets redacted, in a block named `Output` |
+| Off | `Output recorded; open the event to read it` in place of the output |
+
+- The output is health check output, Docker's start error, the progress of a Compose run or the last log lines of a failed dockmin update.
+- Administrators read the output on the [event page](Administration-Activity#event-page) whatever the switch.
+- To switch it on for an existing channel: open the channel, select `Edit`, tick `Include command output`, select `Save changes`.
+
 ## Test
 
-`Send a test message` on the channel page sends one message through the saved settings and waits for the receiver. Before a test the page reads `Not tested since this page was opened.`
+`Send a test message` on the channel page sends one message through the saved settings and waits for the receiver. `Message` chooses what is sent. Before a test the page reads `Not tested since this page was opened.`
 
 | Item | Behaviour |
 |---|---|
-| Content | One event: type `test`, label `Test notification`, result `success`, the administrator as actor, target type `notification_channel` and the channel's name |
+| `Plain test message` | One event: type `test`, label `Test notification`, result `success`, the administrator as actor, target type `notification_channel` and the channel's name |
+| An event type | An invented event of that type, such as `Container turned unhealthy`, with the layout of a real one. Its title starts with `Test:`. The channel need not subscribe to the type. `Include command output` applies |
 | Settings used | The saved ones. An edit that was not saved is not used, so no secret goes to an address that was not saved |
 | Accepted | Badge `Accepted`, `The test message was accepted by the receiver.` |
 | Failed | Badge `Failed` and the fixed text of the error ([Notification delivery](Troubleshooting-Automation-Notifications#notification-delivery)). When the stored secrets cannot be read: `The stored secrets cannot be read with the current encryption key. Enter them again.` |
@@ -146,60 +161,6 @@ A channel is a place dockmin sends a message when a subscribed event is recorded
 3. Select `Delete channel`. The list opens with `The channel is deleted. Messages waiting for it are discarded.`
 
 A channel changed since the confirmation page opened is not deleted: `Changed since it was reviewed; nothing was deleted.`
-
-## Event types
-
-An event type names the activity actions it matches, and optionally a result, an actor type, reasons and an actor subsystem the event must have. A channel subscribes to event types, at most 64 per channel. There are 28 types: the 15 below and the 13 under [Further event types](#further-event-types).
-
-| Key | Label | Actions matched | Result | Actor subsystem | Raised when |
-|---|---|---|---|---|---|
-| `automation_run_failed` | Automation run failed | `automation_run_failed`, `automation_run_partial` | `failure` | Any | A run of an automation ends `failure` or `partial`. Not for a dry run ([Automation](Operations-Automation#notifications-for-automation-events)) |
-| `automation_disabled` | Automation disabled after repeated failures | `scheduled_job_disabled` | Any | Any | A job is disabled after its failure threshold ([Failures](Administration-Jobs-Runs#failures)) |
-| `update_applied` | Update applied | `container_recreated`, `stack_redeployed`, `service_updated` | `success` | `container-updater` | The updater recreates a container, redeploys a stack or updates a Swarm service |
-| `update_rolled_back` | Update rolled back | `container_update_rolled_back`, `service_rolled_back` | Any | `container-updater` | The updater restores a container or rolls a Swarm service back |
-| `webhook_deployed` | Webhook deployment applied | `container_recreated`, `stack_redeployed`, `service_updated`, `service_force_updated` | `success` | `webhook-receiver` | A webhook automation recreates a container, redeploys a stack or updates or force-updates a Swarm service ([Webhooks](Operations-Webhooks)) |
-| `webhook_rolled_back` | Webhook deployment rolled back | `container_update_rolled_back`, `service_rolled_back` | Any | `webhook-receiver` | A webhook automation restores a container or rolls a Swarm service back |
-| `restart_hold_placed` | Restart hold placed | `container_restart_budget_exhausted` | Any | `container-health-checker` | A container used its restart budget and is held |
-| `restart_hold_released` | Restart hold released | `container_restart_budget_released` | `success` | Any | A hold ends: released by a user, automatically after the container stayed healthy, or because the held container is no longer on the host |
-| `backup_sync_failed` | Backup or object storage sync failed | `backup_uploaded`, `backup_remote_pruned` | `failure` | `backup-syncer` | A backup upload or a remote retention pass failed |
-| `log_export_failed` | Activity or container log export failed | `activity_log_exported`, `container_log_exported` | `failure` | Any | An export to a bucket failed |
-| `environment_unreachable` | Environment unreachable | `environment_unreachable` | Any | `environment-snapshot-refresher` | An environment's status moved from `reachable` to `unreachable` |
-| `environment_reachable` | Environment reachable again | `environment_reachable` | Any | `environment-snapshot-refresher` | An environment's status moved from `unreachable` to `reachable` |
-| `stack_variable_revealed` | Stack variable revealed | `stack_variable_revealed` | `success` | Any | An administrator revealed a secret stack variable ([Revealing stack variables](Reference-Security-Stacks#revealing-stack-variables)). The message names the stack, not the variable |
-| `dockmin_updated` | dockmin updated | `instance_updated` | `success` | Any | An update of dockmin ended with the new container healthy ([Instance](Administration-Instance)) |
-| `dockmin_update_rolled_back` | dockmin update rolled back | `instance_update_rolled_back` | Any | Any | An update of dockmin ended rolled back, or with the rollback failed |
-
-- A key is stored in subscriptions and is never renamed. A stored key that is no longer in the table matches nothing.
-- A failed delivery never raises a notification.
-- An event that matches more than one row is queued once for a channel, under the first matching row the channel subscribes to.
-- A disabled channel is queued nothing.
-
-## Further event types
-
-Types raised by user actions and sign-ins, by successful automation runs, and by container changes on a host. Each is [capped](#noise-limit).
-
-| Key | Label | Actions matched | Result | Actor type | Reasons | Raised when |
-|---|---|---|---|---|---|---|
-| `container_removed` | Container removed | `container_removed` | `success` | `user` | Any | A user removed a container |
-| `volume_removed` | Volume removed | `volume_removed` | `success` | `user` | Any | A user removed a volume |
-| `image_removed` | Image removed | `image_removed` | `success` | `user` | Any | A user removed an image. Not for an image removed by an automation |
-| `stack_removed` | Stack removed | `stack_removed` | `success` | `user` | Any | A user removed a stack |
-| `network_removed` | Network removed | `network_removed` | `success` | `user` | Any | A user removed a network |
-| `service_removed` | Swarm service removed | `service_removed` | `success` | `user` | Any | A user removed a Swarm service |
-| `sign_in_refused` | Sign-in refused or locked out | `login` | `failure` | Any | `locked_out`, `account_disabled`, `password_sign_in_disabled`, `jwt_unlinked`, `jwt_account_disabled`, `jwt_username_invalid`, `jwt_username_taken` | A sign-in is refused for one of the reasons, or the failed attempt places a lockout ([Sign-in events](Reference-Activity-Events-Usage)). A wrong password or unknown username raises it only when the attempt places the lockout |
-| `user_changed` | User or role changed | `user_created`, `user_updated`, `user_enabled`, `user_disabled`, `user_deleted`, `password_reset`, `lockout_cleared`, `sessions_revoked` | `success` | Any | Any | An account is created, changed, enabled, disabled or deleted, its password is reset, its lockout is cleared or its sessions are revoked |
-| `registry_credential_changed` | Registry credential set added, changed or deleted | `registry_credential_created`, `registry_credential_updated`, `registry_credential_deleted` | `success` | Any | Any | A registry credential set is added, changed or deleted |
-| `automation_run_succeeded` | Automation run succeeded | `automation_run_succeeded` | `success` | Any | Any | A run of an automation ends `success` after attempting at least one action. Not for a dry run ([Automation](Operations-Automation#notifications-for-automation-events)) |
-| `container_exited` | Container exited unexpectedly | `container_exited` | `success` | `subsystem` | Any | A container exited with a non-zero code, or was killed for memory, without a requested stop ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)) |
-| `container_unhealthy` | Container turned unhealthy | `container_unhealthy` | `success` | `subsystem` | Any | A container's health check turned `unhealthy` |
-| `container_health_recovered` | Container recovered | `container_health_recovered` | `success` | `subsystem` | Any | A container recorded unhealthy since dockmin started reports `healthy` |
-
-- A removal type is raised for a user's action only. A removal by `container-updater` or another subsystem raises none.
-- A `container_exited` message adds `Exit code` ([Content](Administration-Notifications-Messages#content)).
-- The three container types match only rows written by `container-state-recorder`. The [recording limit](Reference-Activity-Events-Operations#recording-limit) sits in front of the channel limit under [Noise limit](#noise-limit).
-- `sign_in_refused` carries the reason as `Reason`. A refused attempt records no username in a message ([Details sent](Administration-Notifications-Messages#details-sent)).
-- `sign_in_refused`, `user_changed` and `registry_credential_changed` events have no environment and reach every subscribed channel whatever its scope.
-- A `sign_in_refused` or `user_changed` message sends client IP addresses and account names to the configured third-party service.
 
 ## Subscribe a channel
 
@@ -230,15 +191,17 @@ When an activity event that matches an enabled channel's subscription is committ
 | Wake | A queued entry brings the next sender run forward to now. The sender also runs every 60 s |
 | Grouping | The oldest entries of a channel, at most 20 (10 for Discord), go in one message. A burst of 25 events to one channel arrives as two messages. Entries a message cannot hold stay queued ([Fitting](Administration-Notifications-Messages#fitting-a-message)) |
 | Retried entries | Entries that have failed before are not grouped with new ones |
-| After a failure | A channel whose delivery failed is not tried again in the same sender run |
-| Capped types | Never wake the sender. They wait for the 60 s run, and a channel gets one capped-only message per 60 s. A message never mixes capped and uncapped events; uncapped go first |
+| Independent channels | Each channel sends at its own pace. One that is slow or down does not delay the others. A channel has one message in flight at a time, so its messages arrive in order |
+| After a failure | The channel sends nothing, new events included, for 120 s after a first failure and 480 s after a later one |
+| Wait ended early | By saving a change to the channel, or by a restart of dockmin |
+| Limited types | Never wake the sender. They wait for the 60 s run, and a channel gets one message of limited types only per 60 s. A message never mixes limited and other events; the others go first |
 | Checked again | Before sending, each entry is checked against the channel's current state: enabled, subscribed to the type, in scope. An entry that fails the check is dropped |
 | Success | Any `2xx` answer. The entries are removed and the channel's `Last success` is set |
 | Redirects, proxies | Not followed. Proxy environment variables are not read |
 | Response | At most 64 KiB is read and discarded |
 | Timeouts | HTTP: 10 s to connect, 10 s per request, 30 s in all. SMTP: 10 s to connect, 20 s per read, 60 s in all |
-| Concurrency | At most 4 messages are sent at once |
-| Per run | At most 5 passes. A pass takes up to 20 channels with something due and sends at most one message to each |
+| Concurrency | At most 8 messages are sent at once |
+| Per run | At most 5 messages to one channel. An event queued while the run is sending is picked up by the same run |
 
 | Attempt | When |
 |---|---|
@@ -247,6 +210,7 @@ When an activity event that matches an enabled channel's subscription is committ
 | 3 | 480 s after attempt 2 failed |
 
 - A retry is sent by the first sender run at or after its time, which is within 60 s of it.
+- A saved change ends the channel's wait, so events not tried yet are sent by the next run. Events that failed keep their own retry time.
 - After a third failure the entries are removed, the channel's `Last error` and its time are set, and `notification_delivery_failed` is recorded ([Notifications](Reference-Activity-Events-Administration#notifications)).
 - The sender can repeat a message when the process stops while a message is being sent.
 - A sender run that is paused, disabled or switched off leaves entries queued ([Pause, resume and switches](Administration-Jobs#pause-resume-and-switches)).
@@ -257,7 +221,7 @@ When an activity event that matches an enabled channel's subscription is committ
 
 | Item | Behaviour |
 |---|---|
-| Applies to | The 13 types under [Further event types](#further-event-types). The first 15 types are not limited |
+| Applies to | The 13 types under [Limited event types](Administration-Notifications-Event-Types#limited-event-types). The other 19 types are not limited |
 | Limit | At most 20 queued, unsent entries for each channel and each limited type |
 | Over the limit | The event is not queued for that channel and is added to the channel's count for its type. The activity row is written as usual. Other types are not affected |
 | Reported | The next message to the channel carries one line `<n> more <label> events not sent` for each counted type. In a webhook body the lines are `not_sent` |
@@ -274,9 +238,13 @@ When an activity event that matches an enabled channel's subscription is committ
 
 Defaults and ranges: [Configuration](Reference-Configuration).
 
+## Subpages
+
+- [Event types](Administration-Notifications-Event-Types): every event type, what raises it, and subscriptions after an upgrade.
+- [Message bodies](Administration-Notifications-Messages): message layout, values sent and never sent, the webhook body and size limits.
+
 ## See also
 
-- [Message bodies by kind](Administration-Notifications-Messages)
 - [Jobs](Administration-Jobs)
 - [Automation](Operations-Automation#notifications-for-automation-events)
 - [Webhooks](Operations-Webhooks)

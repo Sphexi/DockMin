@@ -242,7 +242,7 @@ def test_each_item_of_an_activity_panel_is_a_row_of_time_action_actor_and_result
     assert {"activity-list__item" in item.classes() for item in items} == {True}
     assert {len(element_children(item)) for item in items} == {ACTIVITY_CELLS}
     assert [[cell.tag for cell in element_children(item)] for item in items[:1]] == [
-        ["a", "span", "div", "span"]
+        ["a", "div", "div", "span"]
     ]
 
 

@@ -2,7 +2,7 @@
 
 import asyncio
 import weakref
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal, Protocol, Self
@@ -14,6 +14,7 @@ from app.db.repositories.activity_event import (
     ActivityEvent,
     ActivityEventRepository,
     ActivityFilter,
+    ActorType,
 )
 from app.db.repositories.clocked import Clock, format_timestamp, utc_now
 from app.db.repositories.pagination import Page
@@ -21,12 +22,12 @@ from app.db.repositories.user import UserRepository
 from app.services.activity import SUBSYSTEMS
 from app.services.activity_csv import ExportFormat, export_rows, resolve_names
 from app.services.activity_ndjson import ExportEncoding, export_encoding
+from app.services.activity_summary import EventState, Summary, state_of, summary_of
 from app.services.guards import require_administrator
 
 MAX_CONCURRENT_EXPORTS: Final = 2
 EXPORT_PAGE_SIZE: Final = 500
-STACK_PANEL_SCAN_ROWS: Final = 200
-STACK_PANEL_SCAN_PAGES: Final = 5
+MAX_INCIDENT_EVENTS: Final = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,24 @@ class ActivityEventView:
     event: ActivityEvent
     actor_username: str | None
     environment_name: str | None
+
+    @property
+    def summary(self) -> Summary:
+        """Return what happened and why, in plain words."""
+        return summary_of(self.event, environment_name=self.environment_name)
+
+    @property
+    def state(self) -> EventState:
+        """Return the badge that describes the event."""
+        return state_of(self.event)
+
+
+@dataclass(frozen=True, slots=True)
+class Incident:
+    """The events linked to one event through what caused them, each list oldest first."""
+
+    earlier: list[ActivityEventView]
+    later: list[ActivityEventView]
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +196,27 @@ class ActivityLogService:
             raise ResourceNotFound("not found")
         return (await self._views([event]))[0]
 
+    async def incident(self, actor: Principal, event: ActivityEvent) -> Incident:
+        """Return the events that led to this one and those on its target it led to."""
+        require_administrator(actor)
+        earlier: list[ActivityEvent] = []
+        cause = _cause_of(event)
+        while cause is not None and len(earlier) < MAX_INCIDENT_EVENTS:
+            found = await self._events.get(cause)
+            if found is None:
+                break
+            earlier.append(found)
+            following = _cause_of(found)
+            cause = following if following is not None and following < found.id else None
+        linked = {event.id}
+        later: list[ActivityEvent] = []
+        if event.target_id is not None:
+            for item in await self._events.later_on_target(event, limit=MAX_INCIDENT_EVENTS):
+                if _cause_of(item) in linked:
+                    linked.add(item.id)
+                    later.append(item)
+        return Incident(await self._views(earlier[::-1]), await self._views(later))
+
     async def for_object(
         self,
         actor: Principal,
@@ -192,7 +232,7 @@ class ActivityLogService:
         """
         require_administrator(actor)
         if kind == "stack":
-            return await self._stack_events(environment_id, target_id, limit)
+            return await self.for_stack(actor, environment_id, target_id, limit=limit)
         criteria = ActivityFilter(environment_id=environment_id)
         if kind != "environment":
             criteria = ActivityFilter(
@@ -202,6 +242,23 @@ class ActivityLogService:
             )
         page = await self._events.page(criteria, limit=limit)
         return await self._views(page.items)
+
+    async def for_stack(
+        self,
+        actor: Principal,
+        environment_id: int,
+        name: str,
+        *,
+        limit: int,
+        actor_type: ActorType | None = None,
+        actions: Collection[str] | None = None,
+    ) -> list[ActivityEventView]:
+        """Return the newest events on a stack, whatever the case its name was recorded in."""
+        require_administrator(actor)
+        events = await self._events.stack_events(
+            environment_id, name, limit=limit, actor_type=actor_type, actions=actions
+        )
+        return await self._views(events)
 
     def export(
         self, actor: Principal, criteria: ActivityFilter, export_format: ExportFormat = "csv"
@@ -243,26 +300,6 @@ class ActivityLogService:
             for event in events
         ]
 
-    async def _stack_events(
-        self, environment_id: int, name: str, limit: int
-    ) -> list[ActivityEventView]:
-        # Stack names are recorded as typed, so the match folds case; the scan is bounded.
-        wanted = name.casefold()
-        criteria = ActivityFilter(environment_id=environment_id, target_type="stack")
-        found: list[ActivityEvent] = []
-        cursor: str | None = None
-        for _ in range(STACK_PANEL_SCAN_PAGES):
-            page = await self._events.page(criteria, limit=STACK_PANEL_SCAN_ROWS, cursor=cursor)
-            for event in page.items:
-                if event.target_id is not None and event.target_id.casefold() == wanted:
-                    found.append(event)
-                    if len(found) == limit:
-                        return await self._views(found)
-            if page.next_cursor is None:
-                break
-            cursor = page.next_cursor
-        return await self._views(found)
-
     async def _stream(
         self, criteria: ActivityFilter, encoding: ExportEncoding
     ) -> AsyncGenerator[bytes, None]:
@@ -278,6 +315,11 @@ class ActivityLogService:
             if page.next_cursor is None:
                 return
             cursor = page.next_cursor
+
+
+def _cause_of(event: ActivityEvent) -> int | None:
+    cause = (event.detail or {}).get("cause_event_id")
+    return cause if isinstance(cause, int) and not isinstance(cause, bool) else None
 
 
 def _require_reader(actor: Principal, criteria: ActivityFilter) -> None:

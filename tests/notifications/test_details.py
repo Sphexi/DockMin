@@ -10,9 +10,12 @@ from app.notifications.details import (
     MAX_DETAIL_CHARS,
     MAX_NAME_CHARS,
     EventDetails,
+    check_of,
     detail_name,
     detail_rule_name,
     details_of,
+    facts_of,
+    output_of,
 )
 
 ACTION = "service_updated"
@@ -218,3 +221,52 @@ def test_a_name_reader_ignores_the_other_names_key() -> None:
     assert detail_name(detail) == "web"
     assert detail_rule_name(detail) == "nightly"
     assert detail_name({"rule_name": "nightly"}) is None
+
+
+@pytest.mark.parametrize(
+    ("detail", "text"),
+    [
+        (
+            {
+                "health_exit_code": 1,
+                "health_duration_ms": 10_000,
+                "health_checked_at": "2030-01-02T03:04:05Z",
+            },
+            "exit code 1, ran 10.0 s, 2030-01-02 03:04:05 UTC",
+        ),
+        ({"health_exit_code": -1}, "ran out of time"),
+        ({"health_unavailable": "timeout"}, "no result, the host took too long to answer"),
+        ({"health_unavailable": "unlisted"}, ""),
+        (None, ""),
+    ],
+    ids=["full", "timed-out", "no-result", "unknown-cause", "no-detail"],
+)
+def test_the_check_line_says_how_the_check_ended_or_why_there_is_no_result(
+    detail: dict[str, Any] | None, text: str
+) -> None:
+    assert check_of(detail) == text
+
+
+@pytest.mark.parametrize(
+    ("detail", "text"),
+    [
+        ({"health_output": "first", "start_error": "second"}, "first"),
+        ({"health_output": "  ", "progress": "second"}, "second"),
+        ({"health_output": 7}, ""),
+        (None, ""),
+    ],
+    ids=["first-in-order", "blank-is-skipped", "not-text", "no-detail"],
+)
+def test_the_output_is_the_first_recorded_text(detail: dict[str, Any] | None, text: str) -> None:
+    assert output_of(detail) == text
+
+
+def test_facts_leave_out_empty_false_and_unlisted_values_and_carry_units() -> None:
+    detail = {"window_seconds": 3600, "force": False, "kind": "", "unlisted": "x", "pruned": True}
+
+    facts = facts_of("stack_updated", detail, output=False)
+
+    assert [(fact.key, fact.text) for fact in facts] == [
+        ("pruned", "yes"),
+        ("window_seconds", "1 hour"),
+    ]

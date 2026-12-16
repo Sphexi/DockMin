@@ -51,6 +51,8 @@
       {%- else %}Not set.{% endif -%}
     </dd>
     {% endfor %}
+    <dt>Command output</dt>
+    <dd>{{ "Included" if channel.include_output else "Not included" }}</dd>
     <dt>Event types</dt>
     <dd>{{ channel.event_type_count }}</dd>
     <dt>Environments</dt>
@@ -81,9 +83,16 @@
         hx-post="{{ route_path('notification_channel_test', channel_id=channel.id) }}" hx-target="#notification-test" hx-swap="outerHTML"
         hx-sync="this:drop" hx-disabled-elt="find button[type=submit]">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field__label" for="field-sample">Message</label>
+    <select class="field__input" id="field-sample" name="sample">
+      <option value="">Plain test message</option>
+      {% for key, label in samples %}
+      <option value="{{ key }}"{% if key == sample %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     <button type="submit" class="btn btn--primary">Send a test message</button>
   </form>
-  <p class="field__help">Sends one message with fixed text through the saved settings. Edits you have not saved are not used. The test is recorded in the activity log.</p>
+  <p class="field__help">Sends one message through the saved settings: a fixed text, or an invented event of the chosen type. Edits you have not saved are not used. The test is recorded in the activity log.</p>
   {{ channel_test_result(test) }}
 </section>
 {% endblock %}

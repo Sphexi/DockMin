@@ -34,6 +34,20 @@ The rows that start a service rolled back hold: a `service_rolled_back` row; a f
 
 For a stack rolled back by Swarm, the failed digest is the digest in the member's previous configuration when Swarm kept one, else the digest dockmin last sent.
 
+## Failed rollback
+
+The update failed and the original container could not be restored.
+
+| Item | Value |
+|---|---|
+| Counted | `rollback_failed` and `failed` |
+| `container_recreated` row | `rollback_failed: true` and `kept_as` |
+| `container_update_rolled_back` row | Result `failure`, reason `rollback_failed`, with `kept_as` (the name the original was left under), `stage` (the update step that failed) and `rollback_step` (the rollback step that failed) |
+| Notification | `update_rolled_back` or `webhook_rolled_back`, titled as a failed rollback ([Event types](Administration-Notifications-Event-Types#event-types)) |
+| Action | Remove a replacement that is left, rename the container in `kept_as` back and start it |
+
+An update step that timed out is recorded `outcome_unknown`. No rollback is tried: it is not counted `rollback_failed` and writes no `container_update_rolled_back` row.
+
 ## Releasing a hold
 
 A hold ends when any of these happens:
@@ -116,7 +130,7 @@ A run examines the 20 oldest records whose grace period has passed and removes a
 | Place | Content |
 |---|---|
 | Automation page | `Replaced images waiting`, when the automation holds records: the count and, when known, `the oldest due {time}` |
-| Enable and Run now confirmations | The removal rule and `Nothing else is removed except the container each update replaces.` ([Confirmations](Operations-Automation-Container-Updater#confirmations-for-update-mode)) |
+| Enable and Run now confirmations | The removal rule and `Nothing else is removed except the container each update replaces.` ([Confirmations](Operations-Automation-Container-Updater-Confirmations#confirmations-for-update-mode)) |
 | Delete confirmation | The count of waiting images, which stay on the host ([Delete an automation](Operations-Automation#delete-an-automation)) |
 | Run detail | `pruned`, `prune_waiting`, `prune_kept`, `prune_failed`; in a dry run `would_prune`, `would_prune_images` ([Run detail](Operations-Automation-Container-Updater#run-detail)) |
 

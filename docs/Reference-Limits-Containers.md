@@ -52,6 +52,7 @@ Engine reply limits for the container list and container detail are on [Engine r
 | Log download size | 32 MiB | Log download | The file ends with `[output stopped at the 32 MiB limit]` |
 | Log download time | 120 seconds | Log download | The file ends with `[output stopped at the 120-second limit]` |
 | Live views per user | 4, shared by stats streams, log streams, log downloads and recent-lines reads. Swarm service log streams count toward the same limit | Stats and Logs tabs, Swarm service logs | `Too many live views are open` |
+| Live view of a log download | Held until the response ends or the client leaves | Container, service and stack log downloads | Counted in the limits above and below |
 | Live views per instance | 64, of which standard users together may hold 48. Swarm service log streams count toward it | Stats and Logs tabs, Swarm service logs | `Too many live views are open` |
 | Stats reading interval | One reading every 2 seconds at most | Stats tab | Readings arrive no faster |
 | Stats stream lifetime | 300 seconds | Stats tab | The browser reconnects and takes a view again |

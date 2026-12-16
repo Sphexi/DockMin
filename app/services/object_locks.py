@@ -225,7 +225,9 @@ class ObjectLockRegistry:
         try:
             self._observer(key, holder)
         except Exception as error:
-            logger.error("lock_observer_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "lock_observer_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
 
 class StreamSlot:

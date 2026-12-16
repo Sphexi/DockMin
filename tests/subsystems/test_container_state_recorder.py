@@ -16,8 +16,14 @@ from app.db.repositories.activity_event import (
     ActivityEventRepository,
     ActivityFilter,
 )
-from app.docker_engine.errors import EnvironmentUnreachable
-from app.docker_engine.models import EngineEvent, SwarmService
+from app.docker_engine.errors import (
+    EngineError,
+    EnvironmentUnreachable,
+    NotFound,
+    ResponseTooLarge,
+)
+from app.docker_engine.models import ContainerInspect, EngineEvent, SwarmService
+from app.services.activity import ActivityRecorder, UserActor
 from app.subsystems.container_state_classifier import (
     EXITED_ACTION,
     HEALTH_RECOVERED_ACTION,
@@ -33,9 +39,9 @@ from app.subsystems.container_state_recorder import (
     SERVICE_READ_SECONDS,
     WINDOW_SECONDS,
     ContainerStateRecorder,
-    ServicesClient,
+    RecorderClient,
 )
-from tests.access_support import ENV_A, ENV_B
+from tests.access_support import ADMIN, ENV_A, ENV_B
 from tests.auth_support import FakeClock
 
 SERVICE_LABEL = "com.docker.swarm.service.id"
@@ -57,6 +63,16 @@ class FakeClient:
         self.service_ids = service_ids
         self.error = error
         self.calls = 0
+        self.inspected: ContainerInspect | Exception = NotFound(1, "gone")
+
+    @property
+    def containers(self) -> "FakeClient":
+        return self
+
+    async def inspect(self, container_id: str) -> ContainerInspect:
+        if isinstance(self.inspected, Exception):
+            raise self.inspected
+        return self.inspected
 
     @property
     def swarm_services(self) -> "FakeClient":
@@ -146,7 +162,7 @@ def client() -> FakeClient:
 def served(
     ticker: Ticker, sink: Sink, client: FakeClient, monkeypatch: pytest.MonkeyPatch
 ) -> ContainerStateRecorder:
-    async def client_for(environment_id: int) -> ServicesClient:
+    async def client_for(environment_id: int) -> RecorderClient:
         return client
 
     recorder = ContainerStateRecorder(
@@ -493,7 +509,13 @@ async def test_rows_are_written_as_the_subsystem_and_a_replay_adds_none(
         "exit_code": int(CRASH),
         "engine_time_nano": 111,
     }
-    assert stored[2].detail == {"name": "db", "engine_time_nano": 444}
+    assert stored[2].detail == {
+        "name": "db",
+        "engine_time_nano": 444,
+        "recovered_by": "itself",
+        "unhealthy_seconds": 0,
+        "cause_event_id": stored[1].id,
+    }
     assert stored[0].rule_id is None
     assert await rows(database, ENV_B) == []
 
@@ -522,3 +544,134 @@ def drain() -> Callable[[ContainerStateRecorder], Awaitable[None]]:
         await asyncio.gather(*writers)
 
     return drain
+
+
+TURNED_NANO = 1_767_225_610_000_000_000
+RECOVERED_NANO = TURNED_NANO + 24_000_000_000
+
+
+def unhealthy_web(container_id: str) -> ContainerInspect:
+    return ContainerInspect.model_validate(
+        {
+            "Id": container_id,
+            "Name": "/web",
+            "Created": "2026-01-01T00:00:00Z",
+            "Image": "sha256:aaa",
+            "State": {
+                "Status": "running",
+                "Running": True,
+                "Health": {
+                    "Status": "unhealthy",
+                    "FailingStreak": 3,
+                    "Log": [
+                        {
+                            "ExitCode": 7,
+                            "Output": "refused",
+                            "Start": "2026-01-01T00:00:08Z",
+                            "End": "2026-01-01T00:00:09Z",
+                        }
+                    ],
+                },
+            },
+            "Config": {"Healthcheck": {"Test": ["CMD", "probe"]}},
+        }
+    )
+
+
+@pytest.fixture
+def reading(
+    database: Database, ticker: Ticker, clock: FakeClock, client: FakeClient
+) -> ContainerStateRecorder:
+    async def client_for(environment_id: int) -> RecorderClient:
+        return client
+
+    return ContainerStateRecorder(database, clock, monotonic=ticker, client_for=client_for)
+
+
+async def test_an_unhealthy_row_carries_the_failed_check_read_from_the_container(
+    database: Database,
+    reading: ContainerStateRecorder,
+    client: FakeClient,
+    drain: Callable[[ContainerStateRecorder], Awaitable[None]],
+) -> None:
+    client.inspected = unhealthy_web(hexid("web"))
+
+    await reading.handle(ENV_A, ev("health_status: unhealthy", "web", nano=TURNED_NANO))
+    await drain(reading)
+
+    [row] = await rows(database, ENV_A)
+    assert row.detail == {
+        "engine_time_nano": TURNED_NANO,
+        "health_exit_code": 7,
+        "health_output": "refused",
+        "health_checked_at": "2026-01-01T00:00:09Z",
+        "health_duration_ms": 1000,
+        "health_command": "probe",
+        "failing_streak": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        (NotFound(1, "gone"), "removed"),
+        (EnvironmentUnreachable(1, "down"), "unreachable"),
+        (ResponseTooLarge(1, "big"), "too_large"),
+        (EngineError(1, "odd"), "read_failed"),
+        (TimeoutError(), "timeout"),
+        (RuntimeError("fault"), "read_failed"),
+        (unhealthy_web(hexid("impostor")), "replaced"),
+    ],
+)
+async def test_a_failed_read_still_writes_the_row_and_says_why(
+    database: Database,
+    reading: ContainerStateRecorder,
+    client: FakeClient,
+    drain: Callable[[ContainerStateRecorder], Awaitable[None]],
+    reply: ContainerInspect | Exception,
+    code: str,
+) -> None:
+    client.inspected = reply
+
+    await reading.handle(ENV_A, ev("health_status: unhealthy", "web"))
+    await drain(reading)
+
+    [row] = await rows(database, ENV_A)
+    assert row.detail == {"health_unavailable": code}
+
+
+async def test_a_recovery_after_an_automations_restart_names_the_restart_and_the_rule(
+    database: Database,
+    reading: ContainerStateRecorder,
+    clock: FakeClock,
+    drain: Callable[[ContainerStateRecorder], Awaitable[None]],
+) -> None:
+    await reading.handle(ENV_A, ev("health_status: unhealthy", "web", nano=TURNED_NANO))
+    await drain(reading)
+    async with database.session() as db:
+        restart = await ActivityRecorder(db, clock).record_event(
+            UserActor(ADMIN.user_id),
+            action="container_restarted",
+            target_type="container",
+            target_id=hexid("web"),
+            environment_id=ENV_A,
+            result="success",
+            detail={"rule_name": "main-restarter"},
+        )
+
+    for event in (
+        ev("kill", "web"),
+        ev("die", "web", exitCode="143"),
+        ev("health_status: healthy", "web", nano=RECOVERED_NANO),
+    ):
+        await reading.handle(ENV_A, event)
+    await drain(reading)
+
+    recovered = (await rows(database, ENV_A))[-1]
+    assert recovered.detail == {
+        "engine_time_nano": RECOVERED_NANO,
+        "recovered_by": "restart",
+        "unhealthy_seconds": 24,
+        "cause_event_id": restart,
+        "restarted_by": "main-restarter",
+    }

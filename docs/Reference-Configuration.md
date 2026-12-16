@@ -169,7 +169,7 @@ Sign-in from a trusted access platform's token is off while `DOCKMIN_JWT_HEADER`
 
 |Variable|Type|Default|Range|Effect|
 |---|---|---|---|---|
-| `DOCKMIN_UPDATE_HEALTH_TIMEOUT_SECONDS` | integer | `180` | 30–1800 | Seconds the replacement container may take to report `healthy` after an update started from the Instance page ([Self-update](Administration-Instance-Self-Update#sequence)) |
+| `DOCKMIN_UPDATE_HEALTH_TIMEOUT_SECONDS` | integer | `180` | 30–1800 | Seconds the replacement container may take to report `healthy` after an update started from the Instance page ([Self-update](Administration-Instance-Self-Update-Helper#sequence)) |
 
 - Past the time, the replacement is removed, the database copy is restored and the previous container is started again.
 - The update helper polls the replacement every 2 s from its start. A replacement that reports `unhealthy` or exits ends the wait at once.
@@ -184,7 +184,7 @@ Sign-in from a trusted access platform's token is off while `DOCKMIN_JWT_HEADER`
 |---|---|---|---|---|
 | `DOCKMIN_LOG_LEVEL` | one of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` | — | Log level of dockmin and uvicorn. Case is ignored |
 | `DOCKMIN_ACCESS_LOG` | boolean | `false` | — | `true` logs one `http_request` line per HTTP request and one `websocket_connection` line per WebSocket connection ([Access log lines](Reference-Log-Format#access-log-lines)) |
-| `DOCKMIN_DEVELOPMENT_CHECKS` | boolean | `false` | — | `true` logs the traceback of a failed job run, logs `development_checks_enabled` at every start and serves the interface component page. Leave unset in production |
+| `DOCKMIN_DEVELOPMENT_CHECKS` | boolean | `false` | — | `true` logs `development_checks_enabled` at every start, recompiles templates as files change and serves the interface component page. Leave unset in production |
 
 - `DOCKMIN_ACCESS_LOG`:
   - `/api/health` and `/api/ready` are not logged.
@@ -210,7 +210,7 @@ Sign-in from a trusted access platform's token is off while `DOCKMIN_JWT_HEADER`
 | `DOCKMIN_PROXY_IP_RANGE` | `examples/reverse-proxy/nginx/compose.yaml` | Range automatic address assignment draws from. Default `172.29.250.128/25` |
 | `DOCKMIN_PROXY_TLS_CERT_SOURCE` | `examples/reverse-proxy/nginx/compose.yaml` | Host file mounted as nginx's certificate. Default `./secrets/proxy_fullchain.pem` |
 | `DOCKMIN_PROXY_TLS_KEY_SOURCE` | `examples/reverse-proxy/nginx/compose.yaml` | Host file mounted as nginx's key. Default `./secrets/proxy_privkey.pem` |
-| `DOCKMIN_UPDATE_ID` | process | Set by dockmin on the update helper container: the id of the update it runs. Not set by hand ([Update helper](Administration-Instance-Self-Update#update-helper)) |
+| `DOCKMIN_UPDATE_ID` | process | Set by dockmin on the update helper container: the id of the update it runs. Not set by hand ([Update helper](Administration-Instance-Self-Update-Helper#update-helper)) |
 | `SQLITE_TMPDIR` | process | Directory for SQLite temporary files. The image sets `/data/sqlite-tmp`, created at start with mode `0700` |
 
 - `DOCKMIN_REVISION` is written to the image's revision file only when it is 40 lowercase hexadecimal characters ([Log lines](Reference-Log-Format#application-log-lines)).

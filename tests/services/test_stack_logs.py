@@ -51,6 +51,7 @@ MULTIPLEXED = {"Content-Type": "application/vnd.docker.multiplexed-stream"}
 EPOCH_NS = 1_767_225_600 * 1_000_000_000
 SECOND_NS = 1_000_000_000
 WAIT_SECONDS = 5.0
+CANCEL_AFTER_SECONDS = 0.3
 MIB = 1024 * 1024
 LINE_SEPARATOR = "\N{LINE SEPARATOR}"
 SCHEMA_VERSION = 2
@@ -727,6 +728,70 @@ async def test_a_download_without_a_tail_streams_member_after_member_and_holds_a
     assert (held, rig.engine.stream_slots.stack_open_count(ENV_A)) == (1, 0)
     assert "tail" not in log_requests(rig.host, first)[0].query
     assert download.end_reason == "finished"
+
+
+@pytest.mark.parametrize("tail", [10, None])
+async def test_an_unread_download_holds_its_slot_until_closed_and_closing_twice_frees_it_once(
+    stack_rig: Rig, tail: int | None
+) -> None:
+    rig = stack_rig
+    await seed(rig)
+    history(rig.host, project_box(rig.host, 1, SHOP, "a"), Entry(1, "a1"))
+    other = await rig.fresh().logs.compose_open(ADMIN, ENV_A, SHOP, LogQuery(follow=False))
+
+    download = await rig.fresh().logs.compose_download(
+        ADMIN, ENV_A, SHOP, LogQuery(tail=tail, follow=False)
+    )
+    held = rig.engine.stream_slots.stack_open_count(ENV_A)
+    await download.aclose()
+    await download.aclose()
+    left = rig.engine.stream_slots.stack_open_count(ENV_A)
+    await other.aclose()
+
+    assert (held, left, rig.engine.stream_slots.open_count) == (2, 1, 0)
+    assert download.end_reason == "closed"
+
+
+async def test_a_merged_download_cancelled_while_it_reads_gives_its_slot_back(
+    stack_rig: Rig,
+) -> None:
+    rig = stack_rig
+    await seed(rig)
+    box = project_box(rig.host, 1, SHOP, "a")
+    rig.host.route(
+        "GET", f"/containers/{box.id}/logs", Stream([frames(Entry(1, "first"))], Ending.HOLD)
+    )
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            rig.fresh().logs.compose_download(ADMIN, ENV_A, SHOP, LogQuery(tail=5, follow=False)),
+            CANCEL_AFTER_SECONDS,
+        )
+
+    assert log_requests(rig.host, box) != []
+    assert rig.engine.stream_slots.open_count == 0
+
+
+async def test_a_merged_download_that_fails_while_rendering_gives_its_slot_back_on_close(
+    stack_rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = stack_rig
+    await seed(rig)
+    history(rig.host, project_box(rig.host, 1, SHOP, "a"), Entry(1, "a1"))
+
+    async def fail(*_: object) -> None:
+        raise RuntimeError("rendering failed")
+
+    monkeypatch.setattr(stack_logs, "render_batch", fail)
+    download = await rig.fresh().logs.compose_download(
+        ADMIN, ENV_A, SHOP, LogQuery(tail=5, follow=False)
+    )
+
+    with pytest.raises(RuntimeError, match="rendering failed"):
+        await anext(download)
+    await download.aclose()
+
+    assert rig.engine.stream_slots.open_count == 0
 
 
 @pytest.mark.parametrize("tail", [10, None])

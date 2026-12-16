@@ -275,15 +275,22 @@ class VolumeChanged(CreateRefused):
         self.rolled_back = rolled_back
 
 
+type RollbackStep = Literal["remove_new", "rename_original", "start_original"]
+
+
 class RecreateFailed(ProductError):
     """A recreate did not complete.
 
     rolled_back is true when the original container was restored; outcome_unknown when a call
-    timed out and the state of the host is not known. stage is the step that failed and
+    timed out and the state of the host is not known. kept_as is the name the original container
+    was left under when restoring it failed, and rollback_step the part of the restore that
+    failed. stage is the step that failed and
     failed_container_id the new container that was removed, when one had been created;
     verify_failure names why verification failed. engine_detail is the Engine's scrubbed text
     for a page shown to an administrator; it is never logged or recorded. settled_late is set
-    on a failure that ended after the interrupted request stopped waiting for it.
+    on a failure that ended after the interrupted request stopped waiting for it. cause is the
+    reason code recorded for the failure and evidence what the new container reported before it
+    was removed, both for the rows about it and never for a page.
     """
 
     def __init__(
@@ -296,15 +303,26 @@ class RecreateFailed(ProductError):
         failed_container_id: str | None = None,
         verify_failure: str | None = None,
         engine_detail: str | None = None,
+        kept_as: str | None = None,
+        rollback_step: RollbackStep | None = None,
     ) -> None:
         super().__init__(message)
         self.engine_detail = engine_detail
+        self.kept_as = kept_as
+        self.rollback_step = rollback_step
         self.rolled_back = rolled_back
         self.outcome_unknown = outcome_unknown
         self.stage = stage
         self.failed_container_id = failed_container_id
         self.verify_failure = verify_failure
         self.settled_late = False
+        self.cause: str | None = None
+        self.evidence: Mapping[str, DetailValue] = {}
+
+    @property
+    def rollback_failed(self) -> bool:
+        """Report whether restoring the original container was tried and failed."""
+        return self.kept_as is not None
 
 
 type RolledBack = Callable[[RecreateFailed, ActivityRecorder], Awaitable[None]]
@@ -417,6 +435,7 @@ class RecreateRun:
     changed: tuple[str, ...] = ()
     image_changed: bool = False
     verified: bool | None = None
+    rollback_step: RollbackStep | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1121,7 +1140,7 @@ class ProvisioningBase:
         self,
         step: ControlStep,
         note: Callable[[bool], None] | None = None,
-        bind: Callable[[], Awaitable[None]] | None = None,
+        bind: Callable[[], Awaitable[object]] | None = None,
     ) -> bool:
         """Settle a control step, once more on a fresh session when the first attempt fails.
 
@@ -1158,7 +1177,7 @@ class ProvisioningBase:
         self,
         step: Transfer | Copy,
         new_key: ResourceKey,
-        bind: Callable[[], Awaitable[None]] | None = None,
+        bind: Callable[[], Awaitable[object]] | None = None,
     ) -> tuple[bool, bool]:
         audit = current_audit()
 
@@ -1206,6 +1225,7 @@ class ProvisioningBase:
                 "container_id": key.resource_id,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )
 
     async def _write_interrupted(
@@ -1242,6 +1262,7 @@ class ProvisioningBase:
                     "reason": failure.reason if failure else None,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
     async def _run_after_interrupted(
@@ -1261,6 +1282,7 @@ class ProvisioningBase:
                     "container_id": target_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
     async def _write_interrupted_row(

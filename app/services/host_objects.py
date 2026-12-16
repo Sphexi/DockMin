@@ -544,7 +544,7 @@ class SettleStep:
 async def in_transaction[T](
     db: Session,
     work: Callable[[], Awaitable[T]],
-    row: Callable[[], Awaitable[None]] | None = None,
+    row: Callable[[], Awaitable[object]] | None = None,
     note: Callable[[T], None] | None = None,
 ) -> T:
     """Run `work` and then `row` in one transaction; `note` sees the work's result in between."""
@@ -675,4 +675,5 @@ async def _write_row(
                 "reason": failure,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )

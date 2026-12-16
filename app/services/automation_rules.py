@@ -1070,7 +1070,9 @@ class AutomationRuleService:
                         else job.next_run_at
                     ),
                 )
-                current_audit().detail.update(changes)
+                current_audit().detail.update(changes, name=clean_name)
+                if changes["name_changed"]:
+                    current_audit().detail["old_name"] = rule.name
                 if disables:
                     current_audit().detail["rule_disabled"] = True
                 updated = await self._rules.get(rule_id)
@@ -1098,6 +1100,7 @@ class AutomationRuleService:
         audit = current_audit()
         audit.detail["target_added"] = obj.name
         rule = await self._visible(actor, rule_id)
+        audit.detail["name"] = rule.name
         handler = self._handler(rule.subsystem)
         if obj.name != expected_name:
             audit.reason = "changed_since_review"
@@ -1156,6 +1159,7 @@ class AutomationRuleService:
     ) -> None:
         audit = current_audit()
         rule = await self._visible(actor, rule_id)
+        audit.detail["name"] = rule.name
         if enabled:
             await self.authorise_write(actor, rule)
         with after_commit(self._db, self._wake):
@@ -1205,6 +1209,7 @@ class AutomationRuleService:
         if duration is not None and length is None:
             raise ValidationFailed({"duration": PAUSE_CHOICES})
         rule = await self._visible(actor, rule_id)
+        current_audit().detail["name"] = rule.name
         if duration is None:
             await self.authorise_write(actor, rule)
         with after_commit(self._db, self._wake):

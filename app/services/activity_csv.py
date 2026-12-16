@@ -11,6 +11,7 @@ from app.db.engine import Session
 from app.db.repositories.activity_event import ActivityEvent, DetailValue
 from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.user import UserRepository
+from app.services.activity_summary import summary_of
 
 CSV_COLUMNS: Final[tuple[str, ...]] = (
     "id",
@@ -33,6 +34,7 @@ CSV_COLUMNS: Final[tuple[str, ...]] = (
     "reason",
     "message",
     "detail",
+    "summary",
 )
 
 type ExportFormat = Literal["csv", "ndjson"]
@@ -49,6 +51,11 @@ class ExportRow:
     event: ActivityEvent
     actor_username: str | None
     environment_name: str | None
+
+    @property
+    def summary(self) -> str:
+        """Return the event as one plain sentence."""
+        return summary_of(self.event, environment_name=self.environment_name).text
 
 
 async def resolve_names(
@@ -122,6 +129,7 @@ def _cells(row: ExportRow) -> list[str]:
         _text(detail.get("reason")),
         _text(detail.get("message")),
         _text(_canonical(event.detail)),
+        _text(row.summary),
     ]
 
 

@@ -205,7 +205,7 @@ A run started by a call has trigger `webhook`, and `scheduled for` is the time t
 
 - `Run now` and `Dry run` on a webhook automation have trigger `manual` and `dry_run`. They carry neither `calls` nor `caller_address` and leave the waiting count alone.
 - A call writes no activity row. The run records it.
-- Failed and partial runs notify like any automation run ([Notifications](Administration-Notifications#event-types)).
+- Failed and partial runs notify like any automation run ([Notifications](Administration-Notifications-Event-Types#event-types)).
 
 ## Webhooks and restore
 

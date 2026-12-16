@@ -358,6 +358,7 @@ async def test_a_put_that_fails_once_is_retried_after_a_pause_on_the_same_key(
     result = await world.run(job)
 
     assert result.outcome == "success"
+    assert dict(result.event_detail) == {"done": 1, "done_names": "web"}
     assert world.sleeps == [RETRY_PAUSE]
     assert len(world.bucket.attempts) == 2
     assert len(set(world.bucket.attempts)) == 1

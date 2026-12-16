@@ -346,6 +346,12 @@ def seed_update(
     return directory
 
 
+def copy_database(directory: Path) -> None:
+    """Leave the copy of the database a helper takes before it replaces the container."""
+    (directory / "db-before").mkdir()
+    (directory / "db-before" / "dockmin.db").write_bytes(b"copy")
+
+
 def seed_result(directory: Path, outcome: Outcome, update_id: str = UPDATE_ID) -> None:
     """Write the result a helper leaves when its swap ended in the outcome."""
     write_result(

@@ -517,7 +517,7 @@ async def _take(
 async def _settle[T](
     db: Session,
     work: Callable[[], Awaitable[T]],
-    row: Callable[[], Awaitable[None]] | None = None,
+    row: Callable[[], Awaitable[object]] | None = None,
     note: Callable[[T], None] | None = None,
 ) -> T:
     async with db.transaction():
@@ -1228,6 +1228,7 @@ class VolumeService:
             logger.error(
                 "volume_batch_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return item("failed", "The volume could not be removed.")
         return item("removed", "Removed.")
@@ -1257,6 +1258,7 @@ class VolumeService:
             logger.warning(
                 "volume_prune_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             status = "failed"
         else:
@@ -1293,6 +1295,7 @@ class VolumeService:
             logger.error(
                 "volume_force_step_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return step("failed", "The container could not be removed.")
         return step("removed", "Removed.")
@@ -1658,6 +1661,7 @@ class VolumeService:
                     "reason": failure,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
     def _log_control_failure(self, event: str, key: ResourceKey, error: Exception) -> None:
@@ -1668,6 +1672,7 @@ class VolumeService:
                 "volume_name": key.resource_id,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )
 
 

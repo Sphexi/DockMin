@@ -100,10 +100,18 @@ async def _clear_lockout(services: AuthServices, actor: Principal) -> object:
     )
 
 
+NAMED_DETAIL = ADDRESS_DETAIL | {"name": STANDARD_USERNAME}
+RENAMED_DETAIL = ADDRESS_DETAIL | {"name": "renamed-person", "old_username": STANDARD_USERNAME}
+
 AUDITED_OPERATIONS = [
     pytest.param(
         _create,
-        ("user_created", ADMIN_ID, str(CREATED_ID), ADDRESS_DETAIL | {"role": "standard"}),
+        (
+            "user_created",
+            ADMIN_ID,
+            str(CREATED_ID),
+            ADDRESS_DETAIL | {"name": "new-person", "role": "standard"},
+        ),
         id="create",
     ),
     pytest.param(
@@ -112,37 +120,35 @@ AUDITED_OPERATIONS = [
             "user_updated",
             ADMIN_ID,
             str(STANDARD_ID),
-            ADDRESS_DETAIL | {"old_role": "standard", "new_role": "administrator"},
+            NAMED_DETAIL | {"old_role": "standard", "new_role": "administrator"},
         ),
         id="update-with-a-role-change",
     ),
     pytest.param(
-        _rename, ("user_updated", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL), id="update-rename"
+        _rename, ("user_updated", ADMIN_ID, str(STANDARD_ID), RENAMED_DETAIL), id="update-rename"
     ),
     pytest.param(
-        _disable, ("user_disabled", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL), id="disable"
+        _disable, ("user_disabled", ADMIN_ID, str(STANDARD_ID), NAMED_DETAIL), id="disable"
     ),
-    pytest.param(
-        _enable, ("user_enabled", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL), id="enable"
-    ),
+    pytest.param(_enable, ("user_enabled", ADMIN_ID, str(STANDARD_ID), NAMED_DETAIL), id="enable"),
     pytest.param(
         _delete,
         (
             "user_deleted",
             ADMIN_ID,
             str(STANDARD_ID),
-            ADDRESS_DETAIL | {"name": STANDARD_USERNAME},
+            NAMED_DETAIL,
         ),
         id="delete",
     ),
     pytest.param(
         _update_profile,
-        ("profile_updated", STANDARD_ID, str(STANDARD_ID), ADDRESS_DETAIL),
+        ("profile_updated", STANDARD_ID, str(STANDARD_ID), RENAMED_DETAIL),
         id="profile-update",
     ),
     pytest.param(
         _clear_lockout,
-        ("lockout_cleared", ADMIN_ID, str(STANDARD_ID), ADDRESS_DETAIL),
+        ("lockout_cleared", ADMIN_ID, str(STANDARD_ID), NAMED_DETAIL | {"locks_lifted": 0}),
         id="lockout-cleared",
     ),
 ]
@@ -419,8 +425,8 @@ async def test_a_self_service_change_ends_the_other_sessions_and_spares_the_curr
     assert await services.sessions.resolve(other) is None
 
 
-async def test_revoking_sessions_ends_every_session_the_user_has(
-    services: AuthServices, administrator: Principal
+async def test_revoking_sessions_ends_every_session_the_user_has_and_records_how_many(
+    services: AuthServices, administrator: Principal, db: Session
 ) -> None:
     await _issue(services, STANDARD_ID)
     await _issue(services, STANDARD_ID)
@@ -430,6 +436,12 @@ async def test_revoking_sessions_ends_every_session_the_user_has(
     )
 
     assert ended == 2
+    [event] = await read_events(db)
+    assert event["detail"] == NAMED_DETAIL | {
+        "sessions_ended": 2,
+        "tokens_revoked": 0,
+        "webhook_tokens_revoked": 0,
+    }
     assert await services.sessions.count_for_user(STANDARD_ID) == 0
 
 

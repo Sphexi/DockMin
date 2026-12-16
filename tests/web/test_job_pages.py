@@ -11,6 +11,7 @@ from app.config import Settings
 from app.db.repositories.automation_rule import AutomationRuleRepository
 from app.db.repositories.job_run import JobRunRepository
 from app.db.repositories.scheduled_job import ScheduledJobRepository
+from app.scheduler.events import record_unscheduled
 from app.services.activity import SUBSYSTEMS, UNSCHEDULED_SUBSYSTEMS
 from app.web.job_routes import SYSTEM_TASK_NOTES
 from tests.auth_support import ADMIN_ID, csrf_form
@@ -420,6 +421,25 @@ async def test_each_state_a_job_can_be_in_has_its_own_label_on_the_list(
         "Not available",
     ):
         assert label in page
+
+
+async def test_a_job_the_scheduler_gave_up_on_shows_why_on_the_list_and_on_its_page(
+    admin_client: AsyncClient, world: World
+) -> None:
+    app = world.app
+    _, job_id = await add_rule_job(app, world, "broken", next_run_at=None)
+    async with app.state.database.session() as db:
+        clock = app.state.auth.clock
+        job = await ScheduledJobRepository(db, clock).get(job_id)
+        assert job is not None
+        await record_unscheduled(db, clock, job, "schedule_invalid")
+
+    listed = (await admin_client.get("/jobs?limit=100")).text
+    page = (await admin_client.get(f"/jobs/{job_id}")).text
+
+    assert "The stored schedule cannot be read." in listed
+    assert "The stored schedule cannot be read." in page
+    assert "Stopped being scheduled" in page and "Open the event" in page
 
 
 async def test_the_subsystem_page_lists_every_subsystem_and_marks_the_ones_missing_from_this_build(

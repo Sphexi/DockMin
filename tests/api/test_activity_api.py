@@ -40,6 +40,7 @@ ITEM_KEYS = {
     "action",
     "result",
     "detail",
+    "summary",
 }
 INSERT_EVENT = (
     "INSERT INTO activity_event (category, actor_type, actor_user_id, environment_id, "

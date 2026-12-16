@@ -46,6 +46,7 @@ async def test_startup_interrupts_every_run_left_in_flight_and_records_one_event
     assert event["job_run_id"] == run.id and event["result"] == "failure"
     assert detail_of(event) == {
         "reason": "process_stopped",
+        "message": row["message"],
         "trigger": "schedule",
         "rule_id": rule,
         "rule_name": "flight",

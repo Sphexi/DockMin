@@ -724,7 +724,9 @@ async def network_drivers(client: EngineClient) -> PluginDrivers:
             if not isinstance(result, EngineError):
                 raise result
             unread = True
-            logger.warning("network_plugins_unread", extra={"error": type(result).__name__})
+            logger.warning(
+                "network_plugins_unread", extra={"error": type(result).__name__}, exc_info=result
+            )
     info, managed, ipam = results
     network_names: list[str] = []
     if not isinstance(info, BaseException):
@@ -1488,6 +1490,7 @@ class NetworkService:
             logger.warning(
                 "network_prune_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             status = "failed"
         else:
@@ -1811,4 +1814,5 @@ class NetworkService:
                 "network_id": key.resource_id,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )

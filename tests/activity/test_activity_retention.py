@@ -122,6 +122,103 @@ SCENARIOS = [
     ),
 ]
 
+REMOVED = "container_removed"
+SERVICE = ("service", "s1")
+REPLACED = {"old_removed": True}
+LATER = OLD_AGE - 1
+LAPSES = [
+    pytest.param(
+        [by_rule("anchor", OLD_AGE), seed("removed", YOUNG_AGE, action=REMOVED)],
+        ["removed"],
+        id="a-removed-container",
+    ),
+    pytest.param(
+        [by_rule("anchor", OLD_AGE), seed("removed", LATER, action=REMOVED)],
+        [],
+        id="a-removal-past-the-cutoff-goes-with-the-anchor",
+    ),
+    pytest.param(
+        [by_rule("held", OLD_AGE, action=STOPPED), by_rule("replaced", LATER, detail=REPLACED)],
+        [],
+        id="a-container-replaced-by-a-recreate",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE, target=SERVICE),
+            seed("removed", LATER, action="service_removed", target=SERVICE),
+        ],
+        [],
+        id="a-removed-service",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE, target=STACK),
+            seed("removed", LATER, action="stack_removed", target=("stack", "web")),
+        ],
+        [],
+        id="a-removed-stack-whatever-the-case-of-its-name",
+    ),
+    pytest.param(
+        [by_rule("anchor", OLD_AGE, environment=False)], [], id="a-container-of-no-environment"
+    ),
+    pytest.param(
+        [by_rule("anchor", OLD_AGE, detail={"old_removed": False})],
+        ["anchor"],
+        id="not-a-recreate-that-kept-the-original",
+    ),
+    pytest.param(
+        [by_rule("anchor", OLD_AGE), seed("failed", LATER, action=REMOVED, result="failure")],
+        ["anchor", "failed"],
+        id="not-a-failed-removal",
+    ),
+    pytest.param(
+        [seed("removed", OLD_AGE, action=REMOVED), by_rule("anchor", LATER)],
+        ["anchor"],
+        id="not-an-event-recorded-after-the-removal",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE),
+            seed("other", LATER, action=REMOVED, target=("container", "c2")),
+        ],
+        ["anchor"],
+        id="not-the-removal-of-another-container",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE),
+            seed("outside", LATER, action=REMOVED, environment=False),
+        ],
+        ["anchor"],
+        id="not-a-removal-outside-the-environment",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE, target=STACK),
+            seed("removed", LATER, action="stack_removed", target=STACK),
+            seed("deployed", LATER - 1, action="stack_deployed", target=STACK),
+        ],
+        ["anchor", "removed", "deployed"],
+        id="not-a-stack-deployed-again-under-its-name",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE, target=STACK),
+            seed("forgotten", LATER, action="stack_forgotten", target=STACK),
+        ],
+        ["anchor", "forgotten"],
+        id="not-a-stack-forgotten-but-left-on-the-host",
+    ),
+    pytest.param(
+        [
+            by_rule("anchor", OLD_AGE),
+            seed("stack", LATER, action="stack_removed", target=STACK),
+        ],
+        ["anchor"],
+        id="not-a-container-whose-stack-may-have-been-another",
+    ),
+]
+
 
 @pytest.fixture
 async def world(rig: Rig) -> World:
@@ -150,6 +247,17 @@ async def test_retention_keeps_anchors_and_release_evidence_and_the_young_and_re
     await record(world, seeds)
     if delete_rule:
         world.rig.sql("DELETE FROM automation_rule WHERE id = ?", (world.rule_id,))
+
+    await apply_retention(world)
+
+    assert world.labels() == kept
+
+
+@pytest.mark.parametrize(("seeds", "kept"), LAPSES)
+async def test_an_anchor_lapses_only_when_the_log_proves_its_target_gone(
+    world: World, seeds: list[Seed], kept: list[str]
+) -> None:
+    await record(world, seeds)
 
     await apply_retention(world)
 
@@ -288,6 +396,47 @@ async def test_more_anchors_than_the_limit_remove_nothing_and_say_so(
     assert removed == 0
     assert "retention_anchor_limit" in [r.getMessage() for r in caplog.records]
     assert world.labels() == ["a", "b", "old"]
+
+
+async def test_reaching_the_anchor_limit_is_one_recorded_failure_however_many_passes_meet_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await world.event("old", OLD_AGE)
+    await apply_retention(world)
+    await record(world, [by_rule("a", OLD_AGE), by_rule("b", OLD_AGE, action=STOPPED)])
+    monkeypatch.setattr(retention_module, "MAX_ANCHORS", 1)
+
+    await apply_retention(world)
+    await apply_retention(world)
+
+    _, refused = world.pruned_rows()
+    assert (refused["actor_subsystem"], refused["result"]) == (PRUNER, "failure")
+    assert refused["detail"] == {
+        "reason": "anchor_limit",
+        "message": "Nothing was removed: too many events are kept for automations.",
+        "retention_days": DAYS,
+        "cutoff": format_timestamp(NOW - timedelta(days=DAYS)),
+        "anchor_limit": 1,
+    }
+
+
+async def test_anchors_of_removed_containers_do_not_count_toward_the_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone, present = ("container", "gone"), ("container", "present")
+    await record(
+        world,
+        [
+            by_rule("gone", OLD_AGE, target=gone),
+            by_rule("present", OLD_AGE, target=present),
+            seed("removed", LATER, action=REMOVED, target=gone),
+        ],
+    )
+    monkeypatch.setattr(retention_module, "MAX_ANCHORS", 1)
+
+    await apply_retention(world)
+
+    assert world.labels() == ["present"]
 
 
 async def test_a_pass_that_spends_its_whole_scan_budget_on_kept_rows_says_so(

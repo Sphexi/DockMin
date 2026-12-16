@@ -72,9 +72,9 @@ async def test_a_message_over_starttls_is_signed_in_and_delivered_encrypted(
     message = mail.parsed()
     assert (mail.encrypted, mail.authenticated_as) == (True, SMTP_USER)
     assert (mail.sender, mail.recipients) == (SENDER, (FIRST, SECOND))
-    assert message["Subject"] == "dockmin: Update applied"
+    assert message["Subject"] == "dockmin: Update applied: web"
     assert message["To"] == f"{FIRST}, {SECOND}"
-    assert "Target: container web" in message.get_payload()
+    assert "Container: web" in message.get_payload()
     assert sink.commands.index("STARTTLS") < sink.commands.index("AUTH")
     assert sink.commands.index("AUTH") < sink.commands.index("MAIL")
 

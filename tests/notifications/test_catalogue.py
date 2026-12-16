@@ -52,7 +52,7 @@ REFUSAL_REASONS = (
 )
 PLAIN_FAILURE_REASONS = ("bad_password", "unknown_user", "server_busy", "commit_failed")
 
-CATALOGUE_SIZE = 28
+CATALOGUE_SIZE = 32
 RECORDER = "container-state-recorder"
 RECORDER_ROWS = (
     ("container_exited", "Container exited unexpectedly"),
@@ -210,6 +210,10 @@ STARTING_KEYS = frozenset(
         ("stack_variable_revealed", "success", None, ["stack_variable_revealed"]),
         ("instance_updated", "success", None, ["dockmin_updated"]),
         ("instance_update_rolled_back", "success", None, ["dockmin_update_rolled_back"]),
+        ("instance_update_lost", "failure", None, ["dockmin_update_lost"]),
+        ("scheduled_job_unscheduled", "failure", REFRESHER, ["job_unscheduled"]),
+        ("container_update_rolled_back", "failure", UPDATER, ["update_rolled_back"]),
+        ("container_update_rolled_back", "failure", RECEIVER, ["webhook_rolled_back"]),
     ],
 )
 def test_each_activity_row_raises_its_event_type(
@@ -266,6 +270,27 @@ def test_every_key_is_listed_once_and_no_row_lists_the_delivery_failure() -> Non
 def test_an_event_type_is_found_by_its_key() -> None:
     assert event_type("update_applied") is not None
     assert event_type("not_catalogued") is None
+
+
+@pytest.mark.parametrize(
+    ("key", "success", "failure"),
+    [
+        ("update_rolled_back", "Update rolled back", "Update rollback failed"),
+        (
+            "webhook_rolled_back",
+            "Webhook deployment rolled back",
+            "Webhook deployment rollback failed",
+        ),
+        ("automation_run_failed", "Automation run failed", "Automation run failed"),
+    ],
+)
+def test_a_message_title_does_not_claim_a_rollback_that_failed(
+    key: str, success: str, failure: str
+) -> None:
+    kind = event_type(key)
+
+    assert kind is not None
+    assert (kind.label_for("success"), kind.label_for("failure")) == (success, failure)
 
 
 def test_a_row_listing_the_delivery_failure_is_refused() -> None:
@@ -325,6 +350,8 @@ def test_the_starting_rows_take_the_defaults_of_every_added_field() -> None:
 
 def test_the_new_rows_follow_the_starting_rows_in_order() -> None:
     assert [row.key for row in catalogue.CATALOGUE[len(PINNED_ROWS) :]] == [
+        "dockmin_update_lost",
+        "job_unscheduled",
         "container_removed",
         "volume_removed",
         "image_removed",
@@ -338,6 +365,8 @@ def test_the_new_rows_follow_the_starting_rows_in_order() -> None:
         "container_exited",
         "container_unhealthy",
         "container_health_recovered",
+        "container_restarted_by_automation",
+        "container_restart_failed",
     ]
     assert len(catalogue.CATALOGUE) == CATALOGUE_SIZE
 
@@ -447,10 +476,34 @@ def test_a_failed_automation_run_raises_only_the_failure_type() -> None:
     assert [row.key for row in raised] == ["automation_run_failed"]
 
 
-def test_every_new_type_is_capped_and_no_starting_type_is() -> None:
-    capped = {row.key for row in catalogue.CATALOGUE if row.capped}
+def test_only_the_types_that_can_arrive_in_bursts_are_capped() -> None:
+    uncapped = [row.key for row in catalogue.CATALOGUE if not row.capped]
 
-    assert capped == {row.key for row in catalogue.CATALOGUE[len(PINNED_ROWS) :]}
+    assert uncapped == [
+        *(row[0] for row in PINNED_ROWS),
+        "dockmin_update_lost",
+        "job_unscheduled",
+        "container_restarted_by_automation",
+        "container_restart_failed",
+    ]
+
+
+@pytest.mark.parametrize("subsystem", [CHECKER, "stack-restarter"])
+@pytest.mark.parametrize(
+    ("result", "key"),
+    [("success", "container_restarted_by_automation"), ("failure", "container_restart_failed")],
+)
+def test_a_restart_by_an_automation_raises_the_type_of_its_result(
+    subsystem: str, result: Outcome, key: str
+) -> None:
+    raised = match("container_restarted", result, subsystem, actor_type="subsystem")
+
+    assert [row.key for row in raised] == [key]
+
+
+@pytest.mark.parametrize("result", ["success", "failure"])
+def test_a_restart_by_a_user_raises_nothing(result: Outcome) -> None:
+    assert match("container_restarted", result, None, actor_type=USER) == ()
 
 
 def test_a_row_listing_an_empty_reason_set_is_refused() -> None:

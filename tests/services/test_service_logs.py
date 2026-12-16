@@ -27,6 +27,7 @@ BASE_NS = 1_767_225_600_000_000_000
 EVERYTHING = LogQuery(tail=None, follow=False)
 EVERYTHING_NDJSON = LogQuery(tail=None, follow=False, format="ndjson")
 SCHEMA_VERSION = 2
+HOST_FAILURE = Reply(500, b'{"message":"no reading"}')
 INSTANCE_NAME = "dockmin"
 ENVIRONMENT_NAME = "environment-a"
 IMAGE = "busybox:latest"
@@ -251,6 +252,30 @@ async def test_a_download_with_a_tail_is_merged_in_time_order_with_stream_and_ta
     assert lines[1].startswith(f"stderr {SECOND} web.2.{tasks[1][:12]} ")
     assert download.filename.startswith("web-") and download.filename.endswith(".log")
     assert download.end_reason == "finished" and swarm.engine.stream_slots.open_count == 0
+
+
+async def test_a_merged_download_holds_its_slot_until_closed_even_when_nothing_was_read(
+    swarm: SwarmRig,
+) -> None:
+    service_id, _ = two_task_service(swarm)
+
+    download = await swarm.sw.logs.download(ADMIN, ENV_A, service_id, query())
+    held = swarm.engine.stream_slots.open_count
+    await download.aclose()
+    await download.aclose()
+
+    assert (held, swarm.engine.stream_slots.open_count) == (1, 0)
+    assert download.end_reason == "closed"
+
+
+async def test_a_merged_download_the_host_refuses_gives_its_slot_back(swarm: SwarmRig) -> None:
+    service_id, _ = two_task_service(swarm)
+    swarm.host.route("GET", LOGS.format(service_id), HOST_FAILURE)
+
+    with pytest.raises(LogsUnavailable):
+        await swarm.sw.logs.download(ADMIN, ENV_A, service_id, query())
+
+    assert swarm.engine.stream_slots.open_count == 0
 
 
 async def test_a_download_of_everything_streams_one_task_after_another_unmerged(

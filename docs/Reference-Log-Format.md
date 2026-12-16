@@ -55,6 +55,7 @@ An activity event record is one JSON object per event, written by the NDJSON dow
 | Neutralisation | None. Values are not prefixed with `'` |
 
 - Every key is present on every line. An absent value is `null`.
+- `summary`, the last key, is the event as one sentence, for people ([Summaries](Administration-Activity#summaries)). Its wording may change. Records exported by a release without the key do not have it.
 - The scheduled export writes the same lines.
 - The activity log reaches a reader by download, `GET /api/v1/activity` ([JSON API](Reference-JSON-API#pagination)), or bucket objects from `activity-log-exporter`, as NDJSON, CSV or JSON. Only NDJSON carries `schema_version`.
 - The NDJSON download is for administrators only. Bucket objects are gzip-compressed and set `File format` to NDJSON; an automation saved without a format writes CSV.
@@ -71,7 +72,7 @@ dockmin's own log is one JSON object on standard output per line, ending in a ne
 | `message` | The event name, or the library's own text |
 | `request_id` | The id of the HTTP request or WebSocket connection being served ([Request id](Reference-JSON-API#request-id)). `null` outside a request and on every line of the redirect listener |
 | Event fields | The fields of the event, after `request_id` |
-| `exception` | The formatted traceback, when the line carries one |
+| `exception` | The error's frames, causes and message, on a line about an unexpected error ([Unexpected errors](#unexpected-errors)) |
 
 - Keys appear in the order above.
 - Output goes to the standard output of the dockmin container. Where it goes from there is decided by the logging driver of the Docker host.
@@ -86,6 +87,25 @@ dockmin's own log is one JSON object on standard output per line, ending in a ne
 - Secrets are scrubbed before the line is serialised.
 - `httpx`, `httpcore` and the `websockets` loggers log at `WARNING` or above whatever the log level.
 - `DOCKMIN_LOG_LEVEL` sets the level ([Configuration](Reference-Configuration#logging-and-diagnostics)).
+
+## Unexpected errors
+
+A line about an error dockmin did not expect carries `exception`, whatever the settings. An expected failure, such as a host that does not answer, carries only the class name in `error`.
+
+| Part of `exception` | Content |
+|---|---|
+| Frames | File, line and function, at most the last 20 of each error |
+| Class and message | `<class>: <message>` after the frames |
+| Causes | At most 5 errors in all, joined by `caused by:` |
+
+| Message | Written as |
+|---|---|
+| Any error | At most 500 characters, with secrets redacted |
+| An address in it | Scheme and host only. Sign-in details, path and query are left out |
+| A quoted HTTP header value | `[REDACTED]` |
+| A validation error | The fields and the kind of problem. The submitted values are left out |
+| Several errors raised together | Their number and class names |
+| An error raised in code that handles credentials | `(message withheld)`: sign-in, encryption, backups and restore, registries, Git, object storage, notifications, webhooks, Compose, stacks and Swarm secrets |
 
 ## Access log lines
 

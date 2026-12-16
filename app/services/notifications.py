@@ -29,10 +29,11 @@ from app.db.repositories.notification_channel import (
     NotificationChannel,
     NotificationChannelRepository,
 )
+from app.db.repositories.notification_outbox import NotificationOutboxRepository
 from app.db.repositories.setting import SettingRepository
 from app.netcheck import HIDDEN_CATEGORIES
 from app.netpolicy import is_internal_host, literal_host_refusal
-from app.notifications.catalogue import CATALOGUE
+from app.notifications.catalogue import CATALOGUE, EventType, event_type
 from app.notifications.content import (
     NotificationEvent,
     Sent,
@@ -56,6 +57,7 @@ from app.notifications.delivery import (
     validate_token,
     validate_topic,
 )
+from app.notifications.details import detail_name
 from app.notifications.smtp import (
     DEFAULT_PORTS,
     SmtpSecurity,
@@ -65,6 +67,7 @@ from app.notifications.smtp import (
 )
 from app.services.activity import ActivityRecorder, audited, current_audit
 from app.services.guards import require_administrator
+from app.services.notification_events import notification_event, sample_event
 from app.services.secret_mask import mask
 
 LINK_BASE_URL_KEY: Final = "notification_link_base_url"
@@ -362,6 +365,7 @@ class ChannelInput:
     name: str
     kind: str
     is_enabled: bool = True
+    include_output: bool = False
     values: Mapping[str, str] = field(default_factory=dict)
     secrets: Mapping[str, SecretStr] = field(default_factory=dict, repr=False)
     clear: frozenset[str] = frozenset()
@@ -385,6 +389,7 @@ class ChannelView:
     kind: ChannelKind
     kind_label: str
     is_enabled: bool
+    include_output: bool
     values: Mapping[str, str]
     secrets_set: frozenset[str]
     summary: str
@@ -443,6 +448,7 @@ class _Plan:
     name: str
     kind: ChannelKind
     is_enabled: bool
+    include_output: bool
     settings: dict[str, Any]
     secrets: dict[str, str] = field(repr=False)
     changed: tuple[str, ...]
@@ -451,7 +457,7 @@ class _Plan:
 
 def form_names(spec: KindSpec) -> frozenset[str]:
     """Return every posted field name a form of this kind may carry."""
-    names = {"name", "kind", "is_enabled", "expected_updated_at"}
+    names = {"name", "kind", "is_enabled", "include_output", "expected_updated_at"}
     for item in spec.fields:
         names.add(item.name)
         if item.clearable:
@@ -826,14 +832,23 @@ def _plan(
     )
     changed: tuple[str, ...] = ()
     if current is not None:
-        changed = _differences(current, name, form.is_enabled, settings, replaced)
-    return _Plan(name, spec.kind, form.is_enabled, settings, secrets, changed, replaced)
+        changed = _differences(current, name, form, settings, replaced)
+    return _Plan(
+        name,
+        spec.kind,
+        form.is_enabled,
+        form.include_output,
+        settings,
+        secrets,
+        changed,
+        replaced,
+    )
 
 
 def _differences(
     current: NotificationChannel,
     name: str,
-    is_enabled: bool,
+    form: ChannelInput,
     settings: Mapping[str, Any],
     replaced: tuple[str, ...],
 ) -> tuple[str, ...]:
@@ -841,7 +856,8 @@ def _differences(
         label
         for label, before, after in (
             ("name", current.name, name),
-            ("is_enabled", current.is_enabled, is_enabled),
+            ("is_enabled", current.is_enabled, form.is_enabled),
+            ("include_output", current.include_output, form.include_output),
         )
         if before != after
     ]
@@ -926,6 +942,7 @@ def _view_of(
         kind=channel.kind,
         kind_label=spec.label,
         is_enabled=channel.is_enabled,
+        include_output=channel.include_output,
         values={
             item.name: _value_text(channel.settings.get(item.name))
             for item in spec.fields
@@ -942,6 +959,16 @@ def _view_of(
         last_error=channel.last_error,
         created_at=channel.created_at,
         updated_at=channel.updated_at,
+    )
+
+
+def _sample(
+    kind: EventType, actor_name: str, time: datetime, *, include_output: bool
+) -> NotificationEvent:
+    row = sample_event(kind, actor_name=actor_name, time=time)
+    event = notification_event(row, kind, None, "", include_output=include_output)
+    return replace(
+        event, headline=f"Test: {event.headline}", target_name=detail_name(row.event.detail) or ""
     )
 
 
@@ -1072,6 +1099,7 @@ class NotificationService:
                     kind=plan.kind,
                     settings=plan.settings,
                     is_enabled=plan.is_enabled,
+                    include_output=plan.include_output,
                     environment_scope="all",
                 )
             except DuplicateError:
@@ -1082,6 +1110,7 @@ class NotificationService:
                 name=plan.name,
                 kind=plan.kind,
                 is_enabled=plan.is_enabled,
+                include_output=plan.include_output,
                 secrets=", ".join(sorted(plan.secrets)),
             )
         return channel.id
@@ -1121,12 +1150,14 @@ class NotificationService:
                     name=plan.name,
                     settings=plan.settings,
                     is_enabled=plan.is_enabled,
+                    include_output=plan.include_output,
                     environment_scope=current.environment_scope,
                 )
             except DuplicateError:
                 raise ValidationFailed({"name": NAME_EXISTS}) from None
             if plan.replaced or plan.secrets.keys() != existing.keys():
                 await self._store_secrets(channel_id, plan.secrets)
+            await NotificationOutboxRepository(self._db, self._clock).make_due(channel_id)
             audit.detail.update(
                 name=plan.name,
                 kind=plan.kind,
@@ -1155,9 +1186,10 @@ class NotificationService:
         target_type="notification_channel",
         target_id=lambda a: str(a["channel_id"]),
     )
-    async def test(self, actor: Principal, channel_id: int) -> None:
+    async def test(self, actor: Principal, channel_id: int, *, sample: str = "") -> None:
         """Send one fixed message through the saved channel; administrators only.
 
+        `sample` is an event type key: the message is then an invented event of that type.
         Raises ValidationFailed under the key `test` with the product's wording when the message
         is not accepted. Only the saved channel is used, so no secret goes to an unsaved address.
         """
@@ -1165,6 +1197,12 @@ class NotificationService:
         channel = await self._require(channel_id)
         audit = current_audit()
         audit.detail.update(name=channel.name, kind=channel.kind)
+        kind = event_type(sample) if sample else None
+        if sample and kind is None:
+            audit.reason = "unknown_sample"
+            raise ValidationFailed({"test": "Choose an event type from the list."})
+        if kind is not None:
+            audit.detail["sample"] = kind.key
         try:
             target = build_target(channel, open_secrets(self._vault, channel))
         except SecretsUnreadable:
@@ -1174,8 +1212,10 @@ class NotificationService:
             audit.reason = "invalid_target"
             raise ValidationFailed({"test": MESSAGES["invalid_target"]}) from None
         started = self._clock()
-        event = channel_test_event(
-            channel_name=channel.name, actor_name=actor.username, time=started
+        event = (
+            channel_test_event(channel_name=channel.name, actor_name=actor.username, time=started)
+            if kind is None
+            else _sample(kind, actor.username, started, include_output=channel.include_output)
         )
         try:
             async with HttpDeliverer(transport=self._transport, clock=self._clock) as http:
@@ -1228,6 +1268,7 @@ class NotificationService:
                     name=current.name,
                     settings=current.settings,
                     is_enabled=current.is_enabled,
+                    include_output=current.include_output,
                     environment_scope=form.environment_scope,  # type: ignore[arg-type]
                 )
             await self._channels.replace_subscriptions(channel_id, form.event_types)

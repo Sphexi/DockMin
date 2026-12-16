@@ -30,6 +30,7 @@ COMPUTED_ACTIONS = frozenset(
         "secret_removed",
         "instance_updated",
         "instance_update_rolled_back",
+        "instance_update_lost",
         "image_binding_removed",
     }
 )

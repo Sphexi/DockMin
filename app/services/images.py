@@ -666,6 +666,7 @@ class ImageActionService:
             logger.error(
                 "image_batch_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return item("failed", "The image could not be removed.")
         return item("removed", "Removed.", outcome.size)
@@ -709,6 +710,7 @@ class ImageActionService:
             logger.warning(
                 "image_prune_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             status = "failed"
         else:
@@ -1241,6 +1243,7 @@ class ImageActionService:
                     "environment_id": environment_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
 

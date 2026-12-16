@@ -59,7 +59,11 @@ def test_clearing_a_username_lifts_its_lock_and_records_who_did_it(
         "anonymous",
         None,
     )
-    assert event["detail"] == {"source": OPERATOR_SOURCE, "subject": USERNAME}
+    assert event["detail"] == {
+        "source": OPERATOR_SOURCE,
+        "subject": USERNAME,
+        "locks_lifted": 1,
+    }
 
 
 def test_clearing_an_address_lifts_its_lock(operator_env: Database) -> None:

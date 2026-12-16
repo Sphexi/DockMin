@@ -82,6 +82,7 @@ async def test_a_restart_for_a_rule_checks_the_owner_takes_the_lock_and_records_
     assert row["actor_user_id"] is None
     assert row["detail"] == {
         "name": "web",
+        "reference": "nginx:1",
         "rule_id": context.actor.rule_id,
         "rule_name": RULE_NAME,
         **NOTE,
@@ -272,6 +273,7 @@ async def test_cancelling_a_restart_for_a_rule_records_an_interrupted_row_with_t
     )
     assert row["detail"] == {
         "name": "web",
+        "reference": "nginx:1",
         "trigger": "unhealthy",
         "interrupted": True,
         "rule_id": context.actor.rule_id,

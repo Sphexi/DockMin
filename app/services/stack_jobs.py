@@ -344,7 +344,7 @@ def outcome_of(error: Exception) -> StackJobOutcome:
             base = image_outcome_of(error)
             return StackJobOutcome(False, base.message, base.reason)
         case _:
-            logger.error("stack_job_crashed", extra={"error": type(error).__name__})
+            logger.error("stack_job_crashed", extra={"error": type(error).__name__}, exc_info=error)
             return StackJobOutcome(False, "The operation failed.", "failed")
 
 

@@ -59,16 +59,16 @@ A webhook URL is a bearer secret. Anyone holding the token can start the automat
 | Docker text on Swarm pages | Handling |
 |---|---|
 | Task and update messages | Control characters removed, text that looks like a secret scrubbed, cut at 512 characters and escaped. Never written to a row or a log line |
-| Docker's own error text | Shown to administrators only, under the message, in a block headed `Docker said`. Scrubbed, reduced to one line and cut to 300 characters. Not written to any log line or activity row |
+| Docker's own error text | Shown to administrators only, under the message, in a block headed `Docker said`. Scrubbed, reduced to one line and cut to 300 characters. Not written to any log line or activity row, except the start error of an exited container |
 
 ## Automation records
 
 | Record | Content |
 |---|---|
 | Run detail | Counts. Names appear only in a dry run and in the keys that report names the owner typed as targets. Counts exclude objects the owner cannot read |
-| Activity events | No label value from a target, no text from the Engine, no container environment |
-| `container-updater` events and run detail | No text from a registry or the Engine, no health check output, no Swarm update message or task error, no registry credential or the header it travels in |
-| `health-checker` | Never copies text a healthcheck printed into an event or run detail |
+| Activity events | No label value from a target, no container environment. Text a container or the Engine wrote only as health check output and command, start error and Compose progress: redacted, cut to 512 characters, read by administrators only |
+| `container-updater` events and run detail | No text from a registry, no Swarm update message or task error, no registry credential or the header it travels in. A rollback event holds the new container's health check output and start error |
+| `container-health-checker` | Health check output is on the restart and budget events, never in run detail |
 | `container-log-exporter` | Counts and names, never log text |
 | Settings and targets | An automation cannot hold a secret in its settings or target |
 

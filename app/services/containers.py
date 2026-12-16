@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -39,6 +38,8 @@ from app.services.access import (
     stack_of,
 )
 from app.services.authorisation import Authoriser
+from app.services.container_evidence import check_output
+from app.services.container_evidence import start_error as start_error
 from app.services.container_health import HEALTH_BADGES
 from app.services.container_names import display_name as display_name
 from app.services.container_names import parse_engine_time as parse_engine_time
@@ -70,8 +71,6 @@ MAX_PORTS_SHOWN = 20
 MAX_NAMES_SHOWN = 10
 MAX_DETAIL_ROWS = 500
 HEALTH_OUTPUT_SHOWN = 1000
-START_ERROR_READ = 4096
-START_ERROR_SHOWN = 300
 MAX_COMMAND_CHARS = 2048
 MAX_RESOLVED_NETWORKS = 16
 ROW_ID_HEX_DIGITS = 15
@@ -505,19 +504,6 @@ def _label_key(labels: Mapping[str, str], label: str) -> str | None:
     return canonical_stack_key(value) if value else None
 
 
-def _readable(text: str, *, keep: str = "") -> str:
-    return "".join(
-        char for char in text if char in keep or not unicodedata.category(char).startswith("C")
-    )
-
-
-def start_error(state: ContainerState) -> str | None:
-    """Return the Engine's start error scrubbed to one line, or None when it recorded none."""
-    spaced = "".join(" " if char.isspace() else char for char in state.error[:START_ERROR_READ])
-    text = " ".join(DEFAULT_SCRUBBER.scrub_text(_readable(spaced)).split())
-    return text[:START_ERROR_SHOWN] or None
-
-
 def _health_view(state: ContainerState, viewer: Principal) -> HealthView:
     health = state.health
     if health is None:
@@ -526,8 +512,7 @@ def _health_view(state: ContainerState, viewer: Principal) -> HealthView:
     shown = viewer.is_administrator
     output: str | None = None
     if shown and newest is not None:
-        cleaned = _readable(newest.output.replace("\r\n", "\n"), keep="\n\t")
-        output = DEFAULT_SCRUBBER.scrub_text(cleaned).strip()[:HEALTH_OUTPUT_SHOWN]
+        output = check_output(newest.output, HEALTH_OUTPUT_SHOWN)
     return HealthView(
         configured=True,
         status=health.status,

@@ -180,6 +180,49 @@
         },
         "details": {
           "$ref": "#/$defs/DetailsBody"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "facts": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "title": "Facts",
+          "type": "object"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Output"
+        },
+        "earlier_event_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Earlier Event Id"
         }
       },
       "required": [
@@ -194,7 +237,11 @@
         "link",
         "run_id",
         "reason",
-        "details"
+        "details",
+        "summary",
+        "facts",
+        "output",
+        "earlier_event_id"
       ],
       "title": "EventBody",
       "type": "object"

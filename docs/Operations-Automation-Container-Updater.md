@@ -70,7 +70,7 @@ A container or labels target. Containers are handled in name order. The first co
 |---|---|---|
 | 1 | Pull the reference, once per run however many containers use it | `image_pulled` |
 | 2 | Recreate the container from its own configuration with the image on the host | `container_recreated` |
-| 3 | Watch the new container ([Verification and rollback](#verification-and-rollback)). It passes: the original is removed. It fails: the original is restored | `container_update_rolled_back` on a restore |
+| 3 | Watch the new container ([Verification and rollback](#verification-and-rollback)). It passes: the original is removed. It fails: the original is restored | `container_update_rolled_back` |
 
 ### Pull
 
@@ -120,7 +120,7 @@ The new container is watched from the start until the end of the window. It is r
 | `unhealthy` | The health check reports `unhealthy` |
 | `not_healthy` | The health check still reports `starting` after the bound |
 
-A crash is checked at every read. Health check output and other Engine text are never copied into a row or into run detail.
+A crash is checked at every read. The failure row and the rollback row hold what the new container reported before it was removed: the failed health check with its output, or the start error ([Health evidence](Reference-Activity-Events-Host-Changes#health-evidence)). Run detail holds neither.
 
 A failed verification restores the original:
 
@@ -130,9 +130,11 @@ A failed verification restores the original:
 4. `container_recreated` is written as a failure: reason `verification_failed`, `rolled_back: true`, `verified: false`, `verify_failure`.
 5. `container_update_rolled_back` is written.
 
-Result: the container is counted `rolled_back` and `failed`. The original keeps its id and its image. A rollback that fails records `rollback_failed` and `kept_as` on the `container_recreated` row and writes no `container_update_rolled_back` row.
+Result: the container is counted `rolled_back` and `failed`. The original keeps its id and image.
 
-A run cancelled while a container is verified stops the watch at once and rolls the container back, which takes seconds whatever `verify_seconds` is. A run cancelled before verification starts finishes the recreate, and the watch then runs in full. The `container_recreated` row carries `interrupted: true`, and when the recreate ends rolled back, `container_update_rolled_back` is written after it; the failure the watch had seen is in `verify_failure`, or `interrupted` when it had seen none. `settled_late: true` marks a failure settled after the cancelled request stopped waiting. A rollback with `verify_failure` `interrupted` does not start a rollback hold: the next run deploys the same digest again. Any other `verify_failure` starts the [hold](Operations-Automation-Container-Updater-Holds-and-Cleanup#refusals-and-holds).
+A rollback that fails is recorded with result `failure` and starts the same hold ([Failed rollback](Operations-Automation-Container-Updater-Holds-and-Cleanup#failed-rollback)).
+
+A run cancelled while a container is verified stops the watch at once and rolls the container back, which takes seconds whatever `verify_seconds` is. A run cancelled before verification starts finishes the recreate, and the watch then runs in full. The `container_recreated` row carries `interrupted: true`, and when the recreate ends rolled back, or the rollback fails, it precedes `container_update_rolled_back`; the failure the watch had seen is in `verify_failure`, or `interrupted` when it had seen none. `settled_late: true` marks a failure settled after the request stopped waiting. A rollback with `verify_failure` `interrupted` does not start a rollback hold: the next run deploys the same digest again. Any other starts the [hold](Operations-Automation-Container-Updater-Holds-and-Cleanup#refusals-and-holds).
 
 ## Compose stacks
 
@@ -159,7 +161,7 @@ When no condition skips the stack:
 |---|---|
 | Never | Removes orphans, uses a new file, uses new variables |
 | Locks | The stack. An action running on a project container makes the stack `busy` |
-| Row | `stack_redeployed`, with `trigger: update` and `references_updated` |
+| Row | `stack_redeployed`, with `trigger: update`, `references_updated` and `updated_references` |
 | A refused reference | `image_update_refused` is written for the stack. The other references are still pulled and the stack is redeployed. The stack fails when the refusal is all there is |
 | A redeploy refused for its credentials | A reference the redeploy has to pull has a bound set that cannot be used (`credential_unavailable`). `image_update_refused` is written, the run fails with that reason, and the refusal is held |
 | A failed redeploy | The stack's status is `error` and the row records the failure. The stack is not rolled back. It is not held, except when the reason is `restricted`, `refused_construct` or `invalid` |
@@ -207,7 +209,7 @@ Keys appear when above zero, except `mode`. At most 24 keys are kept; skip reaso
 | `rolled_back` | Containers restored after a failed verification, and Swarm services rolled back |
 | `joiners_recreated`, `joiners_restarted` | Containers that joined a recreated container and were recreated on the new one or restarted |
 | `joiners_omitted` | Joiners the chain limit left out |
-| `rollback_failed` | Swarm services whose rollback was refused or failed |
+| `rollback_failed` | Containers whose original could not be restored, and Swarm services whose rollback was refused or failed |
 | `refused` | Refusal rows written |
 | `refreshed` | Swarm services whose stored registry credential was renewed. A dry run has `would_refresh` and `would_refresh_count` instead |
 | `pruned` | Replaced images removed. Present only when `prune_replaced` is on |
@@ -247,55 +249,12 @@ Skip counts:
 
 A dry run applies holds. A report run ignores them.
 
-## Updates column
-
-| Automation | Cell |
-|---|---|
-| Not an updater automation | `—` |
-| No real run yet | `Not run yet` |
-| Last run in update mode | `N updated`, a badge `N rolled back` when above zero, `N credentials renewed` when above zero, a badge `N unknown` when above zero |
-| Last run in report mode | `N updates available`, or `None available`; a badge `N unknown` when above zero |
-| Last run recorded no mode | `No result` |
-
-## Confirmations for update mode
-
-The enable and Run now confirmations of a `container-updater` automation list what the target matches at that time. They change nothing.
-
-| Item | Content |
-|---|---|
-| `Matches now` | The containers the viewer can read, by name, at most 20, then `and N more.` Under a container or labels target, only running containers that are neither Swarm-managed nor part of a Compose project |
-| Stack and service targets | A Compose stack: its name and container count, such as `3 containers`. A Swarm stack: its name and the number of services the viewer can read, such as `3 services`. A Swarm service: its name and `N replicas` or `global` |
-| Hidden objects | Not listed and not counted. A stack or service the viewer cannot read, or that does not exist, lists nothing |
-| Compose-managed container | A container target that names one adds `Not acted on: <name> is managed by the Compose project <project>`, one entry per container, separated by `; ` |
-| Nothing matches | `Nothing matches the target now. Anything that matches later is included.` |
-| Host unreachable | `The matching targets could not be listed.` and the host failure message. Enabling and running stay available |
-
-Report mode reads: `Each run compares the images of the target with their registries and reports the ones that have a newer version. It pulls nothing and changes no container.`
-
-Update mode adds to `What changes`:
-
-| Target | Line |
-|---|---|
-| Container, labels | Matching containers are recreated from their own configuration with the newer image; containers that match later are included. |
-| Container, labels | A container that fails verification is restored to its previous image. |
-| Compose stack | The stack is redeployed from its deployed file; only containers whose image changed are recreated; a failed redeploy is not rolled back. |
-| Container, Compose stack | Nothing is removed except the container each update replaces. Old images are kept. |
-| Swarm service | The service is updated in place by the rolling update its own update settings define. Swarm replaces its tasks across the nodes. |
-| Swarm service | An update that pauses or leaves fewer tasks running is rolled back to the service's previous configuration. |
-| Swarm service | A service bound to an Amazon ECR credential set has its stored registry credential renewed every 6 hours without replacing tasks. |
-| Swarm stack | The stack is redeployed from its deployed file; only services whose image changed are updated. A redeploy that would create or remove anything, or overwrite an edit made on a service page, is refused. A redeploy is not rolled back. |
-| Swarm service, Swarm stack | Nothing is removed. Images stay on the nodes. |
-
-- With `prune_replaced` on, the line `Nothing is removed except the container each update replaces. Old images are kept.` is replaced by `Each image an update replaces is removed N hours after the update, and only if no container uses it, it carries no tag, no other image depends on it and no Swarm service names it. A removal is never forced.` followed by `Nothing else is removed except the container each update replaces.`
-- A stack target whose kind is not known, such as a name that does not exist yet, shows the Compose lines, then: `If the name is a Swarm stack instead, it is redeployed from its deployed file; only services whose image changed are updated. A redeploy that would create or remove anything, or overwrite an edit made on a service page, is refused. A redeploy is not rolled back. Nothing is removed and images stay on the nodes.`
-- The kind of a stack is read from the stored stack, behind the viewer's read access.
-- The Run now confirmation of an automation in update mode offers `Dry run instead`. The enable confirmation offers `Dry run first`. The help beside `Dry run instead` names the target: a service lists which services would be updated and which credentials renewed; a Swarm stack reports whether it would be redeployed.
-
 ## Subpages
 
 | Page | Content |
 |---|---|
 | [Swarm services and stacks](Operations-Automation-Container-Updater-Swarm) | Swarm detection, service updates, stack redeploys, credential renewal |
+| [Confirmations](Operations-Automation-Container-Updater-Confirmations) | The `Updates` column and the confirmations of update mode |
 | [Holds and cleanup](Operations-Automation-Container-Updater-Holds-and-Cleanup) | Refusals, holds, removal of replaced images |
 
 ## See also

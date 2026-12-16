@@ -382,7 +382,7 @@ class ContainerCreateService(ProvisioningBase):
                 },
             )
             run.start_failed = True
-            audit.detail["start_failed"] = True
+            audit.detail.update(start_failed=True, start_failure=step_kind(error))
         else:
             run.started = True
             audit.detail["started"] = True

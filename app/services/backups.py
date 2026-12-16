@@ -251,5 +251,7 @@ class BackupService:
                     error=failure.message,
                 )
         except Exception as error:
-            logger.error("backup_record_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "backup_record_write_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             return None

@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from app.auth.dependencies import require_administrator_or_not_found
 from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
+from app.notifications.catalogue import CATALOGUE
 from app.services.assembly import NotificationAdmin
 from app.services.notifications import (
     KINDS,
@@ -64,6 +65,7 @@ class FormState:
 
     name: str = ""
     is_enabled: bool = True
+    include_output: bool = True
     values: Mapping[str, str] = field(default_factory=dict)
     clear: frozenset[str] = frozenset()
 
@@ -77,7 +79,12 @@ class ChannelTestResult:
 
 
 def _state_of(channel: ChannelView) -> FormState:
-    return FormState(name=channel.name, is_enabled=channel.is_enabled, values=channel.values)
+    return FormState(
+        name=channel.name,
+        is_enabled=channel.is_enabled,
+        include_output=channel.include_output,
+        values=channel.values,
+    )
 
 
 def _page(
@@ -107,15 +114,23 @@ async def _read_form(request: Request, spec: KindSpec) -> tuple[ChannelInput, Fo
             clear.add(item.name)
     name = text("name", NAME_FIELD_MAX)
     enabled = text("is_enabled", 2) == "on"
+    output = text("include_output", 2) == "on"
     form = ChannelInput(
         name=name,
         kind=spec.kind,
         is_enabled=enabled,
+        include_output=output,
         values=values,
         secrets=secrets,
         clear=frozenset(clear),
     )
-    state = FormState(name=name, is_enabled=enabled, values=values, clear=frozenset(clear))
+    state = FormState(
+        name=name,
+        is_enabled=enabled,
+        include_output=output,
+        values=values,
+        clear=frozenset(clear),
+    )
     return form, state, text("expected_updated_at", EXPECTED_MAX)
 
 
@@ -178,10 +193,19 @@ async def _detail_page(
     channel_id: int,
     *,
     test: ChannelTestResult | None = None,
+    sample: str = "",
 ) -> Response:
     channel = await services.get(actor, channel_id, open_masks=True)
     return _page(
-        request, DETAIL_TEMPLATE, {"channel": channel, "spec": KINDS[channel.kind], "test": test}
+        request,
+        DETAIL_TEMPLATE,
+        {
+            "channel": channel,
+            "spec": KINDS[channel.kind],
+            "test": test,
+            "samples": [(row.key, row.label) for row in CATALOGUE],
+            "sample": sample,
+        },
     )
 
 
@@ -342,13 +366,14 @@ async def test_channel(
     services: NotificationAdmin,
     actor: NotificationAdministrator,
     channel_id: PathId,
+    sample: Annotated[str, Form(max_length=NAME_FIELD_MAX)] = "",
 ) -> Response:
-    """Send one fixed message through the saved channel.
+    """Send one fixed message through the saved channel, or a sample of one event type.
 
     htmx receives the result as a fragment, a browser the channel page.
     """
     try:
-        await services.test(actor, channel_id)
+        await services.test(actor, channel_id, sample=sample)
         result = ChannelTestResult(True, "The test message was accepted by the receiver.")
     except ValidationFailed as invalid:
         result = ChannelTestResult(False, next(iter(invalid.fields.values()), "The test failed."))
@@ -356,7 +381,7 @@ async def test_channel(
         return no_store(
             render_fragment(request, TEST_TEMPLATE, "channel_test_result", result=result)
         )
-    return await _detail_page(request, services, actor, channel_id, test=result)
+    return await _detail_page(request, services, actor, channel_id, test=result, sample=sample)
 
 
 @router.get(

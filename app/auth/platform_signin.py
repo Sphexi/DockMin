@@ -358,7 +358,12 @@ class PlatformLogin:
                     target_type="user",
                     target_id=str(user.id),
                     result="success",
-                    detail={"role": "standard", "method": JWT_METHOD, "address": remote_address},
+                    detail={
+                        "name": username,
+                        "role": "standard",
+                        "method": JWT_METHOD,
+                        "address": remote_address,
+                    },
                     category="user_action",
                 )
         except DuplicateError:

@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from app.auth.principal import Principal
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.registry_access import RegistryAccessRepository
+from app.logging import JsonFormatter
 from app.registry_client.ecr import DerivedSecretSource
 from app.registry_client.errors import TokenExchangeKind
 from app.registry_client.providers import PROVIDERS
@@ -398,7 +399,8 @@ async def test_an_exchange_that_crashes_is_unavailable_and_the_message_is_produc
     with pytest.raises(CredentialSetUnavailable) as unavailable:
         await resolve(registry_rig, credential_id)
 
-    logs = " ".join(f"{r.getMessage()} {r.__dict__!r}" for r in caplog.records)
+    logs = " ".join(JsonFormatter().format(record) for record in caplog.records)
+    assert "(message withheld)" in logs
     assert SECRET not in str(unavailable.value) + logs
 
 

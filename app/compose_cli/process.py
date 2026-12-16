@@ -123,7 +123,7 @@ async def uninterrupted(work: Awaitable[None], *, event: str = "compose_cleanup_
         except Exception:
             break
     if not task.cancelled() and (failure := task.exception()) is not None:
-        logger.error(event, extra={"error": type(failure).__name__})
+        logger.error(event, extra={"error": type(failure).__name__}, exc_info=failure)
     if interrupted:
         raise asyncio.CancelledError
 
@@ -321,7 +321,9 @@ class _Collector:
         try:
             self._on_event(event)
         except Exception as exc:
-            logger.warning("compose_event_callback_failed", extra={"error": type(exc).__name__})
+            logger.warning(
+                "compose_event_callback_failed", extra={"error": type(exc).__name__}, exc_info=exc
+            )
             self._on_event = None
 
     def _scrubbed(self, value: str | None) -> str | None:

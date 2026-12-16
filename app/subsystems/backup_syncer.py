@@ -409,6 +409,7 @@ class BackupSyncer(Subsystem):
             return
         names, truncated = _reported_names(result.folder, result.deleted)
         detail: dict[str, DetailValue] = {
+            "target_name": progress.target_name,
             "folder_path": result.folder,
             "retention_count": result.retention,
             "deleted": len(result.deleted),
@@ -497,7 +498,9 @@ class BackupSyncer(Subsystem):
                     error=stopped.message,
                 )
         except Exception as error:
-            logger.error("backup_record_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "backup_record_write_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
     def _result(self, progress: _Progress) -> RunResult:
         pruned = progress.pruned

@@ -901,7 +901,9 @@ class TerminalBridge:
         failure = task.exception()
         if failure is None:
             return task.result()
-        logger.warning("terminal_task_failed", extra={"error": type(failure).__name__})
+        logger.warning(
+            "terminal_task_failed", extra={"error": type(failure).__name__}, exc_info=failure
+        )
         return TerminalEnd("engine_error", None, CLOSE_ERROR)
 
     @staticmethod
@@ -1022,7 +1024,9 @@ class TerminalBridge:
             except Exception as error:
                 self._activity_seen = self._activity_seen or touch
                 failures += 1
-                logger.warning("terminal_recheck_failed", extra={"error": type(error).__name__})
+                logger.warning(
+                    "terminal_recheck_failed", extra={"error": type(error).__name__}, exc_info=error
+                )
                 if failures >= self._limits.recheck_failures:
                     return TerminalEnd("access_unverified", None, CLOSE_ACCESS_ENDED)
                 continue
@@ -1097,7 +1101,9 @@ class TerminalBridge:
             async with asyncio.timeout(CONCLUDE_SECONDS):
                 await self._signal_exec(plan, plan.reader.pid)
         except Exception as error:
-            logger.warning("terminal_hangup_failed", extra={"error": type(error).__name__})
+            logger.warning(
+                "terminal_hangup_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             return info
         return await self._settled_exec(self._exec_id)
 
@@ -1635,6 +1641,7 @@ class TerminalService:
                     "session": session_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
     async def _evaluate(
@@ -1920,6 +1927,7 @@ class TerminalService:
                     "session": str(audit.detail.get("session", "")),
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
 

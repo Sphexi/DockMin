@@ -168,6 +168,7 @@ class Box:
     labels: dict[str, str] = field(default_factory=dict)
     image: str = "nginx:1"
     health: str | None = None
+    health_log: list[dict[str, Any]] = field(default_factory=list)
     cmd: list[str] = field(default_factory=lambda: ["run"])
     entrypoint: list[str] = field(default_factory=list)
     env: list[str] = field(default_factory=list)
@@ -227,6 +228,7 @@ class Box:
             state["Health"] = {
                 "Status": self.health,
                 "FailingStreak": 3 if self.health == "unhealthy" else 0,
+                "Log": self.health_log,
             }
         published = {
             f"{port['PrivatePort']}/{port['Type']}": [

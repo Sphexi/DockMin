@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Final, Literal, TypedDict
+from typing import Annotated, Final, Literal, NotRequired, TypedDict
 
 from pydantic import Field
 
@@ -86,6 +86,17 @@ class ActivityRecord(TypedDict):
             )
         ),
     ]
+    summary: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description=(
+                    "The event as one plain sentence, for people. Its wording may change; "
+                    "read the other fields to act on an event. Absent from older files."
+                )
+            ),
+        ]
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +159,7 @@ def _record(row: ExportRow) -> ActivityRecord:
         "reason": _string(detail.get("reason")),
         "message": _string(detail.get("message")),
         "detail": dict(sorted(detail.items())) or None,
+        "summary": row.summary,
     }
 
 

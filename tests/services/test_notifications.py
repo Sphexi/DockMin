@@ -7,6 +7,7 @@ import json
 import shutil
 import ssl
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -232,12 +233,12 @@ def check_webhook(received: Any) -> None:
 def check_ntfy(received: Any) -> None:
     assert received.target == "/alerts"
     assert received.headers["authorization"] == f"Bearer {TOKEN}"
-    assert received.headers["title"] == "dockmin: Test notification"
+    assert received.headers["title"] == "dockmin: Test notification: chat"
 
 
 def check_gotify(received: Any) -> None:
     assert received.target == "/message" and received.headers["x-gotify-key"] == TOKEN
-    assert received.json()["title"] == "dockmin: Test notification"
+    assert received.json()["title"] == "dockmin: Test notification: chat"
 
 
 def check_discord(received: Any) -> None:
@@ -247,7 +248,7 @@ def check_discord(received: Any) -> None:
 
 def check_slack(received: Any) -> None:
     assert received.target.startswith("/slack/")
-    assert received.json()["text"] == "dockmin: Test notification"
+    assert received.json()["text"] == "dockmin: Test notification: chat"
 
 
 def check_teams(received: Any) -> None:
@@ -299,8 +300,82 @@ async def test_testing_a_saved_email_channel_sends_a_message_over_the_chosen_sec
     [mail] = sink.messages
     assert (mail.encrypted, mail.authenticated_as) == (True, SMTP_USER)
     assert mail.recipients == ("ops@example.test", "dev@example.test")
-    assert mail.parsed()["Subject"] == "dockmin: Test notification"
+    assert mail.parsed()["Subject"] == "dockmin: Test notification: chat"
     assert ADMIN.username in mail.parsed().get_payload()
+
+
+def recording(sent: list[httpx.Request]) -> httpx.MockTransport:
+    def receive(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return accepted(request)
+
+    return httpx.MockTransport(receive)
+
+
+async def test_a_sample_of_every_event_type_is_sent_under_a_title_that_says_it_is_a_test(
+    harness: Harness,
+) -> None:
+    sent: list[httpx.Request] = []
+    channel_id = await harness.call(
+        "create", ADMIN, ChannelInput("chat", "slack", secrets={"webhook_url": SecretStr(HOOK)})
+    )
+
+    outcomes = [
+        await harness.outcome("test", ADMIN, channel_id, sample=row.key, transport=recording(sent))
+        for row in CATALOGUE
+    ]
+
+    titles = [json.loads(request.content)["text"] for request in sent]
+    recorded = [row["detail"]["sample"] for row in harness.events("notification_channel_tested")]
+    assert outcomes == ["ok"] * len(CATALOGUE)
+    assert [title for title in titles if not title.startswith("dockmin: Test: ")] == []
+    assert len(titles) == len(CATALOGUE) and recorded == [row.key for row in CATALOGUE]
+
+
+@pytest.mark.parametrize("include_output", [True, False])
+async def test_a_sample_shows_its_output_only_on_a_channel_that_includes_it(
+    harness: Harness, include_output: bool
+) -> None:
+    sent: list[httpx.Request] = []
+    channel_id = await harness.call(
+        "create", ADMIN, replace(webhook(), include_output=include_output)
+    )
+
+    await harness.call(
+        "test", ADMIN, channel_id, sample="container_unhealthy", transport=recording(sent)
+    )
+
+    [event] = json.loads(sent[0].content)["events"]
+    assert (event["output"] is not None) is include_output
+
+
+async def test_a_sample_of_an_unknown_event_type_is_refused_and_nothing_is_sent(
+    harness: Harness,
+) -> None:
+    sent: list[httpx.Request] = []
+    channel_id = await harness.call("create", ADMIN, webhook())
+
+    outcome = await harness.outcome(
+        "test", ADMIN, channel_id, sample="bogus", transport=recording(sent)
+    )
+
+    [row] = harness.events("notification_channel_tested")
+    assert outcome == {"test": "Choose an event type from the list."}
+    assert (row["result"], row["detail"]["reason"]) == ("failure", "unknown_sample")
+    assert "sample" not in row["detail"] and sent == []
+
+
+async def test_changing_only_the_output_switch_is_saved_and_recorded_as_changed(
+    harness: Harness,
+) -> None:
+    channel_id = await harness.call("create", ADMIN, webhook())
+
+    outcome = await harness.edit(channel_id, replace(webhook(), include_output=True))
+
+    [event] = harness.events("notification_channel_updated")
+    view = await harness.call("get", ADMIN, channel_id)
+    assert outcome == "ok" and view.include_output is True
+    assert event["detail"]["changed"] == "include_output"
 
 
 async def test_a_test_the_receiver_refuses_is_reported_in_product_words_and_recorded(
@@ -339,6 +414,7 @@ async def test_creating_a_channel_seals_every_secret_and_records_only_their_name
         "name": "chat",
         "kind": "webhook",
         "is_enabled": True,
+        "include_output": False,
         "secrets": "header_value, hmac_key",
     }
 

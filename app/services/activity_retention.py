@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from app.db.engine import Database
-from app.db.repositories.activity_event import ActivityEventRepository
+from app.db.repositories.activity_event import ActivityEventRepository, ActivityFilter
 from app.db.repositories.clocked import Clock, format_timestamp
 from app.logging import get_logger
 from app.scheduler.housekeeping import HOUSEKEEPING_INTERVAL
@@ -16,6 +16,7 @@ logger = get_logger(__name__)
 PRUNER: Final = "activity-log-pruner"
 PRUNED_ACTION: Final = "activity_log_pruned"
 PRUNED_TARGET_TYPE: Final = "activity_log"
+ANCHOR_LIMIT_REASON: Final = "anchor_limit"
 BATCH_ROWS: Final = 2_000
 BATCHES_PER_PASS: Final = 20
 SCAN_ROWS: Final = 10_000
@@ -59,11 +60,12 @@ class ActivityRetention:
                 )
                 return RetentionResult(removed=0)
             self._accepted_cutoff = moment
+            recorder = ActivityRecorder(db, self._clock)
             anchors = await events.retention_anchors(cutoff, limit=MAX_ANCHORS + 1)
             if len(anchors) > MAX_ANCHORS:
                 logger.warning("retention_anchor_limit", extra={"limit": MAX_ANCHORS})
+                await self._record_anchor_limit(events, recorder, cutoff)
                 return RetentionResult(removed=0)
-            recorder = ActivityRecorder(db, self._clock)
             resume: tuple[str, int] | None = None
             for _ in range(BATCHES_PER_PASS):
                 async with db.transaction():
@@ -119,3 +121,19 @@ class ActivityRetention:
         if removed:
             logger.info("activity_retention_pass", extra={"removed": removed, "batches": batches})
         return RetentionResult(removed=removed)
+
+    async def _record_anchor_limit(
+        self, events: ActivityEventRepository, recorder: ActivityRecorder, cutoff: str
+    ) -> None:
+        """Record the refusal once, not on every pass: the pruner's own rows are never removed."""
+        newest = await events.page(ActivityFilter(actor_subsystem=PRUNER), limit=1)
+        if newest.items and (newest.items[0].detail or {}).get("reason") == ANCHOR_LIMIT_REASON:
+            return
+        await recorder.record_failure(
+            SubsystemActor(PRUNER, None),
+            action=PRUNED_ACTION,
+            target_type=PRUNED_TARGET_TYPE,
+            reason=ANCHOR_LIMIT_REASON,
+            message="Nothing was removed: too many events are kept for automations.",
+            detail={"retention_days": self._days, "cutoff": cutoff, "anchor_limit": MAX_ANCHORS},
+        )

@@ -377,7 +377,11 @@ class SelfIdentityResolver:
         try:
             return (await self.resolve()).incomplete
         except Exception as error:
-            logger.warning("self_identity_resolution_failed", extra={"error": type(error).__name__})
+            logger.warning(
+                "self_identity_resolution_failed",
+                extra={"error": type(error).__name__},
+                exc_info=error,
+            )
             return True
 
     async def _pause(self, seconds: float) -> bool:
@@ -401,7 +405,9 @@ class SelfIdentityResolver:
                 *(self._ask(ref, candidate.container_id) for ref in refs)
             )
         except Exception as error:
-            logger.warning("self_identity_probe_failed", extra={"error": type(error).__name__})
+            logger.warning(
+                "self_identity_probe_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             if previous is not None:
                 return replace(previous, listing_failed=True)
             return SelfIdentity(candidate.container_id, candidate.source, listing_failed=True)
@@ -428,6 +434,7 @@ class SelfIdentityResolver:
             logger.debug(
                 "self_identity_environment_unreadable",
                 extra={"environment_id": ref.environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return "unreadable"
         if facts is None or facts.container_id != container_id:

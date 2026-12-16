@@ -363,6 +363,7 @@ class VolumeBackfillService:
             logger.warning(
                 "volume_backfill_item_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return item("failed", _MESSAGES["failed"])
         return item(status, _MESSAGES[status].format(owner=owner.username))

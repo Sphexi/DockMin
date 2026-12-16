@@ -41,6 +41,7 @@ Target type `container`, the full container id as the target id, in the containe
 
 | Detail key | Value |
 |---|---|
+| `name` | The container's name |
 | `environment` | The number of environment variables |
 | `secret_values` | The number of environment variables marked secret, counting every row of a repeated name |
 | `secrets` | `sealed`, `omitted`, or `none` when no variable was marked |
@@ -51,11 +52,10 @@ Target type `container`, the full container id as the target id, in the containe
 | `running` | `true` when the container is running, paused or restarting |
 | `volumes_copied` | The number of volumes whose data was written completely |
 
-- On a failed `container_export_started`, the counts are present once the container, its networks and its volumes were checked. A failure row before that holds `format_version`.
+- On a failed `container_export_started`, the name and the counts are present once the container, its networks and its volumes were checked. A failure row before that holds `format_version`.
 - `container_export_started` reasons: `self_protected`, `export_busy`, `object_busy`, `changed_since_review`, `plugin_driver`, `volume_gone`, `container_gone`, `helper_image_missing`, `network_unreadable`, `not_representable`, `too_large`. A refused passphrase, a marked name that is not a variable and a chosen volume that is not mounted record `ValidationFailed`.
 - `container_exported` reasons: `interrupted` (the client left or the request was cancelled), `malformed_stream`, `unreadable`, `helper_refused`, `helper_image_missing`, `unreachable`, `not_found`, `conflict`, `outcome_unknown`, `engine_error`.
 - No row is written for a container that does not exist or is not visible, an id that is not a full container id, a host failure met on the first read of the container, or a request refused by the page's own checks (the secret choice, the two passphrases).
-- A row holds no container name.
 
 ## Container import
 

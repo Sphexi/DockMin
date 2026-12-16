@@ -134,6 +134,7 @@ class HealthEventConsumer:
             logger.warning(
                 "engine_events_health_expedite_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
 
     def _forget_stale(self, now: datetime) -> None:

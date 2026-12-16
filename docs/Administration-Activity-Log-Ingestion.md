@@ -22,6 +22,7 @@ Field tables are in [Log format](Reference-Log-Format).
 - Object keys: [Object key](Administration-Activity-Retention-and-Export#object-key).
 - One JSON object per event. The key order and types are in [Log format](Reference-Log-Format#activity-event-record).
 - `id` identifies a row and is never reused. A row received twice has the same `id`.
+- `summary` is the event as one sentence, for people. Its wording may change; match on `action`, `result` and `detail`.
 - `occurred_at` is UTC to the second. Order rows by `id` within one dockmin instance.
 - `actor_username` and `environment_name` are the names at the time of the export. `detail` is a flat object with secrets already redacted.
 
@@ -44,6 +45,8 @@ Field tables are in [Log format](Reference-Log-Format).
 | Destination | The standard output of the dockmin container. Where it goes from there is decided by the logging driver of the Docker host |
 | Format | One JSON object per line ([Log format](Reference-Log-Format#application-log-lines)) |
 | Sign-in lines | `login_succeeded`, `login_failed`, `login_refused`, `logout_succeeded` |
+| Subsystem events | One `activity_recorded` line for each activity row a subsystem writes, with the summary and without command output ([Log events](Reference-Log-Format-Events#activity-and-object-storage)) |
+| Unexpected errors | Carry `exception`: the frames, the causes and a redacted message ([Unexpected errors](Reference-Log-Format#unexpected-errors)) |
 | Access log | `http_request`, `websocket_connection`. Off by default: `DOCKMIN_ACCESS_LOG`, and `DOCKMIN_LOG_LEVEL` at `INFO` or lower ([Access records](#access-records)) |
 | Start | `application_started` carries `version`, `revision`, `instance_name` and the effective listeners |
 
@@ -101,7 +104,7 @@ Written with `DOCKMIN_ACCESS_LOG` set to `true`, on the logger `dockmin.access` 
 | Source | Handling |
 |---|---|
 | dockmin's own lines | Secrets are replaced with `[REDACTED]` before the line is written: values of fields with names such as password, token, secret or key, bearer tokens, passwords in URLs, webhook tokens, private keys and the encryption key |
-| Activity rows | Secrets in `detail` are redacted before the row is stored |
+| Activity rows | Secrets in `detail` are redacted before the row is stored. Health check output and Docker's start error are text of the workload and can hold a secret in a form dockmin does not recognise |
 | Container and service lines | Not scrubbed. They are shipped as the container wrote them |
 
 - A secret that a container prints is in the downloaded file and in the bucket.

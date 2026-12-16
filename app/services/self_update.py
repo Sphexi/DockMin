@@ -68,6 +68,7 @@ UPDATE_DIRECTORY: Final = "update"
 PLAN_FILE: Final = "plan.json"
 RESULT_FILE: Final = "result.json"
 RECORDED_FILE: Final = "recorded"
+DATABASE_COPY_DIRECTORY: Final = "db-before"
 SCHEMA_VERSION: Final = 1
 OUTCOME_SETTING: Final = "instance_update_outcome"
 PREVIOUS_SUFFIX: Final = "-previous"
@@ -136,6 +137,8 @@ type UpdatePhase = Literal[
     "finished",
 ]
 type ResultOutcome = Literal["succeeded", "rolled_back", "rollback_failed", "not_started"]
+type OutcomeLabel = ResultOutcome | Literal["unknown"]
+type LostReason = Literal["helper_lost", "helper_not_started", "result_unreadable"]
 
 UPDATE_REFUSALS: Final[Mapping[UpdateRefusal, str]] = {
     "not_containerised": (
@@ -209,6 +212,9 @@ _FAILURE_TEXT: Final[Mapping[str, str]] = {
     "previous_exists": "A container for the previous version already existed.",
     "locked": "Another update already holds the update lock.",
     "helper_lost": "The update helper stopped before it reported a result.",
+    "helper_not_started": (
+        "dockmin stopped before the update helper was started. dockmin was not changed."
+    ),
     "result_unreadable": "The update helper's result could not be read.",
     "image_changed": "The pulled image was no longer the planned one.",
     "plan_invalid": "The update plan could not be read.",
@@ -403,7 +409,7 @@ class UpdateProgress:
     phase: UpdatePhase
     reason: str | None = None
     message: str | None = None
-    outcome: ResultOutcome | None = None
+    outcome: OutcomeLabel | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -625,6 +631,8 @@ class _Found:
     result: UpdateResult | None
     result_unreadable: bool
     recorded: _Marker | None
+    helper_possible: bool
+    database_copied: bool
 
 
 def _load(directory: Path) -> _Found:
@@ -652,8 +660,23 @@ def _load(directory: Path) -> _Found:
                 stored.get("keep") is True,
             )
     except (OSError, ValueError, AttributeError):
-        recorded = _Marker(None, False)
-    return _Found(plan, result, unreadable, recorded)
+        recorded = _Marker(None, True)
+    return _Found(
+        plan,
+        result,
+        unreadable,
+        recorded,
+        # The plan is written before the helper is created, so without one no helper ever ran.
+        helper_possible=any(
+            os.path.lexists(directory / name) for name in (PLAN_FILE, DATABASE_COPY_DIRECTORY)
+        ),
+        database_copied=database_copied(directory),
+    )
+
+
+def database_copied(directory: Path) -> bool:
+    """Report whether the update's directory holds a copy of the database file; blocks."""
+    return (directory / DATABASE_COPY_DIRECTORY / DB_FILENAME).is_file()
 
 
 def _write_marker(directory: Path, event_id: int | None, *, keep: bool) -> None:
@@ -695,7 +718,7 @@ def _stored_excerpt(lines: Sequence[str]) -> list[str]:
 class _Outcome:
     """How an update ended, from the helper's result or from the helper's absence."""
 
-    label: ResultOutcome
+    label: OutcomeLabel
     reason: str | None
     cause: str | None
     message: str
@@ -712,6 +735,8 @@ class _Outcome:
                 return "instance_update_rolled_back"
             case "not_started":
                 return "instance_update_abandoned"
+            case "unknown":
+                return "instance_update_lost"
 
     @property
     def failed(self) -> bool:
@@ -720,7 +745,7 @@ class _Outcome:
     @property
     def keeps_files(self) -> bool:
         # The database copy is the only recovery point when the helper's result is unknown.
-        return self.label == "rollback_failed" or self.reason == "result_unreadable"
+        return self.label in ("rollback_failed", "unknown") or self.reason == "result_unreadable"
 
 
 def _outcome_of(result: UpdateResult) -> _Outcome:
@@ -747,8 +772,9 @@ def _outcome_of(result: UpdateResult) -> _Outcome:
     )
 
 
-def _lost_outcome(reason: str, finished_at: str) -> _Outcome:
-    return _Outcome("not_started", reason, None, _FAILURE_TEXT[reason], finished_at, None, ())
+def _lost_outcome(reason: LostReason, finished_at: str) -> _Outcome:
+    label: OutcomeLabel = "not_started" if reason == "helper_not_started" else "unknown"
+    return _Outcome(label, reason, None, _FAILURE_TEXT[reason], finished_at, None, ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -869,13 +895,16 @@ class UpdateDispatcher:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.error("update_recovery_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "update_recovery_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
-    async def complete(self, update_id: str, *, lost: str | None = None) -> None:
+    async def complete(self, update_id: str, *, lost: Literal["helper_lost"] | None = None) -> None:
         """Record the outcome of a finished update once, then remove its helper and its files.
 
-        `lost` names why there is no result to read: the helper is gone, or its result is
-        unreadable. The plan is deleted as soon as the outcome is recorded.
+        `lost` says there is no result to read because the helper is gone. The plan is deleted as
+        soon as the outcome is recorded. The files and the helper stay when the outcome is
+        unknown or the rollback failed.
         """
         if update_id in self._completing or self._stopping:
             return
@@ -888,6 +917,7 @@ class UpdateDispatcher:
             logger.error(
                 "update_completion_failed",
                 extra={"update_id": update_id, "error": type(error).__name__},
+                exc_info=error,
             )
         finally:
             self._completing.discard(update_id)
@@ -904,7 +934,7 @@ class UpdateDispatcher:
         *,
         reason: str | None = None,
         message: str | None = None,
-        outcome: ResultOutcome | None = None,
+        outcome: OutcomeLabel | None = None,
     ) -> None:
         self._progress.pop(update_id, None)
         self._progress[update_id] = UpdateProgress(update_id, phase, reason, message, outcome)
@@ -930,6 +960,7 @@ class UpdateDispatcher:
                 logger.error(
                     "update_dispatch_failed",
                     extra={"update_id": job.update_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
                 await self._abandon(job, "plan_failed")
                 return
@@ -957,6 +988,7 @@ class UpdateDispatcher:
             logger.warning(
                 "update_pull_failed",
                 extra={"update_id": job.update_id, "error": type(error).__name__},
+                exc_info=error,
             )
             raise _Abandon("pull_failed") from None
         if outcome.digest != digest:
@@ -1047,6 +1079,7 @@ class UpdateDispatcher:
                     "error": type(error).__name__,
                     "reason": error.reason if isinstance(error, UpdateRefused) else None,
                 },
+                exc_info=error,
             )
             raise _Abandon("plan_failed") from None
         return client, own, helper_image_id
@@ -1067,6 +1100,7 @@ class UpdateDispatcher:
             logger.warning(
                 "update_helper_start_failed",
                 extra={"update_id": job.update_id, "error": type(error).__name__},
+                exc_info=error,
             )
             if created is not None and await self._helper_running(client, created):
                 return
@@ -1110,7 +1144,9 @@ class UpdateDispatcher:
                     },
                 )
         except Exception as error:
-            logger.error("update_abandon_unrecorded", extra={"error": type(error).__name__})
+            logger.error(
+                "update_abandon_unrecorded", extra={"error": type(error).__name__}, exc_info=error
+            )
         await asyncio.to_thread(remove_directory, directory)
 
     async def _wait_for_result(self, update_id: str, seconds: float) -> None:
@@ -1160,7 +1196,7 @@ class UpdateDispatcher:
             name if isinstance(name, str) else "",
         )
 
-    async def _complete(self, update_id: str, lost: str | None) -> None:
+    async def _complete(self, update_id: str, lost: Literal["helper_lost"] | None) -> None:
         state = self._app.state
         directory = update_root(state.settings.data_dir) / update_id
         found = await asyncio.to_thread(_load, directory)
@@ -1173,15 +1209,19 @@ class UpdateDispatcher:
             if found.result is not None:
                 outcome = _outcome_of(found.result)
             else:
-                reason = lost or ("result_unreadable" if found.result_unreadable else None)
-                if reason is None:
+                reason: LostReason
+                if found.result_unreadable:
+                    reason = "result_unreadable"
+                elif lost is None:
                     return
+                else:
+                    reason = lost if found.helper_possible else "helper_not_started"
                 outcome = _lost_outcome(reason, format_timestamp(state.auth.clock()))
             who = await self._requester(update_id, found.plan)
             if who is None:
                 logger.error("update_request_unknown", extra={"update_id": update_id})
             else:
-                event_id = await self._record(who, outcome)
+                event_id = await self._record(who, outcome, found.database_copied)
                 await asyncio.to_thread(
                     _write_marker, directory, event_id, keep=outcome.keeps_files
                 )
@@ -1199,13 +1239,15 @@ class UpdateDispatcher:
         if await self._remove_helper(update_id):
             await asyncio.to_thread(remove_directory, directory)
 
-    async def _record(self, who: _Requester, outcome: _Outcome) -> int | None:
+    async def _record(self, who: _Requester, outcome: _Outcome, copied: bool) -> int | None:
         state = self._app.state
         action = outcome.action
         target_id = (
             outcome.new_container_id if outcome.label == "succeeded" else None
         ) or who.container_id
-        leftover = outcome.label == "succeeded" and await self._previous_left(who.container_name)
+        leftover = outcome.label in ("succeeded", "unknown") and await self._previous_left(
+            who.container_name
+        )
         excerpt = list(outcome.excerpt)
         detail: dict[str, DetailValue] = {
             "update_id": who.update_id,
@@ -1221,6 +1263,8 @@ class UpdateDispatcher:
             detail["log_excerpt"] = newest_lines_within(excerpt, MAX_DETAIL_TEXT)
         if leftover:
             detail["previous_container_left"] = True
+        if outcome.label == "unknown":
+            detail["database_copy_kept"] = copied
         document: dict[str, Any] = {
             "update_id": detail["update_id"],
             "outcome": outcome.label,
@@ -1230,6 +1274,7 @@ class UpdateDispatcher:
             "request_event_id": who.request_event_id,
             "event_id": None,
             "previous_container_left": leftover,
+            "container_name": who.container_name,
             "excerpt": _stored_excerpt(_scrubbed(excerpt)),
         }
         async with state.database.session() as db:
@@ -1259,7 +1304,11 @@ class UpdateDispatcher:
                     OUTCOME_SETTING, "json", json.dumps(document, separators=(",", ":"))
                 )
             except Exception as error:
-                logger.warning("update_outcome_link_failed", extra={"error": type(error).__name__})
+                logger.warning(
+                    "update_outcome_link_failed",
+                    extra={"error": type(error).__name__},
+                    exc_info=error,
+                )
             return row.id
 
     async def _home_client(self) -> EngineClient | None:
@@ -1273,7 +1322,9 @@ class UpdateDispatcher:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.warning("update_home_unavailable", extra={"error": type(error).__name__})
+            logger.warning(
+                "update_home_unavailable", extra={"error": type(error).__name__}, exc_info=error
+            )
             return None
 
     def _own_name(self) -> str | None:

@@ -1,5 +1,35 @@
 Messages shown by container actions, the container list, stats, logs, terminals and attach, with their causes and fixes. Messages from the Docker Engine are never shown.
 
+## Why a container turned unhealthy, restarted or exited
+
+Administrators read the reason from the activity log. Standard users do not see the log.
+
+1. Open the container and read `Recent activity` on the `Overview` tab. For a container that is gone, open `Activity` and filter by the environment.
+2. Read the sentence of the event, then select its time to open the [event page](Administration-Activity#event-page).
+3. Read `Detail`, and follow `Linked events` to what came before and after.
+4. Select `Container logs around this time` for the container's own output.
+
+| Event reads | Cause | Next step |
+|---|---|---|
+| `<name> is unhealthy: 3 checks failed in a row, last exit code 1` | The health check command failed | Read `Check output` and `Check command` |
+| `... the last one ran out of time` | The check did not end within its timeout | Compare `Check ran for` with the timeout. Raise the timeout, or find why the service is slow |
+| `... its health check is failing` | No check result could be read. `Check result missing` says why | [Health evidence](Reference-Activity-Events-Host-Changes#health-evidence) |
+| `<name> was restarted by <automation> because it was unhealthy (restart 1 of 3 in 1 hour)` | An automation acted | Open `Before` for the failed check |
+| `<name> was restarted because <owner>, whose network it uses, was restarted` | The containers share a network | Read the events of the owner |
+| `<name> is healthy again after 24 seconds, without a restart` | The check passed again by itself | None. When it repeats, compare the check's interval, timeout and retries with the service's response time |
+| `<name> is still failing and will not be restarted again` | The restart limit is used up | Fix the cause, then [release the container](Operations-Automation-Health-Checker#release) |
+| `<name> stopped unexpectedly after 3 hours: exit code 137, out of memory` | The kernel ended it for memory | Raise the memory limit or reduce use |
+| `<name> stopped unexpectedly`, with another exit code | The process ended by itself | Read `Docker's start error` when present, then the container's log |
+
+| No event | Cause |
+|---|---|
+| The container was stopped, restarted or killed through Docker | Requested stops are not recorded as exits. An action taken in dockmin has its own event |
+| It exited with code `0` | Not recorded |
+| It exited or turned unhealthy more than once in 10 minutes | One event is recorded. The next carries `Repeats not recorded` ([Recording limit](Reference-Activity-Events-Host-Changes#recording-limit)) |
+| dockmin was not watching the host | [Engine events](Reference-Limits-Environments#engine-events) |
+
+To get these events as messages: [Event types](Administration-Notifications-Event-Types#containers-restarted-by-an-automation).
+
 ## Lifecycle action failures
 
 A failure offers `Review again`. An action whose outcome is unknown may have taken effect; check the container list before repeating it.

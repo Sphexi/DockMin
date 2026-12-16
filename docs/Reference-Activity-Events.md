@@ -37,8 +37,8 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 
 | Category | Written for |
 |---|---|
-| `authentication` | Sign-in and sign-out, bootstrap, password changes and resets, session revocation, API token creation and revocation, webhook URL rotation and revocation, lockout clearing, reveal windows opened |
-| `user_action` | A signed-in user changing something |
+| `authentication` | Sign-in and sign-out, bootstrap, password changes and resets, session revocation, API token creation and revocation, webhook URL rotation and revocation, a lockout cleared with the `clear-lockout` command, reveal windows opened |
+| `user_action` | A signed-in user changing something, `Lift the lock` included |
 | `automation` | A subsystem acting. Always a `subsystem` actor |
 
 - A failed sign-in is `login`, result `failure`, actor `anonymous`, target type `user`. The target id is the user's id when the name exists. `detail` holds `address`, `reason`, `method` and, for a password sign-in, the attempted `username` (cut to 128 characters).
@@ -56,9 +56,9 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 | Skipped runs, and successful runs of subsystems with event policy `failures_only` or `none` | The run record is the record ([Jobs](Administration-Jobs)) |
 | Dry runs | A dry run writes no event ([Jobs](Administration-Jobs)) |
 | Environment refreshes | The snapshot refresher writes a row only when an environment's status moves between `reachable` and `unreachable` ([Subsystems](Reference-Subsystems)) |
-| Host-side container changes | Only unrequested non-zero exits, unhealthy turns and recoveries ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)). A stop, restart or kill through the Engine, a start and a destroy write nothing |
+| Host-side container changes | Only unrequested non-zero exits, unhealthy turns and recoveries ([Host-side container changes](Reference-Activity-Events-Host-Changes#host-side-container-changes)). A stop, restart or kill through the Engine, a start and a destroy write nothing |
 | A successful export | `activity-log-exporter` writes a row only on failure |
-| Changes that change nothing | A save, edit, pause, enable or assignment that alters nothing writes no row |
+| Changes that change nothing | A save, edit, pause, enable or assignment that alters nothing writes no row. Exceptions, which always write one: `user_updated` (username and role), `user_enabled`, `user_disabled`, `profile_updated`, `lockout_cleared`, `team_renamed` |
 
 ## Common detail keys
 
@@ -77,10 +77,12 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 | `refused` | Failure rows with reason `restricted` or `restricted_option`: the option ids refused |
 | `rule_id`, `rule_name` | The automation that fired. On any row written by an automation |
 | `trigger` | What started an automation action, such as `update`, `unhealthy` or `schedule` |
+| `cause_event_id` | The id of the event that led to this one. The [event page](Administration-Activity#event-page) links both |
 | `credential_set_id`, `anonymous`, `credential_source` | The registry credential set used by a pull or push (`null` for none), whether it was anonymous, and how the set was decided: `choice`, `binding`, `only_match` or `no_match` |
 | `binding` | The image binding result of a pull: `created`, `rebound`, `kept`, `skipped`, `removed` or `not_recorded` |
 
 - No row holds a secret, a password, a credential, a variable value, file content, a path beneath the data directory, or text from a remote server.
+- Text written by a container or by Docker is on these keys only: `health_output`, `health_command`, `start_error`, `progress` and `log_excerpt`. It is redacted and cut, and only administrators read it.
 
 ## Common failure reasons
 
@@ -111,10 +113,11 @@ A failure of an unexpected kind during an import or export records the name of i
 |---|---|
 | [Usage events](Reference-Activity-Events-Usage) | Environments, adopt everything, images, networks, volumes, sign-in, users, teams and access controls |
 | [Container events](Reference-Activity-Events-Containers) | Lifecycle, create, duplicate, recreate and terminal actions |
+| [Host changes](Reference-Activity-Events-Host-Changes) | Containers that exit, turn unhealthy or recover on a host, and the health check result on a row |
 | [Stack events](Reference-Activity-Events-Stacks) | Compose stacks, Swarm stacks, reveal and dismissal |
 | [Swarm events](Reference-Activity-Events-Swarm) | Swarm services, nodes, configs and secrets |
 | [Export and import events](Reference-Activity-Events-Export-and-Import) | Export and import of containers, volumes and stacks |
-| [Operations events](Reference-Activity-Events-Operations) | Automation, container updater, health checker, host-side container changes, webhooks, templates, jobs |
+| [Operations events](Reference-Activity-Events-Operations) | Automation, container updater, health checker, webhooks, templates, jobs |
 | [Administration events](Reference-Activity-Events-Administration) | Registries, catalogues, object storage, backups, encryption, instance, notifications |
 
 ## See also

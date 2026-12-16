@@ -79,7 +79,7 @@ The containers of an update:
 
 | Container | Name |
 |---|---|
-| The old dockmin | `<name>`, then `<name>-previous` after the rename step of the [sequence](Administration-Instance-Self-Update#sequence) |
+| The old dockmin | `<name>`, then `<name>-previous` after the rename step of the [sequence](Administration-Instance-Self-Update-Helper#sequence) |
 | The new dockmin | `<name>` |
 | The helper | `<name>-updater-<first 8 characters of the update id>` |
 
@@ -113,11 +113,12 @@ The containers of an update:
 |---|---|
 | The database is refused: `This database was written by a newer dockmin` | The replacement started and migrated the database. Restore the backup taken before the update ([Restore](Administration-Backups-Restore)), or the copy in `update/<update id>/db-before/` of the data volume ([Database](Troubleshooting-Startup#database)) |
 | `rollback_failed` | The previous container was not started. Start it as above, once the data volume holds the database as it was before the update. The helper and the update directory stay |
-| `result_unreadable` | The helper's `result.json` could not be read, so what the helper did is not known. The update directory stays. Inspect the containers, as above, to see which one is running and which is stopped |
+| `helper_lost` | The helper stopped without a result, so what it did is not known. The helper and the update directory stay ([After a lost helper](#after-a-lost-helper)) |
+| `result_unreadable` | The helper's `result.json` could not be read, so what the helper did is not known. The helper and the update directory stay. Follow [After a lost helper](#after-a-lost-helper) |
 | An update directory is left | While any directory exists under `update/` in the data volume, updates, restarts, restores and re-encryption are refused. Remove the directory after reading it |
 | `<name>-previous` could not be removed after an update | Remove it with `docker rm <name>-previous` when it is no longer needed |
 
-To clear a left update directory (`rollback_failed` and `result_unreadable` keep `update/<update id>/` with the database copy in `db-before/`):
+To clear a left update directory (`rollback_failed`, `helper_lost` and `result_unreadable` keep `update/<update id>/` with the database copy in `db-before/`):
 
 1. Inspect the containers and the helper's output, as above.
 2. If the database needs the pre-update copy, stop dockmin. Copy the files in `update/<update id>/db-before/` over `dockmin.db`, `dockmin.db-wal` and `dockmin.db-shm` in the data directory. Delete live files the copy lacks.
@@ -126,8 +127,27 @@ To clear a left update directory (`rollback_failed` and `result_unreadable` keep
 
    Result: updates, restarts, restores and re-encryption are accepted again. The next start of dockmin removes the exited helper whose directory is gone.
 
+### After a lost helper
+
+`Latest update` reads `Result unknown`, for the reasons `helper_lost` and `result_unreadable`.
+
+| `docker ps -a` lists | Action |
+|---|---|
+| `<name>` running, no `<name>-previous` | Keep it. Do not restore the copy: it may be incomplete |
+| `<name>` running and `<name>-previous` stopped | Keep `<name>`, or go back: stop and remove `<name>`, restore the copy (step 2 above), then `docker start <name>-previous` |
+| `<name>` stopped, no `<name>-previous` | `docker start <name>`. Do not restore the copy |
+| `<name>-previous` stopped, no `<name>` | Restore the copy, then `docker start <name>-previous` |
+
+Then remove the update directory. With the default data directory:
+
+```bash
+docker exec <name> rm -r /data/update/<update-id>
+```
+
+Result: updates, restarts, restores and re-encryption are accepted again. The Instance page shows this command with the path in use until the directory is gone.
+
 - The update directory of a succeeded, rolled back or otherwise abandoned update is removed by dockmin. It is left otherwise only when its helper could not be removed.
-- The Instance page repeats these names and, for `rollback_failed`, `docker start <name>-previous` and the path `update/<update id>/db-before`.
+- The Instance page repeats these names and, for `rollback_failed`, `helper_lost` and `result_unreadable`, `docker start <name>-previous` and the path `update/<update id>/db-before`.
 
 ## Failure states
 
@@ -143,6 +163,7 @@ To clear a left update directory (`rollback_failed` and `result_unreadable` keep
 | `The update could not be recorded, so it was not started. Try again.` | The activity row or the update directory could not be written | Retry |
 | `Latest update` reads `Not started` | The update was abandoned or refused by the helper | Read the reason. dockmin was not changed |
 | `Latest update` reads `Rolled back` | The new container failed | Read the reason and the log lines. The previous container runs again |
+| `Latest update` reads `Result unknown` | The helper stopped before it reported a result, or its result could not be read | [After a lost helper](#after-a-lost-helper) |
 | `Latest update` reads `Rollback failed`, or the updating page reports the update has not finished | The previous container could not be restored, or the helper has not reported within the give-up time | [Manual recovery](Administration-Instance#manual-recovery) |
 
 ## Related settings

@@ -107,7 +107,7 @@ Receiving an import upload needs the free space in [Import limits](Reference-Lim
 |`DOCKMIN_ACTIVITY_RETENTION_DAYS`|7 to 3650|Retention|Unset or empty keeps every event|
 |Pass|20 batches; per batch 10,000 candidates read and 2,000 removed; 40,000 events a pass|Retention|The next hourly pass continues|
 |Scan|The oldest 200,000 candidates|Retention|When all are kept, a pass removes nothing and logs `retention_scan_exhausted`|
-|Anchors|50,000|Retention|A pass removes nothing and logs `retention_anchor_limit`|
+|Anchors|50,000|Retention|A pass removes nothing, logs `retention_anchor_limit` and records one `activity_log_pruned` failure|
 |Clock jump|A cutoff more than 2 hours past the last accepted cutoff|Retention|Removes nothing and logs `retention_clock_jump` until restart|
 
 ## Notifications
@@ -119,11 +119,11 @@ Receiving an import upload needs the free space in [Import limits](Reference-Lim
 |Event types per channel|64|Notification channel|—|
 |Environments listed per channel|10,000; the page lists 500|Notification channel|—|
 |Events per message|20; 10 for Discord|Notification message|Events beyond the limit stay queued for the next message|
-|Queued, unsent entries per channel and limited type|20, for the 10 limited types|Notification channel|The event is counted and the next message reports `<n> more <label> events not sent`|
+|Queued, unsent entries per channel and limited type|20, for the 13 limited types|Notification channel|The event is counted and the next message reports `<n> more <label> events not sent`|
 |Messages of limited types only, per channel|1 in 60 s; limited types never trigger an immediate send|Notification delivery|The entries wait for a later sender run|
 |Not-sent lines per message|One for each limited type with a count|Notification message|Lines that do not fit are left out|
 |Message body, ntfy|4096 UTF-8 bytes|Notification message|Optional fields, then events from the end, are left out|
-|Embed text, Discord|6000 UTF-16 units in titles, field names and field values; `content` 2000 UTF-16 units|Notification message|The same|
+|Embed text, Discord|6000 UTF-16 units in titles, descriptions, field names and field values; `content` 2000 UTF-16 units|Notification message|The same|
 |Header, Slack|150 characters|Notification message|The title is cut|
 |Section text and fields, Slack|3000 characters; 10 fields|Notification message|Optional fields are left out; the link is left out when it does not fit|
 |Card size, Microsoft Teams|28,000 bytes as JSON, counted as UTF-16|Notification message|Optional fields, then events from the end, are left out|
@@ -133,9 +133,13 @@ Receiving an import upload needs the free space in [Import limits](Reference-Lim
 |Email address|254 characters|Email channel|—|
 |Address|2048 characters|Notification channel|—|
 |Link base URL|512 characters|Notifications|`Enter an absolute http or https address with no query or fragment, up to 512 characters.`|
-|Text field in a message|160 characters|Notification message|—|
+|Text field in a message|160 characters|Notification message|Cut|
+|Title and reason line|120 and 300 characters|Notification message|Cut|
+|Command output in a message|512 characters|Notification message|Only the end is sent|
 |Attempts per entry|3|Notification delivery|—|
-|Messages sent at once|4|Notification delivery|—|
+|Messages sent at once|8, at most 1 for each channel|Notification delivery|—|
+|Messages to one channel in a sender run|5|Notification delivery|The rest go in the next run|
+|Wait of a channel after a failed delivery|120 s, then 480 s|Notification delivery|The channel sends nothing until the wait ends or a change to it is saved|
 
 ## Template catalogues
 

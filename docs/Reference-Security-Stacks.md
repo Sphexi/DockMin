@@ -121,7 +121,7 @@ Compose output:
 |---|---|
 | `reveal_window_opened` | The user, the sign-in method and when the window ends. A refused password is a failure row with its reason |
 | `stack_variable_revealed` | The user, the stack, the variable's name, a random token that identifies the stored value, when the window ends and the reveals left. Never the value, and never the password ([Activity events](Reference-Activity-Events-Stacks#reveal-and-dismissal)) |
-| Notification | The event type `stack_variable_revealed` ([Notifications](Administration-Notifications#event-types)) |
+| Notification | The event type `stack_variable_revealed` ([Notifications](Administration-Notifications-Event-Types#event-types)) |
 
 | Residual | Detail |
 |---|---|

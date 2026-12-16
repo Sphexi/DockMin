@@ -90,6 +90,23 @@ def test_ten_objects_of_which_three_fail_make_a_partial_run_of_seven_and_three()
     assert detail(result) == {"restarted": 7, "failed": 3}
 
 
+def test_names_of_the_objects_acted_on_go_to_the_event_and_never_to_the_run() -> None:
+    built = tally()
+    built.record("done", attempted=True, name="web")
+    built.record("failed", attempted=True, name="db", reason="engine_error")
+    built.record("failed", attempted=False, reason="gone")
+
+    result = built.result(dry_run=False)
+
+    assert dict(result.event_detail) == {
+        "done": 1,
+        "done_names": "web",
+        "failed": 2,
+        "failed_names": "db (engine_error) and 1 more",
+    }
+    assert detail(result) == {"restarted": 1, "failed": 2}
+
+
 def test_detail_holds_counts_only_for_statuses_that_occurred() -> None:
     result = counted("done", "held", "held", "busy", "deferred").result(dry_run=False)
 
@@ -427,19 +444,21 @@ async def test_an_error_from_the_work_fails_the_object_under_a_reason_from_its_c
     assert "private" not in repr(built.result(dry_run=False))
 
 
-async def test_an_unexpected_error_is_logged_by_class_name_only(
+async def test_an_unexpected_error_is_logged_with_its_cause_and_never_stored_with_the_run(
     rig: Rig, logged: Callable[[str], list[dict[str, Any]]]
 ) -> None:
     async with rig.database.session() as db:
         context = await run_context(rig, db)
 
-        await acted(
-            context, Work(context, record=False, raises=RuntimeError("Engine said something"))
-        )
+        built = tally()
+        raised = RuntimeError("Engine said something")
+
+        await acted(context, Work(context, record=False, raises=raised), built=built)
 
     [record] = logged("subsystem_object_failed")
     assert record["error"] == "RuntimeError"
-    assert "Engine said something" not in str(record)
+    assert "Engine said something" in record["exception"]
+    assert "Engine said something" not in repr(built.result(dry_run=False))
 
 
 async def test_work_that_failed_after_writing_its_failure_row_is_counted_as_attempted(

@@ -8,11 +8,12 @@ import pytest
 
 import app.subsystems.container_updater as updater
 from app.registry_client.manifests import ManifestCheckKind
+from app.scheduler.model import RunSkipped
 from app.services.access import ResourceKey
 from app.services.activity import UserActor
 from app.services.image_bindings import BindingPullCredentials, SetCandidates
 from app.services.image_updates import ImageUpdateService
-from app.services.object_locks import LockHolder, ObjectKey
+from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.resource_controls import ControlSpec
 from app.services.swarm_services import SwarmServiceActions
 from app.subsystems.container_updater import ContainerUpdater
@@ -167,6 +168,53 @@ async def test_a_completed_rollout_that_left_the_tasks_down_is_rolled_back(
     assert updated["detail"]["reason"] == "tasks_not_running"
     assert back["detail"]["rollback_reason"] == "tasks_not_running"
     assert swarm_web.image() == OLD_IMAGE
+
+
+@pytest.mark.parametrize(
+    ("raised", "reason"),
+    [
+        pytest.param(RunSkipped("suppressed", "A user acted."), "suppressed", id="suppressed"),
+        pytest.param(
+            ObjectBusy(LockHolder(UserActor(1), "someone", "update")), "object_busy", id="busy"
+        ),
+    ],
+)
+async def test_a_rollback_that_could_not_take_the_service_still_leaves_one_failed_row(
+    swarm_web: Built, monkeypatch: pytest.MonkeyPatch, raised: Exception, reason: str
+) -> None:
+    async def refused(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise raised
+
+    after_update(swarm_web.host, paused)
+    monkeypatch.setattr(SwarmServiceActions, "rollback", refused)
+    rule_id, job = await swarm_web.subject.rule(SERVICE, UPDATE)
+
+    result = await swarm_web.subject.run(job)
+
+    [back] = rows(swarm_web.subject, "service_rolled_back")
+    assert counts(result)["rollback_failed"] == 1
+    assert (back["result"], back["rule_id"], back["detail"]["reason"]) == (
+        "failure",
+        rule_id,
+        reason,
+    )
+    assert back["detail"]["rollback_reason"] == "update_paused"
+    assert back["detail"]["failed_digest"] == digest(2)
+
+
+async def test_a_rollback_docker_refuses_leaves_one_failed_row(swarm_web: Built) -> None:
+    def paused_without_a_previous_spec(host: Any, service: dict[str, Any]) -> None:
+        paused(host, service)
+        service.pop("PreviousSpec", None)
+
+    after_update(swarm_web.host, paused_without_a_previous_spec)
+    _, job = await swarm_web.subject.rule(SERVICE, UPDATE)
+
+    result = await swarm_web.subject.run(job)
+
+    [back] = rows(swarm_web.subject, "service_rolled_back")
+    assert counts(result)["rollback_failed"] == 1
+    assert (back["result"], back["detail"]["reason"]) == ("failure", "no_previous_spec")
 
 
 async def test_the_automated_rollback_names_the_image_it_undoes_and_the_one_it_restores(

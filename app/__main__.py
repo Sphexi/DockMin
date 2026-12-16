@@ -38,7 +38,11 @@ async def clear_lockout(settings: Settings, subject: str) -> int:
                     action=CLEAR_LOCKOUT_ACTION,
                     target_type="user",
                     result="success",
-                    detail={"source": OPERATOR_SOURCE, "subject": subject.strip()[:128]},
+                    detail={
+                        "source": OPERATOR_SOURCE,
+                        "subject": subject.strip()[:128],
+                        "locks_lifted": removed,
+                    },
                 )
     finally:
         await database.aclose()

@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,6 +33,8 @@ SUBSYSTEM = "idx_activity_event_actor_subsystem"
 ACTION = "idx_activity_event_action"
 JOB_RUN = "idx_activity_event_job_run_id"
 REQUEST = "idx_activity_event_request_id"
+STACK = "idx_activity_event_stack"
+STACK_SEARCH = f"USING INDEX {STACK} (environment_id=? AND <expr>=?"
 
 READ_PLANS = [
     pytest.param(ActivityFilter(), OCCURRED_AT, id="no-filter"),
@@ -118,6 +121,11 @@ REQUEST_ID_PLANS = [
     ),
 ]
 CUTOFF = "2030-01-01T00:00:00Z"
+STACK_NARROWINGS = [
+    pytest.param({}, id="every-event"),
+    pytest.param({"actor_type": "user"}, id="actor-type"),
+    pytest.param({"actions": ["stack_started", "stack_stopped"]}, id="actions"),
+]
 RETENTION_RESUMES = [
     pytest.param(None, id="first-batch"),
     pytest.param((CUTOFF, 5), id="later-batch"),
@@ -210,6 +218,48 @@ async def test_a_filter_naming_a_request_id_starts_from_the_request_index(
     assert BARE_SCAN.search(plan) is None
     assert f"USING INDEX {REQUEST} (request_id=?" in plan
     assert criteria.environment_id is not None or "USE TEMP B-TREE" not in plan
+
+
+@pytest.mark.parametrize("narrow", STACK_NARROWINGS)
+async def test_a_stack_panel_reads_the_stack_index_in_order_with_no_sort(
+    plans: sqlite3.Connection, recording: RecordingSession, narrow: dict[str, Any]
+) -> None:
+    await ActivityEventRepository(recording).stack_events(1, "Web", limit=PAGE, **narrow)  # type: ignore[arg-type]
+    [(sql, params)] = recording.queries
+
+    plan = explain(plans, sql, params)
+
+    assert STACK_SEARCH in plan
+    assert "USE TEMP B-TREE" not in plan
+
+
+async def test_the_newest_action_on_a_stack_is_looked_up_in_the_stack_index(
+    plans: sqlite3.Connection, recording: RecordingSession
+) -> None:
+    events = ActivityEventRepository(recording)  # type: ignore[arg-type]
+    await events.latest_user_action(1, "stack", "Web", CUTOFF)
+    await events.latest_lifecycle_action(
+        1, "stack", "Web", CUTOFF, actions=["stack_started", "stack_stopped"], excluding="x"
+    )
+    user, lifecycle = recording.queries
+
+    user_plan = explain(plans, *user)
+    lifecycle_plan = explain(plans, *lifecycle)
+
+    assert STACK_SEARCH in user_plan and "occurred_at>?" in user_plan
+    assert STACK_SEARCH in lifecycle_plan and "occurred_at>?" in lifecycle_plan
+
+
+async def test_the_evidence_that_an_anchor_lapsed_is_looked_up_by_target(
+    plans: sqlite3.Connection, recording: RecordingSession
+) -> None:
+    await ActivityEventRepository(recording).retention_anchors(CUTOFF, limit=PAGE)  # type: ignore[arg-type]
+    [(sql, params)] = recording.queries
+
+    plan = explain(plans, sql, params)
+
+    assert f"SEARCH g USING INDEX {TARGET} (environment_id=? AND target_type=?" in plan
+    assert f"SEARCH g {STACK_SEARCH}" in plan
 
 
 @pytest.mark.parametrize("resume", RETENTION_RESUMES)

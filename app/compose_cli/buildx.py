@@ -449,7 +449,9 @@ class _Sink:
         try:
             self._on_event(event)
         except Exception as exc:
-            logger.warning("buildx_event_callback_failed", extra={"error": type(exc).__name__})
+            logger.warning(
+                "buildx_event_callback_failed", extra={"error": type(exc).__name__}, exc_info=exc
+            )
             self._on_event = None
 
 

@@ -35,6 +35,7 @@ from app.services.activity import (
     environment_argument,
 )
 from app.services.authorisation import Authoriser
+from app.services.container_names import display_name
 from app.services.host_objects import audited_client, failure_reason
 from app.services.object_inspector import (
     EngineObjectInspector,
@@ -442,7 +443,11 @@ class ContainerFilesService:
             audit.refuse()
             raise
         download = secrets.token_hex(8)
-        audit.detail.update(download=download, path=path[:_PATH_DETAIL_LIMIT])
+        audit.detail.update(
+            name=display_name([container.name], container.id),
+            download=download,
+            path=path[:_PATH_DETAIL_LIMIT],
+        )
         try:
             self._refuse_protected(environment_id, container)
         except SelfProtected:
@@ -538,6 +543,7 @@ class ContainerFilesService:
             logger.error(
                 "activity_event_write_failed",
                 extra={"action": FINISHED_ACTION, "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _readable(

@@ -256,6 +256,11 @@ def original_is_back(host: ContainerEngine) -> None:
     assert (host.boxes[OLD].name, host.boxes[OLD].state) == ("web", "running")
 
 
+def turns_unhealthy_on_the_second_poll(number: int, box: Box) -> None:
+    box.health = "starting" if number == 1 else "unhealthy"
+    box.health_log = [{"ExitCode": 1, "Output": "port closed"}]
+
+
 def crashes_on_first_poll(number: int, box: Box) -> None:
     if number == 1:
         box.state = "exited"
@@ -291,6 +296,7 @@ async def test_a_failed_verification_restores_the_original_and_records_why(
     assert detail["rolled_back"] is True
     assert (detail["trigger"], detail["update_reason"]) == ("update", "update_available")
     assert detail["rule_name"]
+    assert error.evidence == {"restart_count": 0, "exit_code": 1}
     assert "Error" not in str(detail)
 
 
@@ -355,18 +361,18 @@ async def test_an_unhealthy_container_fails_at_the_end_of_the_base_window(
     rig: ContainerRig, host: ContainerEngine
 ) -> None:
     seed_recreatable(host, config={"Healthcheck": HEALTH})
-    sleeper = Sleeper(
-        host, lambda number, box: setattr(box, "health", "starting" if number == 1 else "unhealthy")
-    )
+    sleeper = Sleeper(host, turns_unhealthy_on_the_second_poll)
 
     with pytest.raises(RecreateFailed) as failed:
         await recreate(rig, sleeper, VerifyPolicy(4, True))
 
     assert failed.value.verify_failure == "unhealthy"
+    assert failed.value.evidence["health_output"] == "port closed"
     assert sleeper.calls == [POLL, POLL]
     original_is_back(host)
     [row] = await event_rows(rig.db, "container_recreated")
     assert row["detail"]["healthcheck"] is True
+    assert (row["detail"]["health_exit_code"], row["detail"]["health_output"]) == (1, "port closed")
 
 
 async def test_a_healthcheck_still_starting_fails_when_its_own_bound_passes(
@@ -649,7 +655,7 @@ async def test_a_cancel_outside_verification_does_not_call_back(
     assert called.failures == []
 
 
-async def test_a_cancelled_recreate_whose_rollback_fails_does_not_call_back(
+async def test_a_cancelled_recreate_whose_rollback_fails_calls_back_with_what_was_left(
     rig: ContainerRig, host: ContainerEngine
 ) -> None:
     seed_recreatable(host)
@@ -670,7 +676,9 @@ async def test_a_cancelled_recreate_whose_rollback_fails_does_not_call_back(
     [row] = await event_rows(rig.db, "container_recreated")
     assert (row["result"], row["detail"]["interrupted"]) == ("failure", True)
     assert row["detail"]["rollback_failed"] is True
-    assert called.failures == []
+    assert [(f.rolled_back, f.rollback_failed, f.kept_as) for f in called.failures] == [
+        (False, True, row["detail"]["kept_as"])
+    ]
 
 
 async def test_a_rollback_callback_is_refused_without_a_verifying_automated_recreate(

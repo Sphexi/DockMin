@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from app.services.activity import SUBSYSTEMS
 from tests.db.helpers import ACTIVITY_INSERT, CREATED_STAMP, PASSWORD_HASH, activity_row
 
 USER_ID = 7
@@ -17,16 +18,17 @@ INSERT_ENVIRONMENT_HOST = (
     "INSERT INTO environment (name, connection_kind, socket_path, engine_host_name, created_at, "
     "updated_at) VALUES ('local', 'unix_socket', '/var/run/docker.sock', ?, ?, ?)"
 )
-PERMITTED_SUBSYSTEMS = [
-    "container-updater",
-    "container-health-checker",
-    "stack-restarter",
-    "backup-syncer",
-    "activity-log-exporter",
-    "activity-log-pruner",
-    "environment-snapshot-refresher",
-    "webhook-receiver",
-    "container-state-recorder",
+MALFORMED_SUBSYSTEMS = [
+    pytest.param("", id="empty"),
+    pytest.param("scheduler", id="one-word"),
+    pytest.param("container_updater", id="underscore"),
+    pytest.param("Container-updater", id="upper-case"),
+    pytest.param("container updater", id="space"),
+    pytest.param("container--updater", id="double-hyphen"),
+    pytest.param("-updater", id="leading-hyphen"),
+    pytest.param("updater-", id="trailing-hyphen"),
+    pytest.param("2-updater", id="leading-digit"),
+    pytest.param("a-" + "b" * 63, id="too-long"),
 ]
 
 VALID_ACTORS = [
@@ -123,8 +125,8 @@ def test_activity_event_rejects_an_actor_type_that_disagrees_with_its_identity(
         schema.execute(ACTIVITY_INSERT, activity_row(actor_type, user_id, subsystem))
 
 
-@pytest.mark.parametrize("subsystem", PERMITTED_SUBSYSTEMS)
-def test_activity_event_accepts_each_permitted_subsystem_name(
+@pytest.mark.parametrize("subsystem", sorted(SUBSYSTEMS))
+def test_activity_event_accepts_each_registered_subsystem_name(
     schema: sqlite3.Connection, subsystem: str
 ) -> None:
     schema.execute(ACTIVITY_INSERT, activity_row("subsystem", None, subsystem))
@@ -133,8 +135,8 @@ def test_activity_event_accepts_each_permitted_subsystem_name(
     assert stored == subsystem
 
 
-@pytest.mark.parametrize("subsystem", ["unknown-subsystem", "container_updater"])
-def test_activity_event_rejects_a_subsystem_name_outside_the_permitted_names(
+@pytest.mark.parametrize("subsystem", MALFORMED_SUBSYSTEMS)
+def test_activity_event_rejects_a_subsystem_name_that_is_not_bounded_kebab_case(
     schema: sqlite3.Connection, subsystem: str
 ) -> None:
     with pytest.raises(sqlite3.IntegrityError, match=CHECK_FAILED):

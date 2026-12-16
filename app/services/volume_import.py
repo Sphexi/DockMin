@@ -833,6 +833,7 @@ class VolumeImportService:
                     "volume_name": name,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
             audit.detail["control_created"] = False
             audit.detail.setdefault("stale_control_replaced", False)

@@ -485,7 +485,7 @@ async def _settle_removal(
     db: Session,
     controls: ResourceControlService,
     key: ResourceKey,
-    row: Callable[[], Awaitable[None]] | None = None,
+    row: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
     async with db.transaction():
         await controls.release(key)
@@ -605,8 +605,14 @@ class ContainerActionService:
         )
         if not plan.restart and not plan.refused:
             return outcome
-        items = [await self._refused_item(actor, outcome, row, note) for row in plan.refused]
-        items.extend(await self._restart_chain(actor, owner, joiners, budget, note))
+        # The check result in the note is the restarted container's own, not a joiner's.
+        shared = {
+            key: value
+            for key, value in (note or {}).items()
+            if key != "failing_streak" and not key.startswith("health_")
+        }
+        items = [await self._refused_item(actor, outcome, row, shared) for row in plan.refused]
+        items.extend(await self._restart_chain(actor, owner, joiners, budget, shared))
         return replace(outcome, joiners=tuple(items))
 
     @audited(
@@ -783,6 +789,7 @@ class ContainerActionService:
                         "container_id": container_id,
                         "error": type(error).__name__,
                     },
+                    exc_info=error,
                 )
                 audit.detail["control_released"] = False
         return self._finish(target, "done")
@@ -1064,6 +1071,7 @@ class ContainerActionService:
                     "action": action,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
             return item("failed", "The action could not be completed.")
         shown_name = outcome.name[:MAX_DISPLAYED_NAME] or name
@@ -1445,6 +1453,8 @@ class ContainerActionService:
             raise ContainerGone() from None
         name = display_name([inspected.name], inspected.id)
         audit.detail["name"] = name
+        if action == "restart" and inspected.config.image:
+            audit.detail["reference"] = inspected.config.image
         if action in SELF_REFUSED_ACTIONS and self._self_identity().protects_container(
             container_id
         ):
@@ -1659,6 +1669,7 @@ class ContainerActionService:
                     "reason": failure or None,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
 
 

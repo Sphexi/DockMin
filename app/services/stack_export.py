@@ -737,6 +737,7 @@ class StackExportService:
             logger.error(
                 "activity_event_write_failed",
                 extra={"action": "stack_exported", "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _stack(

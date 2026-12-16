@@ -344,6 +344,17 @@ async def test_a_report_run_over_an_image_that_needs_authentication_fails_each_t
     assert world.rows() == [] and world.verbs() == []
 
 
+async def test_a_run_over_a_label_target_names_the_container_whose_check_failed(
+    world: World,
+) -> None:
+    world.manifests.default = ManifestCheckKind.TIMEOUT
+    _, job = await world.rule(labelled())
+
+    result = await world.run(job)
+
+    assert dict(result.event_detail) == {"failed": 1, "failed_names": "web (timeout)"}
+
+
 async def test_a_transient_check_failure_fails_every_run_and_is_never_held(
     world: World,
 ) -> None:
@@ -388,7 +399,7 @@ async def test_a_failed_start_rolls_back_records_both_rows_and_then_holds_until_
 
     assert (failure["result"], failure["detail"]["rolled_back"]) == ("failure", True)
     assert (rolled["target_id"], rolled["detail"]["digest_after"]) == (OLD, digest(3))
-    assert rolled["detail"]["verify_failure"] == "exited"
+    assert (rolled["detail"]["verify_failure"], rolled["detail"]["exit_code"]) == ("exited", 1)
     assert (rolled["actor_subsystem"], rolled["rule_id"]) == (UPDATER, rule_id)
     assert restored == "running"
     assert (held.outcome, counts(held)["held"]) == ("success", 1)

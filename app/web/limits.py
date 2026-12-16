@@ -68,7 +68,9 @@ async def _refuse(
     try:
         response = respond(Request(scope, receive), status_code, headers)
     except Exception as error:
-        logger.error("limit_response_render_failed", extra={"error": type(error).__name__})
+        logger.error(
+            "limit_response_render_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
         response = plain_error(Request(scope, receive), status_code, headers)
     await response(scope, receive, send)
 
@@ -284,7 +286,9 @@ class SendIdleTimeoutMiddleware:
             for outcome in await asyncio.gather(inner, watcher, return_exceptions=True):
                 if isinstance(outcome, Exception):
                     logger.warning(
-                        "response_cleanup_failed", extra={"error": type(outcome).__name__}
+                        "response_cleanup_failed",
+                        extra={"error": type(outcome).__name__},
+                        exc_info=outcome,
                     )
         route = scope.get("route")
         logger.warning(

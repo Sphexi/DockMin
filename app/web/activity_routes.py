@@ -4,7 +4,7 @@ import re
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Final, Literal, TypeGuard, cast, get_args
 from urllib.parse import urlencode
 
@@ -17,20 +17,22 @@ from app.auth.dependencies import CurrentAdministrator, require_administrator
 from app.auth.errors import ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.activity_event import (
+    ActivityEvent,
     ActivityFilter,
     ActorType,
     Category,
+    DetailValue,
     Outcome,
 )
+from app.db.repositories.clocked import format_timestamp, parse_timestamp
 from app.db.repositories.pagination import MAX_PAGE_SIZE, MAX_ROW_ID, InvalidCursorError
 from app.db.repositories.resource_control import canonical_stack_key
 from app.db.repositories.stack import StackKind
 from app.logging import REQUEST_ID_PATTERN, REQUEST_ID_RULE, get_logger
+from app.notifications.detail_keys import OUTPUT_KEYS, label_of, value_text
 from app.services.activity import SUBSYSTEMS
 from app.services.activity_csv import EXPORT_FORMATS, ExportFormat
 from app.services.activity_log import (
-    STACK_PANEL_SCAN_PAGES,
-    STACK_PANEL_SCAN_ROWS,
     ActivityEventView,
     ActivityLogService,
     ExportBusy,
@@ -75,6 +77,13 @@ PANEL_EVENTS: Final = 10
 MAX_ID_DIGITS: Final = len(str(MAX_ROW_ID))
 FIELD_MAX: Final = 256
 LIMIT_MAX: Final = 8
+BLOCK_KEYS: Final = OUTPUT_KEYS | {"health_command"}
+LOGGED_ACTIONS: Final = frozenset(
+    {"container_unhealthy", "container_exited", "container_restarted"}
+)
+LOGS_BEFORE: Final = timedelta(minutes=10)
+LOGS_AFTER: Final = timedelta(minutes=1)
+LOGS_TAIL: Final = "500"
 CURSOR_MAX: Final = 512
 EXPORT_RETRY_SECONDS: Final = "5"
 EARLIEST_TIME: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -115,10 +124,10 @@ MOMENT_PATTERN: Final = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?
 
 LOG_COLUMNS: Final = (
     Column("time", "Time", width="time"),
-    Column("actor", "Actor"),
-    Column("action", "Action"),
-    Column("target", "Target"),
-    Column("environment", "Environment"),
+    Column("actor", "Actor", width="medium"),
+    Column("action", "What happened"),
+    Column("target", "Target", width="medium"),
+    Column("environment", "Environment", width="short"),
     Column("result", "Result", width="badge"),
 )
 
@@ -335,30 +344,6 @@ def object_log_params(
     return params
 
 
-async def _stack_events(
-    activity: ActivityLogService,
-    actor: Principal,
-    criteria: ActivityFilter,
-    name: str,
-    limit: int,
-) -> list[ActivityEventView]:
-    wanted = name.casefold()
-    found: list[ActivityEventView] = []
-    cursor: str | None = None
-    for _ in range(STACK_PANEL_SCAN_PAGES):
-        page = await activity.page(actor, criteria, limit=STACK_PANEL_SCAN_ROWS, cursor=cursor)
-        for view in page.items:
-            target = view.event.target_id
-            if target is not None and target.casefold() == wanted:
-                found.append(view)
-                if len(found) == limit:
-                    return found
-        if page.next_cursor is None:
-            break
-        cursor = page.next_cursor
-    return found
-
-
 async def _scoped_events(
     activity: ActivityLogService,
     actor: Principal,
@@ -368,17 +353,18 @@ async def _scoped_events(
     scope: ActivityScope,
     limit: int,
 ) -> list[ActivityEventView]:
+    if kind == "stack":
+        return await activity.for_stack(
+            actor,
+            environment_id,
+            target_id,
+            limit=limit,
+            actor_type=scope.actor_type,
+            actions=scope.actions,
+        )
     found: list[ActivityEventView] = []
     for action in sorted(scope.actions) if scope.actions is not None else [None]:
         match kind:
-            case "stack":
-                criteria = ActivityFilter(
-                    environment_id=environment_id,
-                    target_type="stack",
-                    actor_type=scope.actor_type,
-                    action=action,
-                )
-                found += await _stack_events(activity, actor, criteria, target_id, limit)
             case "environment":
                 criteria = ActivityFilter(
                     environment_id=environment_id, actor_type=scope.actor_type, action=action
@@ -833,6 +819,51 @@ async def _target_link(request: Request, actor: Principal, view: ActivityEventVi
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class DetailLine:
+    """One recorded value as the event page shows it."""
+
+    key: str
+    label: str
+    value: DetailValue
+    words: str = ""
+    block: bool = False
+
+
+def _detail_line(key: str, value: DetailValue) -> DetailLine:
+    timed = isinstance(value, int) and key.endswith(("_seconds", "_ms"))
+    return DetailLine(
+        key,
+        label_of(key),
+        value,
+        words=value_text(key, value) if timed else "",
+        block=key in BLOCK_KEYS and isinstance(value, str),
+    )
+
+
+def _logs_href(request: Request, event: ActivityEvent) -> str | None:
+    """Link the container's log lines from shortly before an observed change to shortly after."""
+    target, environment_id = event.target_id, event.environment_id
+    if (
+        event.action not in LOGGED_ACTIONS
+        or environment_id is None
+        or target is None
+        or HEX_ID.fullmatch(target) is None
+    ):
+        return None
+    moment = parse_timestamp(event.occurred_at)
+    params = [
+        ("tab", "logs"),
+        ("since", format_timestamp(moment - LOGS_BEFORE)),
+        ("until", format_timestamp(moment + LOGS_AFTER)),
+        ("tail", LOGS_TAIL),
+    ]
+    page = route(
+        request, "environment_container_detail", environment_id=environment_id, container_id=target
+    )
+    return f"{page}?{urlencode(params)}"
+
+
 @router.get("/{event_id}", response_class=HTMLResponse, name="activity_event_detail")
 async def event_detail(
     request: Request,
@@ -843,7 +874,7 @@ async def event_detail(
 ) -> Response:
     """Show every column of one event, with links to the automation, run, target and environment."""
     view = await activity.get(actor, event_id)
-    detail = sorted((view.event.detail or {}).items())
+    detail = [_detail_line(*item) for item in sorted((view.event.detail or {}).items())]
     target_deleted = await targets.presence(actor, view.event) == "deleted"
     return html_page(
         request,
@@ -851,6 +882,8 @@ async def event_detail(
         {
             "view": view,
             "detail": detail,
+            "incident": await activity.incident(actor, view.event),
+            "logs_href": None if target_deleted else _logs_href(request, view.event),
             "list_href": route(request, "activity"),
             "target_deleted": target_deleted,
             "target_href": None if target_deleted else await _target_link(request, actor, view),

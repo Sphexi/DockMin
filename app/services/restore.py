@@ -1149,7 +1149,9 @@ class RestoreCoordinator:
         except StorageFailure as failure:
             restore.fetch_error = str(failure)
         except Exception as error:
-            logger.error("restore_fetch_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_fetch_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             restore.fetch_error = FETCH_FAILED
         finally:
             restore.fetching = False
@@ -1185,7 +1187,9 @@ class RestoreCoordinator:
             async with self._runtime().database.session() as db:
                 await _LiveLog(db, self._clock).key_rejected(actor, restore, refused)
         except Exception as error:
-            logger.error("restore_row_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_row_write_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
     async def _conduct(self, restore: _Restore, key: bytearray) -> None:
         try:
@@ -1253,7 +1257,11 @@ class RestoreCoordinator:
     async def _fail_unexpectedly(
         self, restore: _Restore, step: RestoreStep, error: Exception
     ) -> None:
-        logger.error("restore_step_failed", extra={"step": step, "error": type(error).__name__})
+        logger.error(
+            "restore_step_failed",
+            extra={"step": step, "error": type(error).__name__},
+            exc_info=error,
+        )
         restore.steps[step] = FAILED
         await completed(
             self._finish_failed(
@@ -1274,7 +1282,9 @@ class RestoreCoordinator:
         except Exception as error:
             if restore.lifted:
                 raise
-            logger.error("restore_swap_interrupted", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_swap_interrupted", extra={"error": type(error).__name__}, exc_info=error
+            )
             await self._fail_for_good(
                 restore,
                 "swap_failed" if restore.steps["swap"] != DONE else "restart_failed",
@@ -1290,7 +1300,9 @@ class RestoreCoordinator:
         try:
             await self._stop_runtime()
         except Exception as error:
-            logger.error("restore_stop_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_stop_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             plan = paths.plan_swap(self._data_dir, restore.directory)
             await self._abort_swap(restore, plan, paths.SwapJournal(), STOP_FAILED_MESSAGE)
             return
@@ -1318,7 +1330,9 @@ class RestoreCoordinator:
         try:
             await self._start_runtime()
         except Exception as error:
-            logger.error("restore_restart_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_restart_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             await self._reject_restored(restore, plan, journal)
             return
         restore.steps["restart"] = DONE
@@ -1340,7 +1354,9 @@ class RestoreCoordinator:
             self._require_live_database()
             await self._start_runtime()
         except Exception as error:
-            logger.error("restore_restart_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_restart_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             await self._stop_quietly()
             await self._fail_for_good(
                 restore, "swap_failed", message, (str(plan.previous), str(plan.staged)), error
@@ -1370,7 +1386,9 @@ class RestoreCoordinator:
             self._require_live_database()
             await self._start_runtime()
         except Exception as error:
-            logger.error("restore_restart_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_restart_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             await self._stop_quietly()
             await self._fail_for_good(
                 restore, "restart_failed", message, (str(plan.previous), str(rejected)), error
@@ -1392,7 +1410,9 @@ class RestoreCoordinator:
         try:
             await self._stop_runtime()
         except Exception as error:
-            logger.error("restore_stop_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_stop_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
     async def _drop_automation_hold(self) -> None:
         self._gate.release_automation()
@@ -1413,6 +1433,7 @@ class RestoreCoordinator:
                 "reason": reason,
                 "error": type(cause).__name__,
             },
+            exc_info=cause,
         )
         self._gate.mark_failed(locations)
         await self._drop_automation_hold()
@@ -1451,7 +1472,9 @@ class RestoreCoordinator:
             async with self._runtime().database.session() as db:
                 await _LiveLog(db, self._clock).stopped(actor_id, restore, reason, message)
         except Exception as error:
-            logger.error("restore_row_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "restore_row_write_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
 
     async def _lift(self, restore: _Restore, *, watchdog: bool = False) -> None:
         """Release everything the restore holds; every path to the end of a restore comes here."""

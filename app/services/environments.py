@@ -847,6 +847,7 @@ class EnvironmentService:
                 logger.error(
                     "environment_delete_failed",
                     extra={"environment_id": environment_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
                 results.append(
                     BatchItemResult(environment_id, name, "failed", "It could not be deleted.")

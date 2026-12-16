@@ -648,6 +648,7 @@ async def test_a_container_that_cannot_start_is_kept_owned_and_recorded_as_a_suc
     [row] = await created_rows(stocked)
     assert row["result"] == "success"
     assert (row["detail"]["started"], row["detail"]["start_failed"]) == (False, True)
+    assert row["detail"]["start_failure"] == "rejected"
     assert (await control_of(stocked, FIRST)).owner_user_id == STANDARD_ID
 
 

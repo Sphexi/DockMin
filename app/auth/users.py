@@ -130,7 +130,7 @@ class UserService:
                 raise ValidationFailed({"username": "That username is taken."}) from None
             audit = current_audit()
             audit.target_id = str(user.id)
-            audit.detail["role"] = checked_role
+            audit.detail.update(name=user.username, role=checked_role)
         return UserView.of(user)
 
     @audited(action="user_updated", target_type="user", target_id=lambda a: str(a["user_id"]))
@@ -144,11 +144,13 @@ class UserService:
         checked_role = _parse_role(role)
         async with self._db.transaction():
             user = await self._load(user_id)
+            current_audit().detail["name"] = username
             if user.role == "administrator" and checked_role != "administrator":
                 await self._require_another_enabled_administrator(user)
             try:
                 if user.username != username:
                     await self._users.set_username(user_id, username)
+                    current_audit().detail["old_username"] = user.username
             except DuplicateError:
                 raise ValidationFailed({"username": "That username is taken."}) from None
             if user.role != checked_role:
@@ -178,6 +180,7 @@ class UserService:
                     {"external_identity": "That identity is linked to another account."}
                 ) from None
             detail = current_audit().detail
+            detail["name"] = user.username
             if identity:
                 detail["external_identity_set"] = identity
                 if user.external_identity is not None:
@@ -199,6 +202,7 @@ class UserService:
         _require_administrator(actor)
         async with self._db.transaction():
             user = await self._load(user_id)
+            current_audit().detail["name"] = user.username
             if not enabled:
                 if user.role == "administrator" and user.is_enabled:
                     await self._require_another_enabled_administrator(user)
@@ -248,6 +252,7 @@ class UserService:
         """Set a user's password, end all of their sessions and revoke all of their tokens."""
         _require_administrator(actor)
         user = await self._load(user_id)
+        current_audit().detail["name"] = user.username
         self._policy.check(new_password, user.username, field_name="new_password")
         password_hash = await self._hasher.hash(new_password)
         async with self._db.transaction():
@@ -264,10 +269,13 @@ class UserService:
     async def revoke_sessions(self, actor: Principal, user_id: int, *, remote_address: str) -> int:
         """End every session of a user and revoke their API tokens; return the sessions ended."""
         _require_administrator(actor)
-        await self._load(user_id)
+        user = await self._load(user_id)
+        audit = current_audit()
+        audit.detail["name"] = user.username
         async with self._db.transaction():
             ended = await self._sessions.end_all_for_user(user_id)
             await self._revoke_credentials(user_id)
+            audit.detail["sessions_ended"] = ended
             return ended
 
     @audited(
@@ -285,6 +293,10 @@ class UserService:
             except DuplicateError:
                 raise ValidationFailed({"username": "That username is taken."}) from None
             updated = await self._load(actor.user_id)
+            detail = current_audit().detail
+            detail["name"] = updated.username
+            if updated.username != actor.username:
+                detail["old_username"] = actor.username
         return UserView.of(updated)
 
     @audited(action="lockout_cleared", target_type="user", target_id=lambda a: str(a["user_id"]))
@@ -292,8 +304,12 @@ class UserService:
         """Lift the sign-in lock on an account; return whether there was one to lift."""
         _require_administrator(actor)
         user = await self._load(user_id)
+        audit = current_audit()
+        audit.detail["name"] = user.username
         async with self._throttle.guard(user.username, None), self._db.transaction():
-            return await self._throttle.clear_username(user.username) > 0
+            lifted = await self._throttle.clear_username(user.username)
+            audit.detail["locks_lifted"] = lifted
+        return lifted > 0
 
     @audited(
         action="password_change",

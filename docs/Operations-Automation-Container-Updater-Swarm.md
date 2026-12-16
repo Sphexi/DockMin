@@ -116,7 +116,7 @@ The window is `verify_seconds`; `0` reads once.
 | Credential | The one stored with the previous configuration |
 | A user acted on the service meanwhile | The rollback is skipped. The paused service is reported, and a later run counts it `update_paused` |
 | Watched | No |
-| Written | `service_rolled_back`, result `success` |
+| Written | `service_rolled_back`, result `success`. Result `failure` with the reason when the rollback was refused, skipped or failed |
 | Counted | `rolled_back`. A rollback that was refused or failed is counted `rollback_failed`. The update itself stays failed, so the service is counted `failed` and its reason is the update's |
 | Hold | The [rollback hold](Operations-Automation-Container-Updater-Holds-and-Cleanup#refusals-and-holds) for the digest that failed |
 

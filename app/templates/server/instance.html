@@ -112,15 +112,34 @@
 
   {% if update.outcome %}
   {% set outcome = update.outcome %}
-  {% set tones = {"succeeded": ["ok", "Updated"], "rolled_back": ["warn", "Rolled back"], "rollback_failed": ["danger", "Rollback failed"], "not_started": ["warn", "Not started"]} %}
+  {% set tones = {"succeeded": ["ok", "Updated"], "rolled_back": ["warn", "Rolled back"], "rollback_failed": ["danger", "Rollback failed"], "not_started": ["warn", "Not started"], "unknown": ["danger", "Result unknown"]} %}
   {% set tone = tones.get(outcome.outcome, ["neutral", "Finished"]) %}
   <h3 id="outcome-heading">Latest update</h3>
-  <div class="update-outcome{% if outcome.outcome == 'rollback_failed' %} update-outcome--failed{% endif %}" role="group" aria-labelledby="outcome-heading" data-update-outcome="{{ outcome.outcome }}">
+  <div class="update-outcome{% if outcome.outcome in ('rollback_failed', 'unknown') %} update-outcome--failed{% endif %}" role="group" aria-labelledby="outcome-heading" data-update-outcome="{{ outcome.outcome }}">
     <p class="update-outcome__line">{{ badge(tone[1], tone[0]) }} <span>{{ outcome.message }}</span> <span class="cell-note">{{ when(outcome.finished_at, "—") }}</span></p>
     {% if outcome.outcome == "rollback_failed" %}
     <p>The previous container was not restored. It is named <span class="mono">{{ view.container_name or "dockmin" }}-previous</span>, or <span class="mono">{{ view.container_name or "dockmin" }}</span> if the update helper had already renamed it back. Start it from the Docker host:</p>
     <pre class="code-block" tabindex="0">docker start {{ view.container_name or "dockmin" }}-previous</pre>
     <p>The database copy taken before the update is kept in the data directory at <span class="mono break-anywhere">update/{{ outcome.update_id }}/db-before</span>.</p>
+    {% elif outcome.outcome == "unknown" %}
+    {% set own_name = outcome.container_name or view.container_name or "dockmin" %}
+    <p>How far the update got is not known. List the containers on the Docker host:</p>
+    <pre class="code-block" tabindex="0">docker ps -a --filter name={{ own_name }}</pre>
+    {% if outcome.kept_directory %}
+    {% if outcome.database_copied %}
+    <p>The database copy taken before the update is kept in the data directory at <span class="mono break-anywhere">update/{{ outcome.update_id }}/db-before</span>. Keeping the running version needs no restore. To go back to <span class="mono">{{ own_name }}-previous</span>, when it is listed:</p>
+    <ol>
+      <li>Stop and remove <span class="mono">{{ own_name }}</span>. Anything written since the update is lost with the restore.</li>
+      <li>Copy the files in <span class="mono">db-before</span> over <span class="mono">dockmin.db</span>, <span class="mono">dockmin.db-wal</span> and <span class="mono">dockmin.db-shm</span> in the data directory. Delete each of the three that the copy lacks.</li>
+      <li>Run <span class="mono">docker start {{ own_name }}-previous</span>.</li>
+    </ol>
+    <p>When <span class="mono">{{ own_name }}-previous</span> is not listed, do not restore the copy: it may be incomplete.</p>
+    {% else %}
+    <p>The update directory holds no database copy.</p>
+    {% endif %}
+    <p>Updates, restarts, restores and re-encryption are refused while the update directory exists. dockmin never removes it. Remove it once the copy is no longer needed:</p>
+    <pre class="code-block" tabindex="0">docker exec {{ (view.container_name or own_name)|shell_word }} rm -r {{ outcome.kept_directory|shell_word }}</pre>
+    {% endif %}
     {% elif outcome.outcome == "not_started" and outcome.reason == "locked" %}
     <p>Wait for the other update to finish, then check for updates again.</p>
     {% elif outcome.reason == "helper_lost" %}

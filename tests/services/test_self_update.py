@@ -9,6 +9,7 @@ from httpx import AsyncClient
 
 from app.config import ENV_PREFIX, ConfigError, load_settings
 from app.db.repositories.activity_event import MAX_DETAIL_TEXT
+from app.services.activity import ActivityRecorder, UserActor
 from app.services.self_update import finish_updates, reserve_update
 from tests.auth_support import ADMIN_ID
 from tests.docker_engine.container_engine import ContainerEngine
@@ -39,6 +40,7 @@ from tests.updater.hosting import (
     Registry,
     add_helper,
     confirmation,
+    copy_database,
     install_registry,
     make_selfhost,
     reaches,
@@ -56,7 +58,8 @@ from updater.result import Outcome, Reason
 REQUESTED = "action = 'instance_update_requested'"
 UPDATE_ROWS = "action LIKE 'instance_update%' OR action = 'image_pulled'"
 OUTCOME_ROWS = (
-    "action IN ('instance_updated', 'instance_update_rolled_back', 'instance_update_abandoned')"
+    "action IN ('instance_updated', 'instance_update_rolled_back', 'instance_update_abandoned', "
+    "'instance_update_lost')"
 )
 SETTING = "DOCKMIN_UPDATE_HEALTH_TIMEOUT_SECONDS"
 CREATED_BY_HELPER = "c" * 64
@@ -446,8 +449,7 @@ class TestCompletion:
     ) -> None:
         selfhost.dispatcher()
         directory = seed_update(selfhost, outcome="rollback_failed", reason="exited")
-        (directory / "db-before").mkdir()
-        (directory / "db-before" / "dockmin.db").write_bytes(b"copy")
+        copy_database(directory)
 
         await finish_updates(selfhost.app)
 
@@ -533,7 +535,7 @@ class TestCompletion:
 
         rows = await selfhost.rows(OUTCOME_ROWS)
         assert [(r["action"], r["reason"]) for r in rows] == [
-            ("instance_update_abandoned", "result_unreadable")
+            ("instance_update_lost", "result_unreadable")
         ]
         assert directory.is_dir()
 
@@ -624,21 +626,63 @@ class TestHelperRemoval:
 
 class TestRecovery:
     @pytest.mark.parametrize("state", [None, "exited"])
-    async def test_an_update_with_no_result_and_no_live_helper_is_resolved_as_abandoned_at_start(
+    async def test_an_update_with_no_result_and_no_live_helper_is_recorded_as_lost_and_kept(
         self, selfhost: Hosting, state: str | None
     ) -> None:
         selfhost.dispatcher()
         directory = seed_update(selfhost)
+        copy_database(directory)
         if state:
             add_helper(selfhost, UPDATE_ID, 0x501, state)
 
         await finish_updates(selfhost.app)
+        await finish_updates(selfhost.app)
 
         rows = await selfhost.rows(OUTCOME_ROWS)
+        [detail] = await selfhost.details("instance_update_lost")
         assert [(r["action"], r["result"], r["reason"]) for r in rows] == [
-            ("instance_update_abandoned", "failure", "helper_lost")
+            ("instance_update_lost", "failure", "helper_lost")
         ]
-        assert not directory.exists()
+        assert detail["database_copy_kept"] is True
+        assert (directory / "db-before" / "dockmin.db").read_bytes() == b"copy"
+        assert not (directory / "plan.json").exists()
+        assert len(selfhost.helpers()) == (1 if state else 0)
+
+    async def test_an_update_interrupted_before_its_plan_was_written_is_abandoned_and_cleared(
+        self, selfhost: Hosting
+    ) -> None:
+        dispatcher = selfhost.dispatcher()
+        reserve_update(selfhost.data_dir, UPDATE_ID)
+        async with selfhost.app.state.database.session() as db:
+            await ActivityRecorder(db).record_event(
+                UserActor(ADMIN_ID),
+                action="instance_update_requested",
+                target_type="instance",
+                target_id=SELF_ID,
+                result="success",
+                detail={"update_id": UPDATE_ID, "container_name": SELF_NAME},
+            )
+
+        await finish_updates(selfhost.app)
+
+        rows = await selfhost.rows(OUTCOME_ROWS)
+        assert [(r["action"], r["reason"]) for r in rows] == [
+            ("instance_update_abandoned", "helper_not_started")
+        ]
+        assert not (selfhost.update_root / UPDATE_ID).exists()
+        assert dispatcher.pending == 0
+
+    async def test_a_kept_update_whose_marker_cannot_be_read_is_not_removed(
+        self, selfhost: Hosting
+    ) -> None:
+        selfhost.dispatcher()
+        directory = seed_update(selfhost)
+        copy_database(directory)
+        (directory / "recorded").write_text("{not json", encoding="utf-8")
+
+        await finish_updates(selfhost.app)
+
+        assert (directory / "db-before" / "dockmin.db").exists()
 
     async def test_a_running_helper_is_watched_and_its_result_is_recorded_when_it_appears(
         self, selfhost: Hosting
@@ -665,12 +709,13 @@ class TestRecovery:
         await finish_updates(selfhost.app)
 
         del selfhost.host.boxes[helper.id]
-        await until(lambda: not directory.exists())
+        await until(lambda: (directory / "recorded").exists())
 
         rows = await selfhost.rows(OUTCOME_ROWS)
         assert [(r["action"], r["reason"]) for r in rows] == [
-            ("instance_update_abandoned", "helper_lost")
+            ("instance_update_lost", "helper_lost")
         ]
+        assert directory.is_dir()
 
     async def test_recovery_that_cannot_reach_the_host_records_nothing_and_does_not_raise(
         self, selfhost: Hosting

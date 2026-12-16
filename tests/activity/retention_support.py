@@ -4,7 +4,7 @@ import json
 from datetime import timedelta
 from typing import Any
 
-from app.db.repositories.activity_event import ActivityEventRepository
+from app.db.repositories.activity_event import ActivityEventRepository, DetailValue, Outcome
 from app.db.repositories.clocked import format_timestamp
 from app.services.activity_retention import PRUNED_ACTION
 from tests.auth_support import FakeClock
@@ -54,6 +54,8 @@ class World:
         rule_id: int | None = None,
         environment: bool = True,
         target: tuple[str, str | None] = ("container", "c1"),
+        result: Outcome = "success",
+        detail: dict[str, DetailValue] | None = None,
     ) -> None:
         """Record one event named by label in its detail, aged the given days before NOW."""
         clock = FakeClock(NOW - timedelta(days=age_days))
@@ -72,8 +74,8 @@ class World:
                 target_type=target[0],
                 target_id=target[1],
                 action=action,
-                result="success",
-                detail={"label": label},
+                result=result,
+                detail={"label": label, **(detail or {})},
                 **actor,
             )
 

@@ -27,7 +27,7 @@ Targets: container, Compose stack, labels, environment, name patterns of contain
 - The restart is the container's own restart action: stop with the container's stop timeout, then start. The running containers that share its network are restarted with it ([Containers that share a network](Usage-Containers-Lifecycle#containers-that-share-a-network)).
 - Containers are handled one after another in name order.
 - The grace compares the container's start time with the daemon's time, falling back to this server's clock when the host gives none. It applies to both triggers and not to a container held by an exhausted budget.
-- Text a healthcheck printed is never copied into the activity log or run detail.
+- The restart event holds the failed check: exit code, output and how long it ran ([Health evidence](Reference-Activity-Events-Host-Changes#health-evidence)). Run detail, which the automation's owner reads, holds no output.
 
 ## Stale network
 
@@ -180,7 +180,7 @@ Each automation runs on its own interval. A watcher can start a run sooner when 
 | Environments watched | At most 128, those with such an automation first. Mode `health` of `DOCKMIN_ENGINE_EVENTS` watches only those ([Configuration](Reference-Configuration)); mode `all` adds the rest by id. Environments over the cap are polled only |
 | Missed events | A lost stream, a daemon restart, an unwatched environment and more than 64 events queued at once for one environment are caught by the next polled run |
 
-The health checker's part of the stream writes nothing. The activity rows written from the same stream are listed under [Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes).
+The health checker's part of the stream writes nothing. The activity rows written from the same stream are listed under [Host-side container changes](Reference-Activity-Events-Host-Changes#host-side-container-changes).
 
 ## stack-restarter
 

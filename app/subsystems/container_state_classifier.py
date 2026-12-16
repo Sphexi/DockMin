@@ -3,7 +3,7 @@
 import re
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from app.docker_engine.models import EngineEvent
@@ -34,6 +34,14 @@ class HostChange:
     container_id: str
     service_key: str | None
     detail: dict[str, object]
+    unhealthy_nano: int = 0
+
+
+@dataclass(slots=True)
+class _Unhealthy:
+    time_nano: int
+    stopped: bool = False
+    unwatched: bool = False
 
 
 class ContainerStateClassifier:
@@ -43,7 +51,7 @@ class ContainerStateClassifier:
         self._clock = clock
         self._kills: OrderedDict[str, float] = OrderedDict()
         self._ooms: OrderedDict[str, float] = OrderedDict()
-        self._unhealthy: OrderedDict[str, None] = OrderedDict()
+        self._unhealthy: OrderedDict[str, _Unhealthy] = OrderedDict()
 
     def classify(self, event: EngineEvent) -> HostChange | None:
         container_id = event.actor.id
@@ -59,21 +67,28 @@ class ContainerStateClassifier:
             case "destroy":
                 self._unhealthy.pop(container_id, None)
             case "health_status: unhealthy":
-                self._unhealthy[container_id] = None
+                self._unhealthy[container_id] = _Unhealthy(event.time_nano)
                 self._unhealthy.move_to_end(container_id)
                 while len(self._unhealthy) > MAX_UNHEALTHY:
                     self._unhealthy.popitem(last=False)
                 return _change(UNHEALTHY_ACTION, container_id, event)
             case "health_status: healthy":
-                if container_id in self._unhealthy:
-                    del self._unhealthy[container_id]
-                    return _change(HEALTH_RECOVERED_ACTION, container_id, event)
+                turn = self._unhealthy.pop(container_id, None)
+                if turn is not None:
+                    return _recovered(container_id, event, turn)
         return None
+
+    def interrupted(self) -> None:
+        """Note that events were missed, so a restart since an unhealthy turn may be unknown."""
+        for turn in self._unhealthy.values():
+            turn.unwatched = True
 
     def _exited(self, container_id: str, event: EngineEvent) -> HostChange | None:
         now = self._clock()
         requested = _live(self._kills.pop(container_id, None), now, KILL_MEMORY_SECONDS)
         oom = _live(self._ooms.pop(container_id, None), now, OOM_MEMORY_SECONDS)
+        if (turn := self._unhealthy.get(container_id)) is not None:
+            turn.stopped = True
         if requested:
             return None
         code = _exit_code(event.actor.attributes.get("exitCode"))
@@ -86,6 +101,17 @@ class ContainerStateClassifier:
         if oom:
             change.detail["oom_killed"] = True
         return change
+
+
+def _recovered(container_id: str, event: EngineEvent, turn: _Unhealthy) -> HostChange:
+    change = replace(
+        _change(HEALTH_RECOVERED_ACTION, container_id, event), unhealthy_nano=turn.time_nano
+    )
+    if turn.stopped or not turn.unwatched:
+        change.detail["recovered_by"] = "restart" if turn.stopped else "itself"
+    if 0 < turn.time_nano <= event.time_nano:
+        change.detail["unhealthy_seconds"] = (event.time_nano - turn.time_nano) // 1_000_000_000
+    return change
 
 
 def _remember(store: OrderedDict[str, float], key: str, now: float, limit: int) -> None:

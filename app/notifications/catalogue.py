@@ -9,6 +9,7 @@ from app.db.repositories.activity_event import ActorType, Outcome
 AUTOMATION_RUN_FAILED_ACTION: Final = "automation_run_failed"
 AUTOMATION_RUN_PARTIAL_ACTION: Final = "automation_run_partial"
 AUTOMATION_RUN_SUCCEEDED_ACTION: Final = "automation_run_succeeded"
+JOB_UNSCHEDULED_ACTION: Final = "scheduled_job_unscheduled"
 ENVIRONMENT_UNREACHABLE_ACTION: Final = "environment_unreachable"
 ENVIRONMENT_REACHABLE_ACTION: Final = "environment_reachable"
 DELIVERY_FAILED_ACTION: Final = "notification_delivery_failed"
@@ -25,7 +26,8 @@ class EventType:
     actor subsystem equals `subsystem` if that is set, its actor type equals `actor_type` if that
     is set, and its reason is in `reasons` if that is set. `when_locked` also matches a row whose
     detail marks a lockout, whatever its reason. A `capped` type is subject to the per-channel
-    unsent limit. The key is stored in subscriptions and is never renamed.
+    unsent limit. `failure_label` titles a row whose result is `failure`. The key is stored in
+    subscriptions and is never renamed.
     """
 
     key: str
@@ -37,6 +39,7 @@ class EventType:
     reasons: frozenset[str] | None = None
     when_locked: bool = False
     capped: bool = False
+    failure_label: str | None = None
 
     def __post_init__(self) -> None:
         if _KEY.fullmatch(self.key) is None:
@@ -47,6 +50,12 @@ class EventType:
             raise ValueError("an event type lists at least one reason when it lists any")
         if DELIVERY_FAILED_ACTION in self.actions:
             raise ValueError("a delivery failure never raises a notification")
+
+    def label_for(self, result: Outcome) -> str:
+        """Return the title of a message about a row with this result."""
+        if result == "failure" and self.failure_label is not None:
+            return self.failure_label
+        return self.label
 
 
 CATALOGUE: Final[tuple[EventType, ...]] = (
@@ -73,6 +82,7 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         "Update rolled back",
         frozenset({"container_update_rolled_back", "service_rolled_back"}),
         subsystem="container-updater",
+        failure_label="Update rollback failed",
     ),
     EventType(
         "webhook_deployed",
@@ -88,6 +98,7 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         "Webhook deployment rolled back",
         frozenset({"container_update_rolled_back", "service_rolled_back"}),
         subsystem="webhook-receiver",
+        failure_label="Webhook deployment rollback failed",
     ),
     EventType(
         "restart_hold_placed",
@@ -142,6 +153,16 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         "dockmin_update_rolled_back",
         "dockmin update rolled back",
         frozenset({"instance_update_rolled_back"}),
+    ),
+    EventType(
+        "dockmin_update_lost",
+        "dockmin update ended without a result",
+        frozenset({"instance_update_lost"}),
+    ),
+    EventType(
+        "job_unscheduled",
+        "Job no longer scheduled",
+        frozenset({JOB_UNSCHEDULED_ACTION}),
     ),
     EventType(
         "container_removed",
@@ -271,6 +292,20 @@ CATALOGUE: Final[tuple[EventType, ...]] = (
         result="success",
         subsystem=CONTAINER_STATE_RECORDER,
         capped=True,
+    ),
+    EventType(
+        "container_restarted_by_automation",
+        "Container restarted by an automation",
+        frozenset({"container_restarted"}),
+        result="success",
+        actor_type="subsystem",
+    ),
+    EventType(
+        "container_restart_failed",
+        "Container restart by an automation failed",
+        frozenset({"container_restarted"}),
+        result="failure",
+        actor_type="subsystem",
     ),
 )
 

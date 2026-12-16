@@ -26,6 +26,7 @@ class NotificationPoker:
         self._task: asyncio.Task[None] | None = None
         self._wanted = False
         self._arrived = False
+        self._arrival = asyncio.Event()
         self._closed = False
 
     def bind(self, expedite: Expedite) -> None:
@@ -37,6 +38,7 @@ class NotificationPoker:
         if self._closed:
             return
         self._arrived = True
+        self._arrival.set()
         self._wanted = True
         if self._task is None and self._expedite is not None:
             self._task = asyncio.get_running_loop().create_task(self._drain())
@@ -44,7 +46,12 @@ class NotificationPoker:
     def take(self) -> bool:
         """Report whether a poke arrived since the last call, and forget it."""
         arrived, self._arrived = self._arrived, False
+        self._arrival.clear()
         return arrived
+
+    async def arrival(self) -> None:
+        """Wait until a poke arrives that `take` has not seen."""
+        await self._arrival.wait()
 
     async def aclose(self) -> None:
         """Stop requesting runs and wait for a request in flight to end."""
@@ -69,7 +76,9 @@ class NotificationPoker:
                             await expedite()
                 except Exception as error:
                     logger.warning(
-                        "notification_poke_failed", extra={"error": type(error).__name__}
+                        "notification_poke_failed",
+                        extra={"error": type(error).__name__},
+                        exc_info=error,
                     )
         finally:
             self._task = None

@@ -25,24 +25,12 @@ class Capture:
     body: str = ""
 
 
-async def read_stream(
-    app: FastAPI,
-    client: AsyncClient,
-    path: str,
-    *,
-    stop_after_events: int | None = None,
-    stop_when: str | None = None,
-    query: str = "",
-    headers: dict[str, str] | None = None,
-) -> Capture:
-    """Run one GET against the application directly, as a browser holding the stream open.
-
-    The response is read as it is written. The client disconnects once `stop_after_events`
-    events have arrived or the body holds `stop_when`, and waits for the application to end the
-    stream on its own if both are None.
-    """
+def request_scope(
+    client: AsyncClient, path: str, *, query: str = "", headers: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Return the ASGI scope of one GET that carries the client's cookies."""
     cookie = "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar)
-    scope: dict[str, Any] = {
+    return {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
@@ -60,6 +48,25 @@ async def read_stream(
             *((name.lower().encode(), value.encode()) for name, value in (headers or {}).items()),
         ],
     }
+
+
+async def read_stream(
+    app: FastAPI,
+    client: AsyncClient,
+    path: str,
+    *,
+    stop_after_events: int | None = None,
+    stop_when: str | None = None,
+    query: str = "",
+    headers: dict[str, str] | None = None,
+) -> Capture:
+    """Run one GET against the application directly, as a browser holding the stream open.
+
+    The response is read as it is written. The client disconnects once `stop_after_events`
+    events have arrived or the body holds `stop_when`, and waits for the application to end the
+    stream on its own if both are None.
+    """
+    scope = request_scope(client, path, query=query, headers=headers)
     captured = Capture()
     enough = asyncio.Event()
     left = asyncio.Event()

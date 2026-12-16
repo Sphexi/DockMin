@@ -508,7 +508,9 @@ class EncryptionService:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.error("encryption_check_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "encryption_check_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             self._end(run, "failed")
         finally:
             if run.phase == "running":
@@ -530,7 +532,9 @@ class EncryptionService:
                 finally:
                     await stream.aclose()
         except Exception as error:
-            logger.error("encryption_rekey_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "encryption_rekey_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
         finally:
             elapsed = asyncio.get_running_loop().time() - started
             await completed(self._finish_rekey(actor_id, hold, complete, elapsed))
@@ -573,7 +577,11 @@ class EncryptionService:
                     actor_id, detail, reason=None if outcome == "complete" else outcome
                 )
         except Exception as error:
-            logger.error("encryption_rekey_row_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "encryption_rekey_row_write_failed",
+                extra={"error": type(error).__name__},
+                exc_info=error,
+            )
 
     def _end(self, run: RekeyRun, outcome: RunOutcome) -> None:
         if run.phase == "finished":

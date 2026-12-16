@@ -713,7 +713,7 @@ async def test_a_write_that_fails_outside_the_product_errors_is_reported_and_the
     assert kept is not None and offered(kept) == [REFERENCE_KEY]
     [record] = [r for r in caplog.records if r.getMessage() == "bulk_binding_write_failed"]
     assert record.__dict__["error"] == "OperationalError"
-    assert "database is locked" not in caplog.text
+    assert "database is locked" not in repr(result)
 
 
 class WithdrawingWriter:

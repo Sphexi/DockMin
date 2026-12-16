@@ -44,10 +44,10 @@ Every request and every WebSocket connection carries a request id. Rows and log 
 |---|---|
 | Time | UTC to the second. Links to the [event page](#event-page) |
 | Actor | Username; subsystem with `Automation: <name>` beneath; `Anonymous` with the attempted username |
-| Action | The action name |
-| Target | The target id above the target type; `—` when there is no id. For a `container`, `network`, `service`, `config` or `secret` target the recorded name can replace the id as the link text, with the id beside it ([Recorded names](#recorded-names)) |
+| What happened | The [summary](#summaries) of the event, with the action name beneath |
+| Target | The target id above the target type; `—` when there is no id. For a `container`, `network`, `service`, `config` or `secret` target the recorded name can replace the id ([Recorded names](#recorded-names)) |
 | Environment | Name, linked; `Environment N` when the environment is gone; `—` when none |
-| Result | `Success` or `Failure` |
+| Result | `Success`, `Failure` or the state an event observed ([States](#states)) |
 
 | Control | Behaviour |
 |---|---|
@@ -56,6 +56,35 @@ Every request and every WebSocket connection carries a request id. Rows and log 
 | `Apply filters`, `Reset` | The filter form submits with `Apply filters`. `Reset` clears every filter |
 | `Download CSV`, `Download NDJSON` | Carry the filters and download every event they match, not only the page shown |
 | `Events per page` | `25 per page`, `50 per page`, `100 per page` or `200 per page`. Default 50. Any other value is a field error: `Page size: choose one of the listed sizes.` |
+
+## Summaries
+
+Every event has a summary: one sentence that says what happened and why, built from the recorded values when it is shown. An event that holds fewer values has a shorter summary.
+
+| Action | Example |
+|---|---|
+| `container_unhealthy` | `web is unhealthy: 3 checks failed in a row, last exit code 1: curl: (28) Operation timed out` |
+| `container_restarted` | `web was restarted by Restart unhealthy because it was unhealthy (restart 1 of 3 in 1 hour)` |
+| `container_health_recovered` | `web is healthy again after 24 seconds, following a restart by Restart unhealthy` |
+| `container_exited` | `web stopped unexpectedly after 3 hours: exit code 137, out of memory` |
+| `automation_run_partial` | `Nightly updates updated 4 objects: api, db, web, worker; 1 failed: cache (the host did not answer)` |
+
+- Shown on the log page, the [panels](#panels) and the event page. Also the `summary` field of the CSV, the NDJSON and the [JSON API](Reference-JSON-API).
+- A summary is at most 400 characters. It is for people, and its wording may change. A program reads `action`, `result` and `detail`.
+
+### States
+
+An event that records what dockmin observed shows the state in place of `Success`.
+
+| Action | Badge |
+|---|---|
+| `container_unhealthy` | `Unhealthy` |
+| `container_health_recovered` | `Recovered` |
+| `container_exited` | `Stopped` |
+| `environment_unreachable` | `Unreachable` |
+| `environment_reachable` | `Reachable` |
+
+The stored `result` of these events is `success`, and the `Result` filter and the exports use it.
 
 ## Filters
 
@@ -67,7 +96,7 @@ A filter left empty does not constrain. Filters combine with AND.
 | Actor | `User`, `Subsystem`, `Anonymous` |
 | Username | Events whose actor is the user with this current username, ignoring ASCII case. A name no user has is a field error: `Username: no user has this name.` It does not match the attempted username of an anonymous event |
 | Subsystem | Events whose `actor_subsystem` is this name. Every subsystem name, `activity-log-pruner` included |
-| Result | `Success`, `Failure` |
+| Result | The stored result, `Success` or `Failure`. An event with a [state](#states) badge is stored as `Success` |
 | Action | The exact action name. Lower-case letters and underscores, 1 to 64 |
 | From (UTC) | `occurred_at` at or after this time |
 | Until (UTC) | `occurred_at` before this time |
@@ -120,17 +149,18 @@ A filter left empty does not constrain. Filters combine with AND.
 
 ## Event page
 
-The event page is headed `Event <id>`. An id that names no event gives the not-found page.
+The event page is headed by what happened. An id that names no event gives the not-found page.
 
 ![Event page of a container-health-checker event](images/Administration-Activity-2.png)
 
 | Section | Content |
 |---|---|
-| What happened | Time, `Request` (the request id, linked to the [log filtered by it](#request-id-filter)), action, result, category |
+| What happened | The [summary](#summaries), event id, time, `Request` (the request id, linked to the [log filtered by it](#request-id-filter)), action, result or state, category. `Container logs around this time` ([below](#container-logs-around-an-event)) |
+| Linked events | Events of the same incident: `Before` led to this one, `After` followed from it on the same target. At most 20 of each. Absent when there are none |
 | Who did it | The actor, the actor type, and the user id for a user |
-| What it acted on | Target type, target id (linked when the target has a page: [Target links](#target-links)), environment (linked while it exists) |
+| What it acted on | Target type, target id (linked when the target has a page: [Target links](Administration-Activity-Targets#target-links)), environment (linked while it exists) |
 | Automation | Shown for a subsystem event, or when `rule_id` or `job_run_id` is set. Subsystem; automation; run |
-| Detail | Every key of `detail`, sorted by key. Booleans as `Yes` and `No`, null as `—`. `This event recorded no detail.` when empty |
+| Detail | Every key of `detail`, sorted by key, as a label with the key beneath. Durations also in words. Command output in a block. Booleans as `Yes` and `No`, null as `—`. `This event recorded no detail.` when empty |
 
 | Automation line | When |
 |---|---|
@@ -141,73 +171,24 @@ The event page is headed `Event <id>`. An id that names no event gives the not-f
 - The run line links to the run page (`Run N`) while `job_run_id` is set.
 - The request line shows `request_id` as a link to the log filtered by it, or `—` when it is null.
 
+### Container logs around an event
+
+| Item | Value |
+|---|---|
+| Shown on | `container_unhealthy`, `container_exited` and `container_restarted`, unless the container is deleted |
+| Opens | The container's `Logs` tab with `Since` 10 minutes before the event, `Until` 1 minute after it and the newest 500 lines |
+
+Container log lines are never copied into an event. The lines are gone once the host has removed the container or rotated its log.
+
 ### Recorded names
 
 | Item | Behaviour |
 |---|---|
 | Target types | `container`, `network`, `service`, `config`, `secret` |
 | Source | The `name` key of `detail`, when it is a non-empty string different from the target id |
-| Log list | The name replaces the id as the text of the target, linked as the id was. The id follows in a smaller line |
-| Event page | A target found missing ([Deleted targets](#deleted-targets)) is shown as the name, then the id, with the `Deleted` badge. A target that exists is shown by its id, linked |
+| Log list | The name replaces the id as the text of the target, linked as the id was. The id is on the event page |
+| Event page | A target found missing ([Deleted targets](Administration-Activity-Targets#deleted-targets)) is shown as the name, then the id, with the `Deleted` badge. A target that exists is shown by its id, linked |
 | No `name` | The id alone |
-
-## Target links
-
-The target id links to the page of the target when its target type has a page and its id has the form that page takes. Any other event shows the id as text.
-
-| Target type | Page | Id | Needs a recorded environment |
-|---|---|---|---|
-| `automation_rule` | Automation | A whole number from 1 to 9223372036854775807 | No |
-| `user` | User | The same | No |
-| `team` | Team | The same | No |
-| `registry_credential` | Registry credential set | The same | No |
-| `object_storage_target` | Object storage target | The same | No |
-| `container` | Container | 64 lower-case hexadecimal characters | Yes |
-| `network` | Network | The same | Yes |
-| `image` | Image | 64 lower-case hexadecimal characters, with or without a leading `sha256:` | Yes |
-| `volume` | Volume | The volume name: letters, digits, underscore, period and hyphen, starting with a letter or digit, up to 255 characters | Yes |
-| `service` | Swarm service | 25 lower-case letters and digits | Yes |
-| `node` | Swarm node | The same | Yes |
-| `config` | Swarm config | The same | Yes |
-| `secret` | Swarm secret | The same | Yes |
-| `notification_channel` | Notification channel | A whole number from 1 to 9223372036854775807 | No |
-| `stack` | Compose stack, or Swarm stack when the managed stack of that name is a Swarm stack | A stack name: letters, digits, underscore, period and hyphen, up to 63 characters, starting with a letter or digit | Yes |
-
-- The page opened is in the event's environment.
-- A stack name is compared ignoring case with the managed stacks of the environment. A name that matches none opens the Compose stack page.
-- A target found missing is shown without a link ([Deleted targets](#deleted-targets)). A target that cannot be checked keeps its link; if the object has been removed, the page gives its usual not-found answer.
-- The log page links these target types as the event page does, without checking whether the target exists.
-- Other target types, such as `environment`, `backup` and `activity_log`, show the id as text.
-- Text taken from stored values is shown with control characters visible ([Text display](#text-display)).
-
-## Deleted targets
-
-The event page checks whether the target it links to still exists. A target found missing is shown as text with a `Deleted` badge and no link. The check runs as an administrator, and the page is for administrators only.
-
-| Target type | Check | Deleted when |
-|---|---|---|
-| `automation_rule`, `user`, `team`, `object_storage_target` | The row, read by id | There is no row, or the row was created after the event. These ids are reused after a delete |
-| `registry_credential` | The row, read by id | There is no row |
-| `container`, `network` | Engine inspect by id | The host answers not found |
-| `image` | Engine inspect by id | The host answers not found, or the image it returns has another id |
-| `volume` | Engine inspect by name | The host answers not found |
-| `service`, `node`, `config`, `secret` | Engine inspect by id | The host answers not found. In an environment that is not Swarm the result is unknown |
-| `notification_channel` | The row, read by id | There is no row. Ids are never reused |
-| `backup` | The backup record, read by id | There is no record, or the record was created after the event. Only the newest 500 records are kept ([Backups](Administration-Backups)) |
-| `stack` | The managed stack of that name, compared ignoring case, then the Compose projects of the host's containers and, in a Swarm environment, the stack namespaces of its services | None of them has the name |
-
-The result is unknown, and the link is kept unmarked, when:
-
-- The event has no target id, or a host target has no recorded environment.
-- A `backup` event is stored without a target id, so it is never marked.
-- The id is not in the form the target's page takes ([Target links](#target-links)).
-- The environment is stored with any status other than `reachable`. No host is read.
-- The host reads for the page take more than 3 seconds together.
-- A host read fails for any reason other than not found.
-
-`backup_downloaded` rows, success and failure, carry the id of the backup record as the target id. A `Deleted` badge on one means the record has left the Backups list. A failure row has a target id only when its failed record was written. `backup_uploaded` and `backup_remote_pruned` rows keep the target type `object_storage_target` and are checked as such; the `backup_uploaded` row names its backup record in `detail.backup_record_id`.
-
-Other target types are not checked. A volume or a stack that was removed and created again under the same name reads as existing.
 
 ## Panels
 
@@ -233,12 +214,12 @@ The container, Compose stack, Swarm service and managed Swarm stack pages show t
 
 | Item | Content |
 |---|---|
-| Rows | The 10 newest. Time (linked), action, actor, result |
+| Rows | The 10 newest. Time (linked), summary with the action beneath, actor, result or state |
 | Empty | `Nothing has been recorded for this yet.` |
 | `All activity` | The log filtered to the object: the environment, plus the target type and id for a container or service, and the actor type `subsystem` for `Automated actions` |
 
 - The environment panel is part of the full page. A page rendered again after a form is posted does not carry it.
-- A stack's events are found by reading the environment's newest 1,000 events of target type `stack`. A stack with none among them shows an empty panel.
+- A stack's panel matches the recorded name ignoring case.
 - The log has no filter for a set of actions, so the `All activity` links of `Network changes` and `Access changes` open the object's events of every action.
 - `All activity` for a stack filters on the stack's name as shown, which the log matches exactly, case included.
 
@@ -282,6 +263,7 @@ The scheduled export writes the same format ([Retention and export](Administrati
 | `reason` | From `detail` |
 | `message` | From `detail` |
 | `detail` | The whole `detail` as JSON: keys sorted, no spaces, non-ASCII characters written as `\uXXXX`. Empty when there is none |
+| `summary` | The [summary](#summaries), recorded command output included. The last column |
 
 - Absent values are empty cells. Booleans taken from `detail` are `true` and `false`.
 - A character that cannot be encoded, such as an unpaired surrogate, is written as `?`.
@@ -340,6 +322,7 @@ Further causes: [Troubleshooting](Troubleshooting).
 
 ## Subpages
 
+- [Targets](Administration-Activity-Targets): which targets are linked, and how a deleted target is shown.
 - [Retention and export](Administration-Activity-Retention-and-Export): removing old events, the export hold, and the scheduled copy to a bucket.
 - [Log ingestion](Administration-Activity-Log-Ingestion): reading dockmin's records into a log platform.
 

@@ -37,6 +37,7 @@ YOUNG = "2030-02-25T10:00:00Z"
 EXPORT_PAGE = 2
 ROWS = 5
 PANEL_LIMIT = 3
+NEWER_STACK_EVENTS = 1_001
 
 type Call = Callable[[ActivityLogService], Awaitable[object]]
 
@@ -191,6 +192,36 @@ async def test_a_stack_panel_matches_the_name_in_any_case_newest_first_up_to_the
 
     assert [view.event.target_id for view in views] == ["wEb", "WEB", "WEB"]
     assert nothing == []
+
+
+async def test_a_stack_panel_finds_events_older_than_a_thousand_of_other_stacks(
+    service: ActivityLogService, db: Session
+) -> None:
+    await add_stack_events(db, ("web", "web"))
+    async with db.transaction():
+        await add_stack_events(db, ("api",) * NEWER_STACK_EVENTS)
+
+    views = await service.for_object(ADMIN, "stack", ENV_A, "Web")
+
+    assert [view.event.id for view in views] == [2, 1]
+
+
+async def test_a_stack_read_is_narrowed_to_the_actor_type_and_the_actions_named(
+    service: ActivityLogService, db: Session
+) -> None:
+    await add_event(db, target=("stack", "web"), action="stack_stopped")
+    await add_event(db, target=("stack", "web"), action="stack_started")
+    await add_event(db, target=("stack", "web"), action="stack_redeployed")
+
+    by_action = await service.for_stack(
+        ADMIN, ENV_A, "web", limit=PANEL_LIMIT, actions={"stack_stopped", "stack_started"}
+    )
+    by_actor = await service.for_stack(
+        ADMIN, ENV_A, "web", limit=PANEL_LIMIT, actor_type="subsystem"
+    )
+
+    assert [view.event.action for view in by_action] == ["stack_started", "stack_stopped"]
+    assert by_actor == []
 
 
 async def test_the_status_reports_the_setting_and_no_hold_without_an_exporter(

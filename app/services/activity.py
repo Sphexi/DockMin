@@ -19,6 +19,7 @@ from app.auth.principal import Principal
 from app.db.engine import Session, retry_busy
 from app.db.repositories.activity_event import (
     MAX_DETAIL_KEYS,
+    ActivityEvent,
     ActivityEventRepository,
     ActorType,
     Category,
@@ -30,6 +31,8 @@ from app.db.repositories.errors import FOREIGN_KEY_PREFIX, RepositoryError
 from app.db.repositories.notification_outbox import NotificationOutboxRepository
 from app.logging import get_logger, request_id_var
 from app.notifications import catalogue
+from app.notifications.content import clean
+from app.services.activity_summary import summary_of
 
 logger = get_logger(__name__)
 
@@ -114,7 +117,9 @@ def _announce_notifications() -> None:
     try:
         hook()
     except Exception as error:
-        logger.error("notification_hook_failed", extra={"error": type(error).__name__})
+        logger.error(
+            "notification_hook_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
 
 
 class RequestChanges:
@@ -162,6 +167,7 @@ def _announce_environment_change(environment_id: int | None) -> None:
         logger.error(
             "environment_change_hook_failed",
             extra={"environment_id": environment_id, "error": type(error).__name__},
+            exc_info=error,
         )
 
 
@@ -308,9 +314,9 @@ class ActivityRecorder:
         result: Outcome,
         detail: Mapping[str, DetailValue] | None = None,
         category: Category | None = None,
-    ) -> None:
-        """Write one event row, inside the open transaction if there is one."""
-        await self._insert(
+    ) -> int:
+        """Write one event row, inside the open transaction if there is one; return its id."""
+        return await self._insert(
             actor,
             action=action,
             target_type=target_type,
@@ -665,6 +671,7 @@ class ActivityRecorder:
                 "reason": reason,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )
 
     async def _insert(
@@ -679,7 +686,7 @@ class ActivityRecorder:
         detail: Mapping[str, DetailValue] | None,
         category: Category | None,
         unlinked: bool = False,
-    ) -> None:
+    ) -> int:
         origin = _origin_of(actor, action)
         resolved = _resolve_category(actor, category)
         if unlinked:
@@ -696,7 +703,7 @@ class ActivityRecorder:
             locked=detail is not None and detail.get("locked") is True,
         )
 
-        async def write() -> None:
+        async def write() -> int:
             event_id = await self._events.insert(
                 category=resolved,
                 actor_type=origin.actor_type,
@@ -715,13 +722,29 @@ class ActivityRecorder:
             if raised:
                 scope = linked_environment(detail) if unlinked else environment_id
                 await self._enqueue(event_id, raised, scope)
+            if isinstance(actor, SubsystemActor):
+                announce = partial(
+                    _log_recorded,
+                    actor,
+                    event_id,
+                    action=action,
+                    target_type=target_type,
+                    target_id=target_id,
+                    environment_id=environment_id,
+                    result=result,
+                    detail=detail,
+                )
+                if self._db.in_transaction:
+                    self._db.on_this_commit(announce)
+                else:
+                    announce()
+            return event_id
 
         if not raised or self._db.in_transaction:
-            await write()
-            return
+            return await write()
         try:
             async with self._db.transaction(standalone=True):
-                await write()
+                return await write()
         except BaseException:
             self._cancel_poke()
             raise
@@ -746,6 +769,51 @@ class ActivityRecorder:
         disarm, self._disarm_poke = self._disarm_poke, None
         if disarm is not None:
             disarm()
+
+
+def _log_recorded(
+    actor: SubsystemActor,
+    event_id: int,
+    *,
+    action: str,
+    target_type: str,
+    target_id: str | None,
+    environment_id: int | None,
+    result: Outcome,
+    detail: Mapping[str, DetailValue] | None,
+) -> None:
+    """Write one line for a subsystem's event, without text a workload or the Engine wrote."""
+    event = ActivityEvent(
+        id=event_id,
+        category="automation",
+        actor_type="subsystem",
+        actor_user_id=None,
+        actor_subsystem=actor.name,
+        rule_id=actor.rule_id,
+        job_run_id=actor.job_run_id,
+        request_id=None,
+        environment_id=environment_id,
+        target_type=target_type,
+        target_id=target_id,
+        action=action,
+        result=result,
+        detail=dict(detail or {}),
+        occurred_at="",
+    )
+    name = event.detail.get("name") if event.detail else None
+    logger.info(
+        "activity_recorded",
+        extra={
+            "event_id": event_id,
+            "action": action,
+            "result": result,
+            "subsystem": actor.name,
+            "target_type": target_type,
+            "target_name": clean(name) if isinstance(name, str) else None,
+            "environment_id": environment_id,
+            "summary": summary_of(event, output=False, private=False).text,
+        },
+    )
 
 
 def linked_environment(detail: Mapping[str, DetailValue] | None) -> int | None:

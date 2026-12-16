@@ -221,6 +221,7 @@ class DerivedSecretCache:
             logger.error(
                 "registry_derived_secret_exchange_crashed",
                 extra={"credential_set_id": stored.id, "error": type(error).__name__},
+                exc_info=error,
             )
             failure = _Failure(_MESSAGES["token_exchange_failed"], "crashed")
         if derived is None:

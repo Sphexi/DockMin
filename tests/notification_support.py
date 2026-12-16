@@ -1,10 +1,10 @@
-"""Local receivers for notification tests: an HTTP server and an SMTP sink on loopback."""
+"""Sample events, their renderings, and local HTTP and SMTP receivers for notification tests."""
 
 import asyncio
 import base64
 import json
 import ssl
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email import message_from_string
@@ -14,14 +14,38 @@ from typing import Any, Final, Literal, Self
 from app.db.engine import Database
 from app.db.repositories.clocked import Clock
 from app.db.repositories.notification_channel import EnvironmentScope, NotificationChannelRepository
-from app.notifications.content import MAX_FIELD_CHARS, NotificationEvent
+from app.notifications.content import (
+    MAX_FIELD_CHARS,
+    MAX_OUTPUT_CHARS,
+    NotificationEvent,
+    UnsentNote,
+)
 from app.notifications.details import EventDetails
+from app.notifications.facts import Fact
+from app.notifications.formats import (
+    SUMMARY_CHARS,
+    TITLE_CHARS,
+    WHY_CHARS,
+    Fitted,
+    discord_payload,
+    email_message,
+    gotify_payload,
+    ntfy_message,
+    slack_payload,
+    teams_payload,
+    webhook_body,
+)
 from tests.registry_client.loopback import CRLF, LOOPBACK, Identity, http_reply, server_context
 
 SMTP_USER: Final = "mailer"
 SMTP_PASSWORD: Final = "smtp-password-sentinel"
 SMTP_REPLY_LINES: Final = 500
 SMTP_LONG_LINE: Final = 9000
+SENT_AT: Final = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+SENDER: Final = "dockmin@example.test"
+RECIPIENT: Final = "ops@example.test"
+FIELD_KINDS: Final = ("ntfy", "gotify", "discord", "slack", "teams", "email")
+KINDS: Final = ("webhook", *FIELD_KINDS)
 EVENT_TIME: Final = datetime(2030, 1, 2, 3, 0, 0, tzinfo=UTC)
 
 
@@ -50,7 +74,7 @@ MAXIMAL_DIGEST: Final = "sha256:" + "0f" * 32
 
 
 def maximal_event(**changes: Any) -> NotificationEvent:
-    """Return an event with every field present at its longest, in four-byte characters."""
+    """Return an event with every field at its longest; names are four-byte characters."""
     wide = WIDE_CHAR * MAX_FIELD_CHARS
     details = EventDetails(
         reason="r" * 64,
@@ -62,6 +86,7 @@ def maximal_event(**changes: Any) -> NotificationEvent:
         role_before="administrator",
         role_after="standard",
         address="2001:db8:85a3:8d3:1319:8a2e:370:7348",
+        exit_code="137, out of memory",
     )
     fields: dict[str, Any] = {
         "id": 123456789,
@@ -75,8 +100,71 @@ def maximal_event(**changes: Any) -> NotificationEvent:
         "target_id": "t" * 64,
         "run_id": 987654321,
         "details": details,
+        "headline": WIDE_CHAR * TITLE_CHARS,
+        "why": "w" * WHY_CHARS,
+        "summary": WIDE_CHAR * SUMMARY_CHARS,
+        "check": "c" * MAX_FIELD_CHARS,
+        "earlier": wide,
+        "earlier_event_id": 123456788,
+        "output": WIDE_CHAR * MAX_OUTPUT_CHARS,
+        "facts": (Fact("services", "Services", wide, wide),),
     }
     return sample_event(**{**fields, **changes})
+
+
+def render(
+    kind: str, events: Sequence[NotificationEvent], unsent: Sequence[UnsentNote] = ()
+) -> Fitted[Any]:
+    """Render events the way a channel of this kind sends them."""
+    match kind:
+        case "webhook":
+            return webhook_body("chat", events, SENT_AT, unsent=unsent)
+        case "ntfy":
+            return ntfy_message(events, unsent=unsent)
+        case "gotify":
+            return gotify_payload(events, unsent=unsent)
+        case "discord":
+            return discord_payload(events, unsent=unsent)
+        case "slack":
+            return slack_payload(events, unsent=unsent)
+        case "teams":
+            return teams_payload(events, unsent=unsent)
+        case _:
+            return email_message(
+                sender=SENDER,
+                recipients=[RECIPIENT],
+                events=events,
+                sent_at=SENT_AT,
+                unsent=unsent,
+            )
+
+
+def leaves(value: Any) -> list[str]:
+    """Return every string inside a JSON value, keys excluded."""
+    match value:
+        case str():
+            return [value]
+        case dict():
+            return [text for item in value.values() for text in leaves(item)]
+        case list():
+            return [text for item in value for text in leaves(item)]
+        case _:
+            return []
+
+
+def document_of(kind: str, fitted: Fitted[Any]) -> str:
+    """Return all the text of a rendering, headers and titles included."""
+    rendering = fitted.rendering
+    match kind:
+        case "webhook":
+            return "\n".join(leaves(json.loads(rendering)))
+        case "ntfy":
+            return f"{rendering.title}\n{rendering.body}"
+        case "email":
+            headers = [str(rendering[name]) for name in ("From", "To", "Subject")]
+            return "\n".join([*headers, rendering.get_content()])
+        case _:
+            return "\n".join(leaves(rendering))
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +398,7 @@ async def add_channel(
     environments: Iterable[int] = (),
     enabled: bool = True,
     url: str = "https://hooks.example.test/receive",
+    include_output: bool = False,
 ) -> int:
     """Insert a webhook channel with these subscriptions and environments; return its id."""
     async with database.session() as db:
@@ -320,6 +409,7 @@ async def add_channel(
                 kind="webhook",
                 settings={"url": url, "header_name": "", "secrets": []},
                 is_enabled=enabled,
+                include_output=include_output,
                 environment_scope=scope,
             )
             await channels.replace_subscriptions(channel.id, event_types)

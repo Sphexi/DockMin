@@ -17,18 +17,22 @@ Every action writes one row for success and for failure. The target is the full 
 | Detail key | Present when |
 |---|---|
 | `name` | The container was found |
+| `reference` | `container_restarted`: the image reference the container was created from |
 | `changed` | `container_started`, `container_stopped`: `false` for an unchanged result |
 | `force`, `volumes` | `container_removed` |
 | `batch` | The action ran inside a batch |
 | `control_released` | `container_removed`: `false` only, when the resource control could not be deleted |
 | `trigger` | `container_restarted` written by an automation: `unhealthy` or `stale_network` (`container-health-checker`), or `schedule` (`stack-restarter`) |
-| `failing_streak`, `restarts_in_window` | `container_restarted` by `container-health-checker`: consecutive failed health checks read just before the restart (absent for trigger `stale_network`), and restarts in the budget window including this one |
+| `restarts_in_window`, `max_restarts`, `window_seconds` | `container_restarted` by `container-health-checker`: restarts in the budget window including this one, and the budget they count against |
+| [Health evidence](Reference-Activity-Events-Host-Changes#health-evidence) | `container_restarted` by `container-health-checker` with trigger `unhealthy`: the failed check, read just before the restart |
+| `cause_event_id` | The same: the `container_unhealthy` event of the container's current run, when one was recorded |
 | `joiners` | `container_restarted` of an owner: the names of the containers planned to restart with it, comma-separated, at most 25 and then `and N more` |
 | `joiners_refused` | `container_restarted` of an owner: the names of the joiners the actor may not restart, in the same form |
 | `joiners_hidden` | `container_restarted` of an owner: the number of joiners the actor cannot see |
 | `joiners_omitted` | `container_restarted` of an owner: the number of joiners the chain limit left out |
 | `joiners_unlisted` | `container_restarted` of an owner: `true` when the containers on the host could not be listed |
-| `joined` | `container_restarted` or `container_recreated` of a joiner, success or failure: the name of the owner it follows. A joiner's row also carries the `trigger`, `failing_streak` and `restarts_in_window` of the owner's row when an automation wrote it |
+| `joined` | `container_restarted` or `container_recreated` of a joiner, success or failure: the name of the owner it follows. A joiner's row also carries the `trigger` and the budget of the owner's row, without its check result, when an automation wrote it |
+| `joined_recreated` | `container_restarted` of a joiner: `true` when its owner was recreated, not restarted |
 
 A row written by an automation has the subsystem as its actor, category `automation`, and the run. Contention with another action writes no row.
 
@@ -56,7 +60,7 @@ Failure reasons: those of [Activity events](Reference-Activity-Events#common-fai
 | `anonymous`, `credential_source` | A pull was needed: whether it was anonymous, and how the set was decided |
 | `binding` | The image was pulled: the binding result |
 | `started` | The submission was valid: `true` once the container started |
-| `start_failed` | The container was created and could not be started |
+| `start_failed`, `start_failure` | The container was created and could not be started; why: `unknown` (no answer in time), `unreachable`, `not_found`, `conflict` or `rejected` |
 | `duplicate_of` | The create came from a duplicate and the user may read the source |
 | `template` | The form was filled from a template the user could still use: `{catalogue id}:{template key}` |
 | `restricted` | An administrator used restricted options: their ids, comma-separated |
@@ -101,7 +105,7 @@ Host failures and the other common reasons: [Activity events](Reference-Activity
 | `changed` | Category names, comma-separated |
 | `image_changed`, `old_image_id`, `new_image_id` | The new container could be read. `old_image_id` is also set when it could not |
 | `rolled_back` | `true` when a failed recreate, or a failed verification, restored the original |
-| `rollback_failed` | `true` when the original could not be restored. No `container_update_rolled_back` row is written then |
+| `rollback_failed` | `true` when the original could not be restored. For an automation, a `container_update_rolled_back` row with result `failure` is written then |
 | `control_moved` | `false` only: the access control could not be moved or copied |
 | `control_restricted` | After `control_moved` is `false`: whether the new container was restricted to administrators |
 | `old_control_kept` | `true` when the original was kept and its control copied |
@@ -112,6 +116,9 @@ Host failures and the other common reasons: [Activity events](Reference-Activity
 | `verify_seconds`, `healthcheck`, `verified` | Written by `container-updater` once the new container started |
 | `verify_failure` | Reason `verification_failed`: `gone`, `exited`, `restarting`, `restarted`, `not_running`, `unhealthy`, `not_healthy`, `unverifiable` or `interrupted` (the run was cancelled during verification before any failure was seen) |
 | `exit_code` | `verify_failure` is `exited`: the exit code, an integer |
+| `stage` | The step that failed, when it was not verification: `stop`, `rename`, `create` or `start` |
+| [Health evidence](Reference-Activity-Events-Host-Changes#health-evidence) | `verify_failure` is `unhealthy` or `not_healthy`: the new container's failed check |
+| `restart_count`, `start_error` | `verify_failure` is `exited`: as for [`container_exited`](Reference-Activity-Events-Host-Changes#host-side-container-changes) |
 | `interrupted`, `settled_late` | As for create |
 | `fields`, `refused` | Failure rows, as for create |
 
@@ -176,6 +183,7 @@ A download writes two rows: one when it is ready to send and one when it ends. T
 
 | Detail key | Action | Present when |
 |---|---|---|
+| `name` | Both | The caller was authorised: the container's name |
 | `download` | Both | The caller was authorised |
 | `path` | Both | The caller was authorised: the requested path, at most 500 characters |
 | `kind` | Both | The path was opened: `file` or `directory` |

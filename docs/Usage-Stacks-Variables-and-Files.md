@@ -101,7 +101,7 @@ A reveal window ends when:
 
 A change of password, role or enabled state closes the window of every session of the user.
 
-Each reveal is recorded as `stack_variable_revealed` and raises the notification event of the same name ([Notifications](Administration-Notifications#event-types)); a password that opens a window is recorded as `reveal_window_opened`. A record never holds the value. [Security](Reference-Security-Stacks#revealing-stack-variables) lists what a reveal discloses and what remains possible without one.
+Each reveal is recorded as `stack_variable_revealed` and raises the notification event of the same name ([Notifications](Administration-Notifications-Event-Types#event-types)); a password that opens a window is recorded as `reveal_window_opened`. A record never holds the value. [Security](Reference-Security-Stacks#revealing-stack-variables) lists what a reveal discloses and what remains possible without one.
 
 ## Companion files
 

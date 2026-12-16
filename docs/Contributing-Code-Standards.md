@@ -70,10 +70,10 @@ docker build -t dockmin:local .
 
 `DOCKMIN_DEVELOPMENT_CHECKS` turns on diagnostics for development ([Configuration](Reference-Configuration#logging-and-diagnostics)).
 
-- When `true`, a failed job run logs `job_run_failed` with the error's traceback. When `false` the line carries `run_id`, `job_id` and the error's class name only.
 - When `true`, dockmin logs `development_checks_enabled` at warning level at every start.
 - When `true`, the component sample page and its `UI kit` link are served to signed-in users. When `false` the page answers not found.
-- Leave it unset in production. A traceback can contain text the failing code handled.
+- When `true`, templates are recompiled as files change ([Frontend conventions](Contributing-Frontend-Conventions)).
+- Leave it unset in production.
 - The shipped `compose.yaml` does not pass the variable.
 
 ## See also

@@ -1090,6 +1090,7 @@ class ContainerImportService:
             logger.error(
                 "container_import_control_claim_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             audit.detail["controls_created"] = 0
 

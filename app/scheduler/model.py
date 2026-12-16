@@ -61,17 +61,23 @@ class Dispatch:
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """What a run did; failure and skipped carry a reason code, and message is product-written."""
+    """What a run did; failure and skipped carry a reason code, and message is product-written.
+
+    `detail` is stored with the run, which its rule's owner can read. `event_detail` goes only to
+    the run's activity event, which administrators read.
+    """
 
     outcome: Literal["success", "partial", "failure", "skipped"]
     attempted: int = 0
     reason: str | None = None
     message: str | None = None
     detail: Mapping[str, DetailValue] = MappingProxyType({})
+    event_detail: Mapping[str, DetailValue] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         """Refuse detail the run history cannot store, while the handler can still react."""
         object.__setattr__(self, "detail", _checked_detail(self.detail))
+        object.__setattr__(self, "event_detail", _checked_detail(self.event_detail))
 
 
 class RunSkipped(Exception):

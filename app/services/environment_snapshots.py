@@ -251,6 +251,7 @@ class EnvironmentSnapshotService:
                 logger.error(
                     "snapshot_refresh_failed",
                     extra={"environment_id": environment_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
                 return RefreshResult(environment_id, None, False)
 
@@ -287,6 +288,7 @@ class EnvironmentSnapshotService:
             logger.debug(
                 "snapshot_read_failed",
                 extra={"environment_id": target.environment.id, "error": type(error).__name__},
+                exc_info=error,
             )
             if isinstance(error, VersionUnsupported):
                 await self._registry.invalidate(target.environment.id)
@@ -422,7 +424,14 @@ class EnvironmentSnapshotService:
             if connection_fingerprint(current, await tls.get(environment_id)) != target.fingerprint:
                 return RefreshResult(environment_id, current.status, False, superseded=True)
             await environments.record_status(environment_id, record)
-            await _record_transition(db, self._clock, environment_id, current.status, record)
+            await _record_transition(
+                db,
+                self._clock,
+                environment_id,
+                current.status,
+                record,
+                observed.contacted_at(environment_id, current.last_contacted_at),
+            )
             if counts is not None:
                 await snapshots.record_counts(environment_id, record.checked_at, counts)
             else:
@@ -442,7 +451,12 @@ class EnvironmentSnapshotService:
 
 
 async def _record_transition(
-    db: Session, clock: Clock, environment_id: int, previous: str, record: StatusRecord
+    db: Session,
+    clock: Clock,
+    environment_id: int,
+    previous: str,
+    record: StatusRecord,
+    last_contact: str | None,
 ) -> None:
     match previous, record.status:
         case "reachable", "unreachable":
@@ -454,6 +468,11 @@ async def _record_transition(
     detail: dict[str, DetailValue] = {"previous_status": previous}
     if record.failed_stage is not None:
         detail["failed_stage"] = record.failed_stage
+    if record.message:
+        detail["message"] = record.message
+    if action == ENVIRONMENT_REACHABLE_ACTION and last_contact is not None:
+        gap = parse_timestamp(record.checked_at) - parse_timestamp(last_contact)
+        detail["unreachable_seconds"] = max(0, int(gap.total_seconds()))
     await ActivityRecorder(db, clock).record_event(
         SubsystemActor(REFRESHER_SUBSYSTEM, None),
         action=action,
@@ -659,4 +678,5 @@ class SnapshotPokes:
             logger.error(
                 "snapshot_poke_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )

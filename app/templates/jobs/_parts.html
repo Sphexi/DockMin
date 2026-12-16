@@ -19,7 +19,7 @@
 {% macro job_state(view) -%}
 {% set job = view.summary.job %}
 {% if view.state == "paused" %}{% set paused_until %}until <time datetime="{{ view.paused_until|timestamp_iso }}">{{ view.paused_until|timestamp }}</time>{% endset %}{{ job_state_badge("paused", paused_until) }}
-{%- elif view.state == "unscheduled" %}{{ badge("Nothing scheduled", "warn") }}
+{%- elif view.state == "unscheduled" %}{{ badge("Nothing scheduled", "warn") }}{% if view.unscheduled %} <span class="cell-note">{{ view.unscheduled.message }}</span>{% endif %}
 {%- elif view.state == "auto_disabled" %}{{ job_state_badge("auto_disabled", job.consecutive_failures ~ (" failure" if job.consecutive_failures == 1 else " failures")) }}
 {%- else %}{{ job_state_badge(view.state) }}
 {%- endif %}

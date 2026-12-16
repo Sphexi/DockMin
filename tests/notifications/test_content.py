@@ -10,9 +10,11 @@ from app.notifications import content
 from app.notifications.content import (
     MAX_EVENTS_PER_MESSAGE,
     MAX_FIELD_CHARS,
+    MAX_OUTPUT_CHARS,
     NotificationEvent,
     channel_test_event,
     clean,
+    clean_block,
     escape_discord,
     escape_slack,
     escape_teams,
@@ -65,6 +67,10 @@ def test_the_webhook_body_carries_the_documented_fields_and_nothing_more() -> No
                 "run_id": None,
                 "reason": None,
                 "details": {},
+                "summary": "Update applied: web",
+                "facts": {},
+                "output": None,
+                "earlier_event_id": None,
             }
         ],
         "not_sent": [],
@@ -86,7 +92,8 @@ def test_an_event_with_no_environment_rule_or_link_renders_each_as_null() -> Non
 def test_the_webhook_body_is_compact_utf8_so_a_signature_covers_exactly_these_bytes() -> None:
     raw = webhook_body("caf\u00e9", [event(target_name="naïve")], SENT_AT).rendering
 
-    assert b": " not in raw and b", " not in raw
+    compact = json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"))
+    assert raw == compact.encode("utf-8")
     assert "caf\u00e9".encode() in raw and "naïve".encode() in raw
 
 
@@ -159,14 +166,13 @@ def test_a_test_notification_is_a_fixed_event_naming_the_channel_and_the_adminis
 def test_ntfy_puts_the_title_and_tag_in_headers_and_the_fields_in_the_text() -> None:
     message = ntfy_message([event(link=LINK)]).rendering
 
-    assert message.title == "dockmin: Update applied"
+    assert message.title == "dockmin: Update applied: web"
     assert message.tags == "white_check_mark"
     assert message.body.splitlines() == [
-        "Update applied (success)",
-        "  Target: container web",
+        "Update applied: web",
+        "  Container: web",
         "  Environment: prod",
         "  Automation: nightly",
-        "  Actor: container-updater",
         "  Event: 7",
         "  Time: 2030-01-02T03:00:00Z",
         f"  Link: {LINK}",
@@ -193,9 +199,9 @@ def test_several_events_share_a_title_that_counts_them() -> None:
 def test_gotify_sends_title_message_and_priority_five() -> None:
     payload = gotify_payload([event()]).rendering
 
-    assert payload["title"] == "dockmin: Update applied"
+    assert payload["title"] == "dockmin: Update applied: web"
     assert payload["priority"] == 5
-    assert "Target: container web" in payload["message"]
+    assert "Container: web" in payload["message"]
 
 
 def test_discord_sends_one_embed_and_allows_no_mentions() -> None:
@@ -203,10 +209,10 @@ def test_discord_sends_one_embed_and_allows_no_mentions() -> None:
 
     [embed] = payload["embeds"]
     assert payload["allowed_mentions"] == {"parse": []}
-    assert payload["content"] == "dockmin: Update applied"
+    assert payload["content"] == "dockmin: Update applied\\: web"
     assert embed["color"] == 0x2ECC71 and embed["timestamp"] == "2030-01-02T03:00:00Z"
     assert embed["title"] == "Update applied\\: web" and embed["url"] == LINK
-    assert embed["fields"][0] == {"name": "Target", "value": "container web", "inline": True}
+    assert embed["fields"][0] == {"name": "Container", "value": "web", "inline": True}
 
 
 def test_a_failure_colours_the_discord_embed_red() -> None:
@@ -236,14 +242,16 @@ def test_a_discord_message_of_many_long_events_carries_at_most_ten_embeds_within
 
 def test_slack_escapes_the_three_control_characters_in_every_user_supplied_value() -> None:
     payload = slack_payload(
-        [event(target_name="<!channel> & <http://x|y>", actor_name="a<b")]
+        [event(target_name="<!channel> & <http://x|y>", actor_type="user", actor_name="a<b")]
     ).rendering
 
     fields = [item["text"] for item in payload["blocks"][1]["fields"]]
-    assert "Target: container &lt;!channel&gt; &amp; &lt;http:/\u2060/x|y&gt;" in fields
+    assert "Container: &lt;!channel&gt; &amp; &lt;http:/\u2060/x|y&gt;" in fields
     assert "Actor: a&lt;b" in fields
     assert all(item["emoji"] is False for item in payload["blocks"][1]["fields"])
-    assert payload["text"] == "dockmin: Update applied"
+    assert payload["text"] == (
+        "dockmin: Update applied: &lt;!channel&gt; &amp; &lt;http:/\u2060/x|y&gt;"
+    )
 
 
 def test_slack_writes_a_link_in_its_own_syntax() -> None:
@@ -265,10 +273,9 @@ def test_teams_sends_one_adaptive_card_with_a_fact_set_per_event() -> None:
     assert (card["type"], card["version"]) == ("AdaptiveCard", "1.4")
     assert card["body"][0]["text"] == "dockmin: 2 events"
     assert [fact["title"] for fact in facts[0]["facts"]] == [
-        "Target",
+        "Container",
         "Environment",
         "Automation",
-        "Actor",
         "Event",
         "Time",
     ]
@@ -284,7 +291,7 @@ def test_teams_escapes_markdown_in_text_blocks() -> None:
     payload = teams_payload([event(target_name="**bold** [x](y)")]).rendering
 
     facts = payload["attachments"][0]["content"]["body"][1]["items"][1]["facts"]
-    assert facts[0]["value"] == "container \\*\\*bold\\*\\* \\[x\\]\\(y\\)"
+    assert facts[0]["value"] == "\\*\\*bold\\*\\* \\[x\\]\\(y\\)"
 
 
 @pytest.mark.parametrize(
@@ -308,10 +315,10 @@ def test_an_email_has_a_plain_text_body_and_the_envelope_headers() -> None:
 
     assert message["From"] == SENDER
     assert message["To"] == f"{RECIPIENT}, dev@example.test"
-    assert message["Subject"] == "dockmin: Update applied"
+    assert message["Subject"] == "dockmin: Update applied: web"
     assert message["Message-ID"].endswith("@example.test>")
     assert message.get_content_type() == "text/plain"
-    assert "Target: container web" in message.get_content()
+    assert "Container: web" in message.get_content()
 
 
 def test_a_line_break_smuggled_into_a_field_cannot_add_a_header() -> None:
@@ -374,6 +381,22 @@ def test_anything_but_a_plain_mailbox_is_refused(address: str) -> None:
 )
 def test_clean_collapses_spacing_and_drops_invisible_characters(raw: str, cleaned: str) -> None:
     assert clean(raw) == cleaned
+
+
+@pytest.mark.parametrize(
+    ("raw", "cleaned"),
+    [
+        ("one\r\ntwo", "one\ntwo"),
+        ("one\n\n \ntwo\n", "one\ntwo"),
+        ("\x1b[31mred\u202e", "[31mred"),
+        ("start\n" + "x" * MAX_OUTPUT_CHARS, "x" * MAX_OUTPUT_CHARS),
+    ],
+    ids=["line-breaks", "blank-lines", "invisible-characters", "keeps-the-end"],
+)
+def test_a_block_keeps_its_lines_and_its_end_without_invisible_characters(
+    raw: str, cleaned: str
+) -> None:
+    assert clean_block(raw) == cleaned
 
 
 @pytest.mark.parametrize(

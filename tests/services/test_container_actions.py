@@ -96,7 +96,7 @@ async def act(
     [
         ("start", JOB, "container_started", "job", {"changed": True}),
         ("stop", WEB, "container_stopped", "web", {"changed": True}),
-        ("restart", WEB, "container_restarted", "web", {}),
+        ("restart", WEB, "container_restarted", "web", {"reference": "nginx:1"}),
         ("kill", WEB, "container_killed", "web", {}),
         ("pause", WEB, "container_paused", "web", {}),
         ("unpause", CACHE, "container_unpaused", "cache", {}),
@@ -109,7 +109,7 @@ async def test_every_action_records_one_success_row_with_the_user_the_target_and
     container: str,
     event: str,
     name: str,
-    extra: dict[str, bool],
+    extra: dict[str, Any],
 ) -> None:
     await act(stocked, action, container, expected_name=name)
 
@@ -773,8 +773,12 @@ async def test_restarting_an_owner_restarts_its_running_joiners_once_it_is_healt
     rows = await container_rows(joined)
     assert [r["target_id"] for r in rows] == [OWNER, BY_ID, BY_NAME]
     assert {r["actor_user_id"] for r in rows} == {ADMIN_ID}
-    assert rows[0]["detail"] == {"name": "vpn", "joiners": "torrent, indexer"}
-    assert rows[1]["detail"] == {"name": "torrent", "joined": "vpn"}
+    assert rows[0]["detail"] == {
+        "name": "vpn",
+        "reference": "nginx:1",
+        "joiners": "torrent, indexer",
+    }
+    assert rows[1]["detail"] == {"name": "torrent", "reference": "nginx:1", "joined": "vpn"}
     assert (rows[1]["action"], rows[1]["result"]) == ("container_restarted", "success")
 
 
@@ -798,6 +802,7 @@ async def test_a_joiner_the_user_may_not_restart_is_reported_and_left_alone(
     assert [r["target_id"] for r in rows] == [OWNER, READ_ONLY, BY_ID]
     assert rows[0]["detail"] == {
         "name": "vpn",
+        "reference": "nginx:1",
         "joiners": "torrent",
         "joiners_refused": "viewer",
         "joiners_hidden": 2,
@@ -850,7 +855,11 @@ async def test_the_chain_of_containers_sharing_a_network_is_named_and_restarted_
         ("sidecar", "done"),
     ]
     rows = {r["target_id"]: r for r in await container_rows(joined)}
-    assert rows[GRANDCHILD]["detail"] == {"name": "sidecar", "joined": "torrent"}
+    assert rows[GRANDCHILD]["detail"] == {
+        "name": "sidecar",
+        "reference": "nginx:1",
+        "joined": "torrent",
+    }
 
 
 async def test_a_joiner_that_appeared_after_the_confirmation_is_reported_and_left_alone(

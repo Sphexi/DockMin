@@ -95,7 +95,7 @@ class TagClient:
         except TimeoutError:
             failure = ManifestCheckKind.TIMEOUT
         except Exception as error:
-            _log.error("tag_list_crashed", extra={"error": type(error).__name__})
+            _log.error("tag_list_crashed", extra={"error": type(error).__name__}, exc_info=error)
             failure = ManifestCheckKind.PROTOCOL
         if failure is not None:
             _log.debug("tag_list_failed", extra={"kind": failure.value})

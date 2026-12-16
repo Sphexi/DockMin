@@ -341,7 +341,9 @@ class BulkBindingService:
         except ProductError as error:
             return BoundItem(image.reference, image.display, address, "failed", str(error))
         except Exception as error:
-            logger.error("bulk_binding_write_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "bulk_binding_write_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
             return BoundItem(image.reference, image.display, address, "failed", FAILED_MESSAGE)
         if outcome == "skipped":
             return BoundItem(image.reference, image.display, address, "skipped", BOUND_MEANWHILE)

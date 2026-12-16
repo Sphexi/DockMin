@@ -230,6 +230,11 @@
       ],
       "description": "The whole `detail` object with keys sorted. At most 32 keys; string values are cut to 512 characters. Null when there is none.",
       "title": "Detail"
+    },
+    "summary": {
+      "description": "The event as one plain sentence, for people. Its wording may change; read the other fields to act on an event. Absent from older files.",
+      "title": "Summary",
+      "type": "string"
     }
   },
   "required": [

@@ -91,7 +91,12 @@ async def record_interruption(
                         target_id=str(job.id),
                         environment_id=job.environment_id,
                         result="failure",
-                        detail={"reason": reason, "trigger": run.trigger, **rule},
+                        detail={
+                            "reason": reason,
+                            "message": _message(reason, run),
+                            "trigger": run.trigger,
+                            **rule,
+                        },
                     )
                 return True
 
@@ -136,6 +141,7 @@ async def _interrupt_in_flight(database: Database, handlers: HandlerRegistry, cl
                     "job_id": run.scheduled_job_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
     return interrupted
 

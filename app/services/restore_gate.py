@@ -207,7 +207,9 @@ def _refusal(request: Request, gate: RestoreGate) -> Response:
             render_page(request, "restore/offline.html", context, status_code=503, headers=headers)
         )
     except Exception as error:
-        logger.error("offline_page_render_failed", extra={"error": type(error).__name__})
+        logger.error(
+            "offline_page_render_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
         return no_store(PlainTextResponse(message, status_code=503, headers=headers))
 
 

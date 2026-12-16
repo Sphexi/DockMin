@@ -817,9 +817,38 @@ async def test_a_container_that_no_longer_exists_is_shown_by_the_name_the_event_
     listing = await admin_client.get("/activity")
 
     assert target_text(page.text) == f"recreated-web {gone} Deleted"
-    row = next(r for r in Page(OK, listing.text).tags("tr") if gone in r.text())
-    assert " ".join(row.text().split()).count("recreated-web") == 1
-    assert gone in row.text()
+    [row] = [r for r in Page(OK, listing.text).tags("tr") if "recreated-web" in r.text()]
+    assert "recreated-web was restarted" in " ".join(row.text().split())
+    assert gone not in row.text()
+
+
+def web_event(
+    action: str, minute: int, environment: int, detail: dict[str, Any]
+) -> tuple[Any, ...]:
+    return event_row(
+        action, minute, environment=environment, target="8" * 64, detail=json.dumps(detail)
+    )
+
+
+async def test_the_event_page_shows_the_reason_the_output_and_the_linked_events(
+    admin_client: AsyncClient, world: World, app: FastAPI, container_host: ContainerEngine
+) -> None:
+    container_host.add("8" * 64, "web")
+    output = {"name": "web", "health_exit_code": 1, "health_output": "<b>refused</b>\nbye"}
+    [first] = insert_events(app, [web_event("container_unhealthy", 2, world.remote_id, output)])
+    cause = {"name": "web", "cause_event_id": int(first), "window_seconds": 3600}
+    [second] = insert_events(app, [web_event("container_restarted", 1, world.remote_id, cause)])
+
+    unhealthy = (await admin_client.get(f"/activity/{first}")).text
+    restarted = (await admin_client.get(f"/activity/{second}")).text
+
+    assert '<h1 class="page-header__title">web is unhealthy</h1>' in unhealthy
+    assert "&lt;b&gt;refused&lt;/b&gt;\nbye</pre>" in unhealthy
+    assert "tab=logs&amp;since=" in unhealthy
+    assert f'href="/activity/{second}"' in unhealthy
+    assert f'href="/activity/{first}"' in restarted
+    assert "Limit counted over" in restarted and "1 hour" in restarted
+    assert "Unhealthy</span>" in unhealthy
 
 
 async def test_the_log_links_targets_with_the_log_as_origin_and_a_stack_only_once_managed(

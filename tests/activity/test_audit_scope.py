@@ -253,15 +253,14 @@ async def test_a_block_that_reports_no_change_leaves_no_row(
     assert await read_rows(db) == []
 
 
-async def test_a_failing_failure_write_re_raises_the_original_and_logs_only_the_class(
+async def test_a_failing_failure_write_re_raises_the_original_and_logs_its_cause(
     recorder: ActivityRecorder,
     actor: UserActor,
     monkeypatch: pytest.MonkeyPatch,
     logged: Any,
-    log_stream: Any,
 ) -> None:
     async def refuse(self: ActivityEventRepository, **columns: Any) -> None:
-        raise sqlite3.DatabaseError("write refused: secret text")
+        raise sqlite3.DatabaseError("write refused")
 
     monkeypatch.setattr(ActivityEventRepository, "insert", refuse)
 
@@ -276,7 +275,7 @@ async def test_a_failing_failure_write_re_raises_the_original_and_logs_only_the_
         "failure",
         "ValidationFailed",
     )
-    assert "secret text" not in log_stream.getvalue()
+    assert "DatabaseError: write refused" in record["exception"]
 
 
 async def test_a_success_row_that_cannot_be_written_without_a_transaction_is_logged_not_raised(

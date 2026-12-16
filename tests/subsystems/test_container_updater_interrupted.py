@@ -9,6 +9,7 @@ from app.services import container_recreate
 from app.services.container_recreate import ContainerRecreateService
 from tests.automation_support import counts
 from tests.docker_engine.container_engine import created_id
+from tests.docker_engine.fake_engine import Stall
 from tests.provisioning_support import OLD
 from tests.updater_support import UPDATER, World, container
 
@@ -26,6 +27,8 @@ NORMAL_KEYS = {
     "failed_container_id",
     "stage",
     "verify_failure",
+    "exit_code",
+    "restart_count",
 }
 RULE_KEYS = {"rule_id", "rule_name"}
 WATCHED = {"action": "update", "verify_seconds": 60}
@@ -182,21 +185,68 @@ async def test_a_run_cancelled_outside_verification_writes_no_rollback_row(world
     assert world.rows(ROLLED_BACK) == []
 
 
-async def test_a_failed_update_whose_rollback_also_fails_writes_no_rollback_row(
+async def test_a_failed_update_whose_rollback_also_fails_is_counted_and_names_what_was_left(
     world: World,
 ) -> None:
     world.new_image(3)
     world.host.fail("start", 500, target=NEW)
     world.host.fail("rename", 500, skip=1)
+    rule_id, job = await world.rule(container("web"))
+
+    result = await world.run(job)
+
+    [failure] = world.rows(RECREATED)
+    [rollback] = world.rows(ROLLED_BACK)
+    detail = rollback["detail"]
+    parked = world.host.boxes[OLD].name
+    assert result.outcome == "failure"
+    assert failure["detail"]["rollback_failed"] is True
+    assert (rollback["result"], rollback["target_id"], rollback["rule_id"]) == (
+        "failure",
+        OLD,
+        rule_id,
+    )
+    assert (detail["name"], detail["kept_as"]) == ("web", parked)
+    assert parked != "web"
+    assert (detail["reason"], detail["stage"], detail["rollback_step"]) == (
+        "rollback_failed",
+        "start",
+        "rename_original",
+    )
+    assert counts(result)["rollback_failed"] == 1
+    assert "rolled_back" not in counts(result)
+
+
+async def test_a_cancelled_update_whose_rollback_fails_writes_the_failed_rollback_row(
+    world: World,
+) -> None:
+    world.new_image(3)
+    world.host.fail("rename", 500, skip=1)
+    crash = CrashesNewContainer(world)
+    _, job = await world.rule(container("web"))
+    crash.run = start_run(world, job)
+
+    with pytest.raises(asyncio.CancelledError):
+        await crash.run
+
+    [rollback] = world.rows(ROLLED_BACK)
+    assert (rollback["result"], rollback["detail"]["interrupted"]) == ("failure", True)
+    assert rollback["detail"]["kept_as"] == world.host.boxes[OLD].name
+
+
+async def test_an_update_step_that_times_out_is_not_recorded_as_a_failed_rollback(
+    world: World,
+) -> None:
+    world.new_image(3)
+    world.host.route("POST", "/containers/create", Stall())
     _, job = await world.rule(container("web"))
 
     result = await world.run(job)
 
     [failure] = world.rows(RECREATED)
-    assert result.outcome == "failure"
-    assert failure["detail"]["rollback_failed"] is True
+    assert failure["detail"]["reason"] == "outcome_unknown"
     assert world.rows(ROLLED_BACK) == []
-    assert "rolled_back" not in counts(result)
+    assert "rollback_failed" not in counts(result)
 
 
 async def test_a_cancel_while_the_replacement_reports_unhealthy_rolls_back_and_holds_the_digest(

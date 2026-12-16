@@ -19,7 +19,7 @@ MAX_SUBSCRIPTIONS: Final = 64
 MAX_SCOPED_ENVIRONMENTS: Final = 10_000
 
 _COLUMNS = (
-    "id, name, kind, settings, secrets_ciphertext, is_enabled, environment_scope, "
+    "id, name, kind, settings, secrets_ciphertext, is_enabled, include_output, environment_scope, "
     "last_success_at, last_error_at, last_error, created_at, updated_at"
 )
 _SELECT = f"SELECT {_COLUMNS} FROM notification_channel"
@@ -35,6 +35,7 @@ class NotificationChannel:
     settings: dict[str, Any]
     secrets_ciphertext: str | None = field(repr=False)
     is_enabled: bool
+    include_output: bool
     environment_scope: EnvironmentScope
     last_success_at: str | None
     last_error_at: str | None
@@ -58,6 +59,7 @@ class NotificationChannelRepository(ClockedRepository[NotificationChannel]):
             settings=json.loads(row["settings"]),
             secrets_ciphertext=row["secrets_ciphertext"],
             is_enabled=bool(row["is_enabled"]),
+            include_output=bool(row["include_output"]),
             environment_scope=row["environment_scope"],
             last_success_at=row["last_success_at"],
             last_error_at=row["last_error_at"],
@@ -97,14 +99,25 @@ class NotificationChannelRepository(ClockedRepository[NotificationChannel]):
         settings: dict[str, Any],
         is_enabled: bool,
         environment_scope: EnvironmentScope,
+        include_output: bool = False,
     ) -> NotificationChannel:
         """Insert a channel with no secret. DuplicateError on a name already taken."""
         now = self._now()
         with constraints_as_domain_errors("notification channel"):
             result = await self._execute(
                 "INSERT INTO notification_channel (name, kind, settings, is_enabled, "
-                "environment_scope, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name, kind, json.dumps(settings), int(is_enabled), environment_scope, now, now),
+                "include_output, environment_scope, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    kind,
+                    json.dumps(settings),
+                    int(is_enabled),
+                    int(include_output),
+                    environment_scope,
+                    now,
+                    now,
+                ),
             )
         return await self._created(result, self.get)
 
@@ -115,6 +128,7 @@ class NotificationChannelRepository(ClockedRepository[NotificationChannel]):
         name: str,
         settings: dict[str, Any],
         is_enabled: bool,
+        include_output: bool,
         environment_scope: EnvironmentScope,
     ) -> bool:
         """Change a channel's editable columns; False when it does not exist.
@@ -124,11 +138,12 @@ class NotificationChannelRepository(ClockedRepository[NotificationChannel]):
         with constraints_as_domain_errors("notification channel"):
             result = await self._execute(
                 "UPDATE notification_channel SET name = ?, settings = ?, is_enabled = ?, "
-                "environment_scope = ?, updated_at = ? WHERE id = ?",
+                "include_output = ?, environment_scope = ?, updated_at = ? WHERE id = ?",
                 (
                     name,
                     json.dumps(settings),
                     int(is_enabled),
+                    int(include_output),
                     environment_scope,
                     self._now(),
                     channel_id,

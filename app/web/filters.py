@@ -1,5 +1,6 @@
 """Template filters that format timestamps, ages, byte sizes and durations for display."""
 
+import shlex
 import unicodedata
 from datetime import UTC, datetime, timedelta
 
@@ -116,3 +117,17 @@ def visible_text(value: object) -> Markup:
     if run:
         parts.append(escape("".join(run)))
     return Markup("").join(parts)
+
+
+def visible_lines(value: object) -> Markup:
+    """Escape text as `visible_text` does, keeping its line breaks and tabs."""
+    text = "" if value is None else str(value)
+    return Markup("\n").join(
+        Markup("\t").join(visible_text(cell) for cell in line.split("\t"))
+        for line in text.split("\n")
+    )
+
+
+def shell_word(value: object) -> str:
+    """Quote a value so a POSIX shell reads it as one word."""
+    return shlex.quote("" if value is None else str(value))

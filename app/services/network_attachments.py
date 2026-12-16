@@ -585,6 +585,7 @@ class NetworkAttachmentService:
                         "environment_id": environment_id,
                         "error": type(write_error).__name__,
                     },
+                    exc_info=write_error,
                 )
 
 

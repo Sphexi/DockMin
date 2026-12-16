@@ -178,7 +178,9 @@ async def remove_orphan_directories(
         known = await known_project_directories(db, clock)
         removed = await files.sweep(known, min_age_seconds=min_age_seconds)
     except Exception as error:
-        logger.warning("stack_orphan_sweep_failed", extra={"error": type(error).__name__})
+        logger.warning(
+            "stack_orphan_sweep_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
         return 0
     if removed:
         logger.info("stack_orphan_directories_removed", extra={"count": removed})
@@ -1062,7 +1064,7 @@ class StackService:
         also_start: Sequence[str],
     ) -> StackOutcome:
         audit = current_audit()
-        audit.detail["method"] = RESTART_METHOD
+        audit.detail.update(method=RESTART_METHOD, trigger="schedule")
         with named_reasons():
             row = await self._runner.automation_stack(actor, environment_id, name)
             audit.target_id = row.name

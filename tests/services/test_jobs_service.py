@@ -1,5 +1,6 @@
 """The job service: administrator-only reads and actions, run now, re-enable, subsystem switch."""
 
+import json
 from dataclasses import dataclass, replace
 
 import pytest
@@ -118,6 +119,9 @@ async def test_a_rule_less_job_is_paused_and_resumed_with_the_administrator_as_a
 
     recorded = await events(started_app, since=mark)
     assert (paused.state, resumed.state) == ("paused", "scheduled")
+    assert {json.loads(e["detail"])["subsystem"] for e in recorded} == {
+        "environment-snapshot-refresher"
+    }
     assert [e["action"] for e in recorded] == ["scheduled_job_paused", "scheduled_job_resumed"]
     assert {(e["actor_type"], e["actor_user_id"], e["target_type"]) for e in recorded} == {
         ("user", ADMIN.user_id, "scheduled_job")
@@ -285,6 +289,7 @@ async def test_a_job_disabled_after_failures_is_enabled_again_with_its_counter_r
     assert (before.state, after.state) == ("auto_disabled", "scheduled")
     assert (stored["consecutive_failures"], stored["next_run_at"] is not None) == (0, True)
     assert (request["action"], request["actor_user_id"]) == ("scheduled_job_enabled", ADMIN.user_id)
+    assert json.loads(request["detail"]).keys() == {"subsystem", "rule_name"}
 
 
 async def test_switching_a_subsystem_off_and_on_reschedules_its_jobs_and_records_both(

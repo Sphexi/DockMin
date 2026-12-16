@@ -451,7 +451,7 @@ async def test_a_failing_reconcile_is_logged_and_does_not_stop_start(
 
     [record] = logged("engine_events_reconcile_failed")
     assert record["error"] == "RuntimeError"
-    assert "database is gone" not in str(record)
+    assert "RuntimeError: database is gone" in record["exception"]
 
 
 async def test_closing_ends_every_watcher_and_the_reconcile_loop_and_blocks_a_restart(

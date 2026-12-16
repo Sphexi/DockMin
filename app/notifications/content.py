@@ -7,15 +7,19 @@ from datetime import UTC, datetime
 from typing import Final, Literal
 
 from app.notifications.details import EventDetails
+from app.notifications.facts import Fact
 
 MAX_EVENTS_PER_MESSAGE: Final = 20
 MAX_FIELD_CHARS: Final = 160
 MAX_LINK_CHARS: Final = 600
 MAX_ADDRESS_CHARS: Final = 254
+MAX_OUTPUT_CHARS: Final = 512
 
 type ActorType = Literal["user", "subsystem", "anonymous"]
+type Tone = Literal["ok", "warn", "danger", "info"]
 
 _LINK: Final = re.compile(r"https?://[\x21-\x7e]+", re.ASCII)
+_WWW: Final = re.compile(r"\bwww(?=\.)", re.IGNORECASE)
 _LINK_ENCODED: Final = str.maketrans({c: f"%{ord(c):02X}" for c in "()|<>\"'"})
 _LOCAL_PART: Final = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}", re.ASCII)
 _DOMAIN_LABEL: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", re.ASCII)
@@ -27,7 +31,11 @@ _TEAMS_SPECIALS: Final = frozenset("\\*_~`|>#[]()<")
 
 @dataclass(frozen=True, slots=True)
 class NotificationEvent:
-    """A notification's fields: the row's columns plus its allow-listed detail keys."""
+    """A notification's fields: the row's columns plus the detail keys messages may carry.
+
+    `output` is workload text and is set only for a channel that includes it; `output_withheld`
+    says the row holds some that this channel leaves out.
+    """
 
     id: int
     type: str
@@ -45,6 +53,17 @@ class NotificationEvent:
     target_id: str | None = None
     run_id: int | None = None
     details: EventDetails = field(default_factory=EventDetails)
+    headline: str = ""
+    why: str = ""
+    summary: str = ""
+    tone: Tone | None = None
+    target_label: str = ""
+    check: str = ""
+    earlier: str = ""
+    earlier_event_id: int | None = None
+    output: str = ""
+    output_withheld: bool = False
+    facts: tuple[Fact, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +94,12 @@ def clean(text: str, limit: int = MAX_FIELD_CHARS) -> str:
             kept.append(char)
     collapsed = " ".join("".join(kept).split())
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+
+
+def clean_block(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    """Strip what `clean` strips but keep line breaks, and cut to the last `limit` characters."""
+    lines = (clean(line, len(line) + 1) for line in text[-limit * 4 :].split("\n"))
+    return "\n".join(line for line in lines if line)[-limit:].lstrip()
 
 
 def as_utc(moment: datetime) -> datetime:
@@ -135,8 +160,8 @@ def utf16_len(text: str) -> int:
 
 
 def defang(text: str) -> str:
-    """Break every scheme separator so a chat or mail client does not auto-link the text."""
-    return text.replace("://", ":/\u2060/")
+    """Break every scheme separator and `www.` so a chat or mail client does not link the text."""
+    return _WWW.sub("\\g<0>\u2060", text.replace("://", ":/\u2060/"))
 
 
 def escape_slack(text: str) -> str:

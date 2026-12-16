@@ -11,10 +11,22 @@ from typing import Final, Protocol
 from app.db.engine import Database
 from app.db.repositories.activity_event import ActivityEventRepository, DetailValue
 from app.db.repositories.clocked import Clock, utc_now
-from app.docker_engine.errors import EngineError
-from app.docker_engine.models import EngineEvent, SwarmService
+from app.docker_engine.errors import (
+    EngineError,
+    EnvironmentUnreachable,
+    NotFound,
+    ResponseTooLarge,
+)
+from app.docker_engine.models import ContainerInspect, EngineEvent, SwarmService
 from app.logging import get_logger
 from app.services.activity import ActivityRecorder, SubsystemActor
+from app.services.container_evidence import (
+    engine_moment,
+    exit_evidence,
+    health_command,
+    health_evidence,
+)
+from app.services.object_inspector import EnvironmentUnavailable
 from app.subsystems.container_state_classifier import (
     EXITED_ACTION,
     HEALTH_RECOVERED_ACTION,
@@ -37,6 +49,8 @@ QUEUE_SIZE: Final = 64
 REPLAY_WITHIN: Final = timedelta(seconds=180)
 REPLAY_ROWS: Final = 512
 SERVICE_READ_SECONDS: Final = 60.0
+INSPECT_SECONDS: Final = 3.0
+RESTARTED_ACTION: Final = "container_restarted"
 
 _ACTIONS: Final = frozenset({"kill", "oom", "die", "destroy"})
 _HEALTH_PREFIX: Final = "health_status"
@@ -46,12 +60,19 @@ class _ServicesApi(Protocol):
     def list(self) -> Awaitable[list[SwarmService]]: ...
 
 
-class ServicesClient(Protocol):
+class _ContainersApi(Protocol):
+    def inspect(self, container_id: str) -> Awaitable[ContainerInspect]: ...
+
+
+class RecorderClient(Protocol):
     @property
     def swarm_services(self) -> _ServicesApi: ...
 
+    @property
+    def containers(self) -> _ContainersApi: ...
 
-type ClientFor = Callable[[int], Awaitable[ServicesClient]]
+
+type ClientFor = Callable[[int], Awaitable[RecorderClient]]
 type _WindowKey = tuple[str, str]
 type _ReplayKey = tuple[str, str, int]
 
@@ -155,6 +176,7 @@ class ContainerStateRecorder:
             logger.warning(
                 "host_change_replay_read_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return
         state.replayed = frozenset(keys)
@@ -162,6 +184,7 @@ class ContainerStateRecorder:
     def watcher_stopped(self, environment_id: int) -> None:
         state = self._environments.get(environment_id)
         if state is not None:
+            state.classifier.interrupted()
             self._report_dropped(environment_id, state, self._monotonic())
 
     def environment_removed(self, environment_id: int) -> None:
@@ -271,12 +294,13 @@ class ContainerStateRecorder:
             services = await client.swarm_services.list()
         except asyncio.CancelledError:
             raise
-        except EngineError:
+        except (EngineError, EnvironmentUnavailable):
             state.service_ids = frozenset()
         except Exception as error:
             logger.warning(
                 "host_change_services_read_failed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             state.service_ids = frozenset()
         else:
@@ -286,6 +310,7 @@ class ContainerStateRecorder:
         while state.queue:
             change = state.queue.popleft()
             try:
+                change.detail.update(await self._evidence(environment_id, change))
                 await self._write(environment_id, change)
             except Exception as error:
                 logger.warning(
@@ -295,7 +320,82 @@ class ContainerStateRecorder:
                         "action": change.action,
                         "error": type(error).__name__,
                     },
+                    exc_info=error,
                 )
+
+    async def _evidence(self, environment_id: int, change: HostChange) -> dict[str, DetailValue]:
+        """Read what the Engine's event leaves out; a read that fails says why, never raises."""
+        if change.action == HEALTH_RECOVERED_ACTION:
+            try:
+                return await self._recovery_cause(environment_id, change)
+            except Exception as error:
+                logger.warning(
+                    "host_change_cause_read_failed",
+                    extra={"environment_id": environment_id, "error": type(error).__name__},
+                    exc_info=error,
+                )
+                return {}
+        if self._client_for is None:
+            return {}
+        try:
+            async with asyncio.timeout(INSPECT_SECONDS):
+                client = await self._client_for(environment_id)
+                inspected = await client.containers.inspect(change.container_id)
+        except TimeoutError:
+            return {"health_unavailable": "timeout"}
+        except ResponseTooLarge:
+            return {"health_unavailable": "too_large"}
+        except NotFound:
+            return {"health_unavailable": "removed"}
+        except (EnvironmentUnreachable, EnvironmentUnavailable):
+            return {"health_unavailable": "unreachable"}
+        except Exception as error:
+            if not isinstance(error, EngineError):
+                logger.warning(
+                    "host_change_inspect_failed",
+                    extra={"environment_id": environment_id, "error": type(error).__name__},
+                    exc_info=error,
+                )
+            return {"health_unavailable": "read_failed"}
+        if inspected.id != change.container_id:
+            return {"health_unavailable": "replaced"}
+        stamp = change.detail.get("engine_time_nano")
+        at = engine_moment(stamp) if isinstance(stamp, int) else None
+        if change.action == EXITED_ACTION:
+            return exit_evidence(inspected, at=at)
+        evidence = health_evidence(inspected, at=at)
+        if command := health_command(inspected):
+            evidence["health_command"] = command
+        return evidence
+
+    async def _recovery_cause(
+        self, environment_id: int, change: HostChange
+    ) -> dict[str, DetailValue]:
+        """Name the restart that followed the unhealthy turn, or the turn itself."""
+        if not change.unhealthy_nano:
+            return {}
+        async with self._database.session() as db:
+            events = ActivityEventRepository(db, self._clock)
+            turn = await events.latest_object_event(
+                environment_id, TARGET_TYPE, change.container_id, action=UNHEALTHY_ACTION
+            )
+            if turn is None or (turn.detail or {}).get("engine_time_nano") != change.unhealthy_nano:
+                return {}
+            if change.detail.get("recovered_by") == "restart":
+                restart = await events.latest_object_event(
+                    environment_id,
+                    TARGET_TYPE,
+                    change.container_id,
+                    action=RESTARTED_ACTION,
+                    after_id=turn.id,
+                )
+                if restart is not None:
+                    found: dict[str, DetailValue] = {"cause_event_id": restart.id}
+                    rule_name = (restart.detail or {}).get("rule_name")
+                    if isinstance(rule_name, str):
+                        found["restarted_by"] = rule_name
+                    return found
+        return {"cause_event_id": turn.id}
 
     async def _write(self, environment_id: int, change: HostChange) -> None:
         if change.action not in RECORDED_ACTIONS[TARGET_TYPE]:

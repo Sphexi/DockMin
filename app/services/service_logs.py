@@ -44,7 +44,7 @@ from app.services.container_logs import (
 from app.services.log_lines import LogLine, LogLineSplitter
 from app.services.log_ndjson import service_image, service_source
 from app.services.object_inspector import EngineObjectInspector
-from app.services.object_locks import StreamSlots
+from app.services.object_locks import StreamSlot, StreamSlots
 from app.services.service_log_lines import (
     LogDeduper,
     ServiceLogLine,
@@ -164,7 +164,8 @@ class ServiceLogTail:
 class MergedDownload:
     """A download of the newest lines across tasks, in time order.
 
-    The lines are read before the object exists, so it holds no Engine stream and no slot.
+    The lines are read before the object exists, so it holds no Engine stream. It holds one view
+    slot until `aclose`, which every path must call.
     """
 
     def __init__(
@@ -173,12 +174,14 @@ class MergedDownload:
         *,
         query: LogQuery,
         filename: str,
+        slot: StreamSlot,
         limits: LogLimits,
         timed_out: bool,
         records: LogRecords,
     ) -> None:
         self._lines = lines
         self._query = query
+        self._slot = slot
         self._limits = limits
         self._timed_out = timed_out
         self._records = records
@@ -194,10 +197,14 @@ class MergedDownload:
         return await self._chunks.__anext__()
 
     async def aclose(self) -> None:
-        """End the download; safe to repeat."""
-        await self._chunks.aclose()
-        if self.end_reason is None:
-            self.end_reason = "closed"
+        """End the download and give the slot back; safe to repeat."""
+        try:
+            with anyio.CancelScope(shield=True):
+                await self._chunks.aclose()
+        finally:
+            self._slot.close()
+            if self.end_reason is None:
+                self.end_reason = "closed"
 
     async def _generate(self) -> AsyncGenerator[bytes, None]:
         for start in range(0, len(self._lines), MAX_BATCH_LINES):
@@ -332,16 +339,18 @@ class ServiceLogService:
                 seconds=self._limits.download_seconds,
                 frame_bytes=LOG_FRAME_BYTES,
             )
-        finally:
+            return MergedDownload(
+                lines,
+                query=query,
+                filename=filename,
+                slot=slot,
+                limits=self._limits,
+                timed_out=timed_out,
+                records=records,
+            )
+        except BaseException:
             slot.close()
-        return MergedDownload(
-            lines,
-            query=query,
-            filename=filename,
-            limits=self._limits,
-            timed_out=timed_out,
-            records=records,
-        )
+            raise
 
     async def tail(
         self, actor: Principal, environment_id: int, service_id: str, query: LogQuery

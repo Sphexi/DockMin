@@ -216,7 +216,9 @@ async def produce_archive(
     except ProductionFailed:
         raise
     except Exception as error:
-        logger.error("backup_production_failed", extra={"error": type(error).__name__})
+        logger.error(
+            "backup_production_failed", extra={"error": type(error).__name__}, exc_info=error
+        )
         raise _failed("The backup could not be produced.") from None
     finally:
         await asyncio.to_thread(_remove, snapshot, *_sidecars(snapshot))

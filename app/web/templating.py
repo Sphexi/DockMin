@@ -126,6 +126,8 @@ def build_environment(*, development_checks: bool = False) -> Environment:
         duration=filters.duration,
         relative_age=filters.relative_age,
         visible_text=filters.visible_text,
+        visible_lines=filters.visible_lines,
+        shell_word=filters.shell_word,
         catalogue_markup=safe_markup,
         catalogue_text=plain_text,
     )

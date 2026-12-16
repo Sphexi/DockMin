@@ -955,7 +955,9 @@ class ImageBindingService:
             audit.reason = failure.kind.value
             raise ValidationFailed({"credential_choice": failure.message}) from None
         except Exception as error:
-            logger.error("image_rebind_check_crashed", extra={"error": type(error).__name__})
+            logger.error(
+                "image_rebind_check_crashed", extra={"error": type(error).__name__}, exc_info=error
+            )
             fallback = ManifestCheckFailed(ManifestCheckKind.PROTOCOL)
             audit.reason = fallback.kind.value
             raise ValidationFailed({"credential_choice": fallback.message}) from None

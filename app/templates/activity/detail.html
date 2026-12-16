@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "activity/_parts.html" import actor_cell, detail_value, environment_cell, result_badge, when with context %}
+{% from "activity/_parts.html" import actor_cell, detail_value, environment_cell, state_badge, when with context %}
 {% from "partials/badge.html" import badge %}
 {% from "partials/page_header.html" import page_header %}
 {% block title %}Event {{ view.event.id }} - dockmin{% endblock %}
@@ -10,13 +10,16 @@
 {% set recorded = event.detail or {} %}
 {% set named_as = recorded.get("name") if event.target_type in ["container", "network", "service", "config", "secret"] else none %}
 {% set recorded_at %}Recorded <time datetime="{{ event.occurred_at|timestamp_iso }}">{{ event.occurred_at|timestamp(seconds=True) }}</time>{% endset %}
-{% call page_header("Event " ~ event.id, recorded_at) %}
+{% call page_header(view.summary.headline|visible_text, recorded_at) %}
 <a class="btn" href="{{ list_href }}">Back to the log</a>
 {% endcall %}
 
 <section class="section" aria-labelledby="what-heading">
   <h2 id="what-heading">What happened</h2>
+  <p>{{ view.summary.text|visible_text }}</p>
   <dl class="facts">
+    <dt>Event</dt>
+    <dd>{{ event.id }}</dd>
     <dt>Time</dt>
     <dd>{{ when(event) }}</dd>
     <dt>Request</dt>
@@ -24,11 +27,32 @@
     <dt>Action</dt>
     <dd class="mono">{{ event.action|visible_text }}</dd>
     <dt>Result</dt>
-    <dd>{{ result_badge(event.result) }}</dd>
+    <dd>{{ state_badge(view) }}</dd>
     <dt>Category</dt>
     <dd>{{ {"authentication": "Authentication", "user_action": "User action", "automation": "Automation"}.get(event.category, event.category) }}</dd>
   </dl>
+  {% if logs_href %}
+  <p><a class="btn btn--compact" href="{{ logs_href }}">Container logs around this time</a></p>
+  {% endif %}
 </section>
+
+{% if incident.earlier or incident.later %}
+<section class="section" aria-labelledby="incident-heading">
+  <h2 id="incident-heading">Linked events</h2>
+  <ul class="activity-list">
+    {% for label, views in [("Before", incident.earlier), ("After", incident.later)] %}
+    {% for linked in views %}
+    <li class="activity-list__item">
+      <a href="{{ route_path('activity_event_detail', event_id=linked.event.id) }}">{{ when(linked.event) }}</a>
+      <span class="cell-wrap">{{ linked.summary.text|visible_text }}</span>
+      <div class="activity-list__actor">{{ label }}</div>
+      {{ state_badge(linked) }}
+    </li>
+    {% endfor %}
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
 
 <section class="section" aria-labelledby="who-heading">
   <h2 id="who-heading">Who did it</h2>
@@ -84,9 +108,9 @@
   <h2 id="detail-heading">Detail</h2>
   {% if detail %}
   <dl class="facts">
-    {% for key, value in detail %}
-    <dt class="mono cell-wrap">{{ key|visible_text }}</dt>
-    <dd>{{ detail_value(value) }}</dd>
+    {% for item in detail %}
+    <dt class="cell-stack"><span class="cell-wrap">{{ item.label|visible_text }}</span> <span class="cell-note mono cell-wrap">{{ item.key|visible_text }}</span></dt>
+    <dd>{% if item.block %}<pre class="code-block" tabindex="0">{{ item.value|visible_lines }}</pre>{% else %}{{ detail_value(item.value) }}{% if item.words %} <span class="cell-note">{{ item.words }}</span>{% endif %}{% endif %}</dd>
     {% endfor %}
   </dl>
   {% else %}

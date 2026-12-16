@@ -13,7 +13,11 @@ from app.auth.errors import (
     ResourceNotFound,
     SelfProtected,
 )
-from app.db.repositories.activity_event import ActivityEventRepository, DetailValue
+from app.db.repositories.activity_event import (
+    MAX_DETAIL_TEXT,
+    ActivityEventRepository,
+    DetailValue,
+)
 from app.db.repositories.job_run import MAX_RUN_DETAIL_TEXT, is_reason
 from app.logging import get_logger
 from app.scheduler.model import RunFailed, RunResult, RunSkipped, reason_of, reason_or_fallback
@@ -55,6 +59,7 @@ _COUNTED: Final = (
 _FAILURES: Final = frozenset({"failed", "exhausted"})
 LISTING_LIMIT: Final = 256
 NAMES_LISTING_LIMIT: Final = MAX_RUN_DETAIL_TEXT
+EVENT_NAMES_LIMIT: Final = MAX_DETAIL_TEXT
 _SIGNIFICANCE: Final = (
     "failed",
     "exhausted",
@@ -77,7 +82,8 @@ class ObjectTally:
 
     A run is `success` when no object failed, `partial` when some succeeded and some failed, and
     `failure` otherwise. Detail holds counts, and names only in a dry run's plan and, once
-    `track_targets` is called, the names the rule's owner typed as its targets.
+    `track_targets` is called, the names the rule's owner typed as its targets. The names of the
+    objects acted on go to the run's activity event alone.
     """
 
     def __init__(self, *, done_name: str = "done", plan_name: str = "would_do") -> None:
@@ -86,6 +92,8 @@ class ObjectTally:
         self._counts: Counter[str] = Counter()
         self._skips: Counter[str] = Counter()
         self._failure_reasons: list[str] = []
+        self._failed_names: list[str] = []
+        self._unnamed_failures = 0
         self._planned: list[str] = []
         self._attempted = 0
         self._tracking = False
@@ -141,6 +149,7 @@ class ObjectTally:
         reason: str | None = None,
     ) -> None:
         """Count one object. `attempted` is true when the object's action wrote an event."""
+        shown = name or self._current
         if attempted:
             self._attempted += 1
         self.note(status, reason)
@@ -149,7 +158,12 @@ class ObjectTally:
             return
         self._counts[status] += 1
         if status in _FAILURES:
-            self._failure_reasons.append(reason_or_fallback(reason))
+            stated = reason_or_fallback(reason)
+            self._failure_reasons.append(stated)
+            if shown is None:
+                self._unnamed_failures += 1
+            else:
+                self._failed_names.append(f"{shown} ({stated})")
         if status == "done" and name is not None:
             self._planned.append(name)
 
@@ -169,7 +183,12 @@ class ObjectTally:
         detail.update(extra or {})
         failed = self._counts["failed"] + self._counts["exhausted"]
         if dry_run or failed == 0:
-            return RunResult("success", attempted=self._attempted, detail=detail)
+            return RunResult(
+                "success",
+                attempted=self._attempted,
+                detail=detail,
+                event_detail={} if dry_run else self._event_detail(),
+            )
         if done:
             return RunResult(
                 "partial",
@@ -177,6 +196,7 @@ class ObjectTally:
                 reason=self._failure_reasons[0] if failed == 1 else SOME_OBJECTS_FAILED,
                 message="Some objects could not be acted on.",
                 detail=detail,
+                event_detail=self._event_detail(),
             )
         reason = self._failure_reasons[0] if failed == 1 else ALL_OBJECTS_FAILED
         return RunResult(
@@ -187,7 +207,22 @@ class ObjectTally:
             if failed == 1
             else "No object could be acted on.",
             detail=detail,
+            event_detail=self._event_detail(),
         )
+
+    def _event_detail(self) -> dict[str, DetailValue]:
+        detail: dict[str, DetailValue] = {}
+        if done := self._counts["done"]:
+            detail["done"] = done
+        if self._planned:
+            detail["done_names"] = listing(sorted(self._planned), EVENT_NAMES_LIMIT)
+        if failed := len(self._failure_reasons):
+            detail["failed"] = failed
+        if self._failed_names:
+            detail["failed_names"] = listing(
+                sorted(self._failed_names), EVENT_NAMES_LIMIT, hidden=self._unnamed_failures
+            )
+        return detail
 
     def _target_detail(self) -> dict[str, DetailValue]:
         detail: dict[str, DetailValue] = {"targets": listing(self._targets, NAMES_LISTING_LIMIT)}
@@ -357,6 +392,7 @@ async def act_on(
         logger.error(
             "subsystem_object_failed",
             extra={"subsystem": context.actor.name, "error": type(error).__name__},
+            exc_info=error,
         )
         status, reason = "failed", reason_of(error)
     else:
@@ -402,15 +438,20 @@ def _settle(
     return status
 
 
-def listing(names: Sequence[str], limit: int = LISTING_LIMIT, separator: str = ", ") -> str:
-    """Join names for a run's detail, cut to `limit` characters with a count of the rest."""
+def listing(
+    names: Sequence[str], limit: int = LISTING_LIMIT, separator: str = ", ", *, hidden: int = 0
+) -> str:
+    """Join names for a run's detail, cut to `limit` characters with a count of the rest.
+
+    `hidden` adds objects that have no name to that count.
+    """
     text = separator.join(names)
-    if len(text) <= limit:
+    if not hidden and len(text) <= limit:
         return text
     kept: list[str] = []
     for index, name in enumerate(names):
-        suffix = f" and {len(names) - index} more"
+        suffix = f" and {len(names) - index + hidden} more"
         if len(separator.join([*kept, name])) + len(suffix) > limit:
             break
         kept.append(name)
-    return f"{separator.join(kept)} and {len(names) - len(kept)} more".strip()
+    return f"{separator.join(kept)} and {len(names) - len(kept) + hidden} more".strip()

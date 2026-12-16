@@ -143,12 +143,12 @@ class Consumer:
     async def handle(self, environment_id: int, event: EngineEvent) -> None:
         self.trail.append((self.name, f"{event.type}:{event.action}", environment_id))
         if self.failing:
-            raise ValueError("secret detail")
+            raise ValueError("lost detail")
 
     async def watcher_started(self, environment_id: int) -> None:
         self.trail.append((self.name, "started", environment_id))
         if self.failing:
-            raise ValueError("secret detail")
+            raise ValueError("lost detail")
 
     def watcher_stopped(self, environment_id: int) -> None:
         self.trail.append((self.name, "stopped", environment_id))
@@ -160,7 +160,7 @@ class Remembering(Consumer):
     def environment_removed(self, environment_id: int) -> None:
         self.trail.append((self.name, "removed", environment_id))
         if self.failing:
-            raise ValueError("secret detail")
+            raise ValueError("lost detail")
 
 
 async def until(predicate: Callable[[], object]) -> None:
@@ -312,7 +312,7 @@ async def test_a_consumer_that_raises_never_ends_the_stream_or_starves_the_other
     failures = logged("engine_event_consumer_failed")
     assert len(failures) == 1
     assert {(f["consumer"], f["error"]) for f in failures} == {("Consumer", "ValueError")}
-    assert "secret detail" not in str(failures)
+    assert "ValueError: lost detail" in failures[0]["exception"]
 
 
 async def test_a_consumer_failing_repeatedly_is_logged_once_a_minute_with_the_suppressed_count(

@@ -50,7 +50,12 @@ async def test_a_successful_run_that_acted_records_the_row_and_queues_it_for_a_s
         event["environment_id"],
         event["result"],
     ) == ("scheduled_job", str(job), environment, "success")
-    assert detail_of(event) == {"rule_id": rule, "rule_name": RULE_NAME, "attempted": ATTEMPTED}
+    assert detail_of(event) == {
+        "rule_id": rule,
+        "rule_name": RULE_NAME,
+        "trigger": run.trigger,
+        "attempted": ATTEMPTED,
+    }
     queued = rig.sql("SELECT channel_id, event_type, event_id FROM notification_outbox")
     assert [(row["channel_id"], row["event_type"], row["event_id"]) for row in queued] == [
         (channel, SUCCEEDED_KEY, event["id"])

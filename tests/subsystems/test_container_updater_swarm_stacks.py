@@ -58,6 +58,7 @@ async def test_a_moved_tag_redeploys_the_stack_updating_only_the_service_that_ru
     [row] = rows(shop.subject, "stack_redeployed")
     assert (row["actor_subsystem"], row["rule_id"], row["target_id"]) == (UPDATER, rule_id, NAME)
     assert (row["detail"]["trigger"], row["detail"]["references_updated"]) == ("update", 1)
+    assert row["detail"]["updated_references"]
     assert row["detail"]["remove_orphans"] is False
     images = stack_images(shop.host)
     assert images[WEB].endswith(NEW_DIGEST) and not images[API].endswith(NEW_DIGEST)

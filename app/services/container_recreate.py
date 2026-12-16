@@ -4,7 +4,7 @@ import asyncio
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Final
 
@@ -48,6 +48,7 @@ from app.services.container_derivation import (
     image_is_id,
     recreate_blockers,
 )
+from app.services.container_evidence import exit_evidence, health_evidence
 from app.services.container_provisioning import (
     MAX_VERIFY_SECONDS,
     ControlStep,
@@ -153,6 +154,7 @@ class _Verdict:
     failure: str | None = None
     exit_code: int | None = None
     healthcheck: bool = False
+    evidence: Mapping[str, DetailValue] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +189,7 @@ def _rolled_back_call(
 ) -> Callable[[ActivityRecorder], Awaitable[None]] | None:
     if plan.on_rolled_back is None or not isinstance(error, RecreateFailed):
         return None
-    if not error.rolled_back:
+    if not (error.rolled_back or error.rollback_failed):
         return None
     return partial(plan.on_rolled_back, error)
 
@@ -219,7 +221,7 @@ def _health_bound(check: Mapping[str, Any]) -> float:
 def _crash_verdict(found: ContainerInspect, baseline_restarts: int) -> _Verdict | None:
     state = found.state
     if state.dead or state.status in ("exited", "dead"):
-        return _Verdict("exited", exit_code=state.exit_code)
+        return _Verdict("exited", exit_code=state.exit_code, evidence=exit_evidence(found, at=None))
     if state.restarting or state.status == "restarting":
         return _Verdict("restarting")
     if found.restart_count > baseline_restarts:
@@ -354,8 +356,8 @@ class ContainerRecreateService(ProvisioningBase):
         restores the old one when the new one fails; with `verify`, NotRunning is raised and no
         row is written unless the container is running. `note` is merged into the row's detail.
         `on_rolled_back`, which needs `verify`, is called at most once with the failure and a
-        fresh recorder when an interrupted request's sequence ends rolled back, after the
-        interrupted row; its own failure is logged and dropped.
+        fresh recorder when an interrupted request's sequence ends rolled back, or with the
+        original not restored, after the interrupted row; its own failure is logged and dropped.
 
         `network_mode` replaces the network mode of the new container, for one that shares the
         network of a container that was itself recreated. `on_recreated` is awaited once, with the
@@ -769,7 +771,12 @@ class ContainerRecreateService(ProvisioningBase):
         audit.detail.update(verified=False, verify_failure=verdict.failure)
         if verdict.exit_code is not None:
             audit.detail["exit_code"] = verdict.exit_code
-        raise await self._verification_failed(plan, run, verdict.failure)
+        audit.detail.update(verdict.evidence)
+        failed = await self._verification_failed(plan, run, verdict.failure)
+        failed.evidence = {**verdict.evidence}
+        if verdict.exit_code is not None:
+            failed.evidence = {**failed.evidence, "exit_code": verdict.exit_code}
+        raise failed
 
     async def _watch(
         self, client: EngineClient, new_id: str, policy: VerifyPolicy, run: RecreateRun
@@ -794,16 +801,24 @@ class ContainerRecreateService(ProvisioningBase):
             status = "" if health is None else health.status
             run.observed_failure = "unhealthy" if watch_health and status == "unhealthy" else None
             if run.interrupt.is_set():
-                return _Verdict(run.observed_failure or INTERRUPTED_FAILURE, healthcheck=has_check)
+                return _Verdict(
+                    run.observed_failure or INTERRUPTED_FAILURE,
+                    healthcheck=has_check,
+                    evidence=health_evidence(current) if run.observed_failure else {},
+                )
             if polls >= base_polls:
                 if not watch_health:
                     return _Verdict(healthcheck=has_check)
                 if status == "healthy":
                     return _Verdict(healthcheck=True)
                 if status == "unhealthy":
-                    return _Verdict("unhealthy", healthcheck=True)
+                    return _Verdict(
+                        "unhealthy", healthcheck=True, evidence=health_evidence(current)
+                    )
                 if polls >= total_polls:
-                    return _Verdict("not_healthy", healthcheck=True)
+                    return _Verdict(
+                        "not_healthy", healthcheck=True, evidence=health_evidence(current)
+                    )
             await self._pause(policy.interval, run.interrupt)
             polls += 1
             found = await self._look(client, new_id)
@@ -834,7 +849,7 @@ class ContainerRecreateService(ProvisioningBase):
 
     async def _verification_failed(
         self, plan: _RecreatePlan, run: RecreateRun, failure: str
-    ) -> ProductError:
+    ) -> RecreateFailed:
         audit = current_audit()
         failed_id = run.new_id
         logger.warning(
@@ -866,6 +881,8 @@ class ContainerRecreateService(ProvisioningBase):
             stage="verify",
             failed_container_id=failed_id,
             verify_failure=failure,
+            kept_as=kept,
+            rollback_step=run.rollback_step,
         )
 
     async def _describe_change(self, plan: _RecreatePlan, run: RecreateRun, new_id: str) -> None:
@@ -888,6 +905,16 @@ class ContainerRecreateService(ProvisioningBase):
         )
 
     async def _failed(
+        self, plan: _RecreatePlan, run: RecreateRun, stage: Stage, error: EngineError
+    ) -> ProductError:
+        audit = current_audit()
+        audit.detail["stage"] = stage
+        failed = await self._undone(plan, run, stage, error)
+        if isinstance(failed, RecreateFailed):
+            failed.cause = audit.reason
+        return failed
+
+    async def _undone(
         self, plan: _RecreatePlan, run: RecreateRun, stage: Stage, error: EngineError
     ) -> ProductError:
         audit = current_audit()
@@ -962,6 +989,8 @@ class ContainerRecreateService(ProvisioningBase):
             stage=stage,
             failed_container_id=failed_id,
             engine_detail=detail,
+            kept_as=kept,
+            rollback_step=run.rollback_step,
         )
 
     def _unchanged(self, plan: _RecreatePlan, kind: StepKind, error: EngineError) -> ProductError:
@@ -985,13 +1014,16 @@ class ContainerRecreateService(ProvisioningBase):
         note_stage(run, "rollback")
         try:
             if run.new_id is not None:
+                run.rollback_step = "remove_new"
                 with suppress(EngineNotFound):
                     await client.containers.remove(run.new_id, force=True, volumes=False)
                 run.new_id = None
             if run.renamed:
+                run.rollback_step = "rename_original"
                 await client.containers.rename(plan.old_id, plan.name)
                 run.renamed = False
             if run.stopped:
+                run.rollback_step = "start_original"
                 await client.containers.start(plan.old_id)
                 run.stopped = False
         except Exception as error:
@@ -1002,6 +1034,7 @@ class ContainerRecreateService(ProvisioningBase):
                     "container_id": plan.old_id,
                     "error": type(error).__name__,
                 },
+                exc_info=error,
             )
             return False
         return True

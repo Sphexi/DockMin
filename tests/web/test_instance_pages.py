@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import shutil
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 
@@ -36,6 +37,7 @@ from tests.updater.hosting import (
     Hosting,
     Registry,
     confirmation,
+    copy_database,
     form_actions,
     install_registry,
     make_selfhost,
@@ -778,3 +780,45 @@ class TestStatusAndOutcome:
 
         assert f"{SELF_NAME}-previous" in text_of(page)
         assert "docker start" in text_of(page)
+
+    async def test_a_lost_helper_tells_the_operator_where_the_copy_is_and_what_to_remove(
+        self, admin_client: AsyncClient, selfhost: Hosting
+    ) -> None:
+        selfhost.dispatcher()
+        directory = seed_update(selfhost)
+        copy_database(directory)
+        await finish_updates(selfhost.app)
+
+        page = text_of(await admin_client.get(INSTANCE))
+
+        assert "Result unknown" in page
+        assert "Not started" not in page
+        assert f"update/{UPDATE_ID}/db-before" in page
+        assert f"docker start {SELF_NAME}-previous" in page
+        assert f"docker exec {SELF_NAME} rm -r {directory}" in page
+        assert "Updating is unavailable until they are gone." in page
+
+    async def test_a_lost_helper_whose_directory_was_removed_no_longer_asks_for_its_removal(
+        self, admin_client: AsyncClient, selfhost: Hosting
+    ) -> None:
+        selfhost.dispatcher()
+        directory = seed_update(selfhost)
+        await finish_updates(selfhost.app)
+        shutil.rmtree(directory)
+
+        page = text_of(await admin_client.get(INSTANCE))
+
+        assert "Result unknown" in page
+        assert "rm -r" not in page
+
+    async def test_the_status_of_an_update_with_a_lost_helper_points_to_the_instance_page(
+        self, admin_client: AsyncClient, selfhost: Hosting
+    ) -> None:
+        selfhost.dispatcher()
+        seed_update(selfhost)
+        await finish_updates(selfhost.app)
+
+        status = text_of(await admin_client.get(f"{REQUEST}/{UPDATE_ID}"))
+
+        assert "Result unknown" in status
+        assert "The Instance page shows where the database copy is" in status

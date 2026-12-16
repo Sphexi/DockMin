@@ -297,7 +297,7 @@ Other paths:
 | `volume-import/` | `0700` | Held volume import uploads, one `0600` file each |
 | `stack-import/` | `0700` | Held stack and container import uploads, one `0600` file each |
 | `restore/` | `0700` | One directory per restore, named by the restore id |
-| `update/` | `0700` | One directory per self-update ([Files](Administration-Instance-Self-Update#files)) |
+| `update/` | `0700` | One directory per self-update ([Files](Administration-Instance-Self-Update-Helper#files)) |
 
 - `volume-import/` and `stack-import/` files are named `{32 hexadecimal digits}.tar.gz`, written under a `.partial` name until complete, and created at the first upload. A file is removed when its upload is discarded, expires after 30 minutes, is replaced, or its import ends (for a stack or container import: once a volume or network of the import has been created). The whole directory is deleted at every process start, and a symbolic link at its path is removed.
 - `restore/` holds the uploaded or fetched archive (`archive.tar.gz` for a command-line restore), `staging/`, and after a swap `previous/` (the replaced data) and `rejected/` (restored files that did not start). A restore directory is deleted at the restore's end or at start, except one holding `previous/` or `rejected/`, which is kept and logged as `restore_previous_data_present`. The product never deletes `previous/` or `rejected/` ([Restore](Administration-Backups-Restore#paths-and-previous-data)).

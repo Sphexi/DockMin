@@ -189,6 +189,15 @@ class NotificationOutboxRepository(ClockedRepository[OutboxRow]):
         )
         return result.rowcount
 
+    async def make_due(self, channel_id: int) -> None:
+        """Make every queued row of a channel due now, so waiting ones keep their place."""
+        now = self._now()
+        await self._execute(
+            "UPDATE notification_outbox SET next_attempt_at = ? "
+            "WHERE channel_id = ? AND next_attempt_at > ?",
+            (now, channel_id, now),
+        )
+
     async def defer(self, row_ids: Sequence[int], next_attempt_at: datetime) -> int:
         """Count one failed try against rows and make them due again at next_attempt_at."""
         if not row_ids:

@@ -1,4 +1,4 @@
-Every event dockmin writes to its own log, by area, with its level and fields. The `message` key of the line is the event name. The key layout of a line is on [Log format](Reference-Log-Format#application-log-lines).
+Events dockmin writes to its own log, by area, with its level and fields. The `message` key of the line is the event name. The key layout of a line is on [Log format](Reference-Log-Format#application-log-lines).
 
 ## Startup and configuration
 
@@ -54,8 +54,8 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `response_send_stalled` | warning | `path`, `bytes_sent` |
 | `response_cleanup_failed` | warning | `error` |
 | `limit_response_render_failed` | error | `error` |
-| `readiness_check_failed` | error | `check`, with a traceback |
-| `unhandled_exception` | error | A traceback. The request id is on the line |
+| `readiness_check_failed` | error | `check`, `exception` |
+| `unhandled_exception` | error | `exception`. The request id is on the line |
 | `outbound_address_refused` | warning | `address` |
 | `plain_listener_sign_in_refused` | warning | `path`, `method`. A guarded sign-in or setup path reached the plain listener ([HTTP modes](Reference-Deployment#http-modes)). Written only when `DOCKMIN_ACCESS_LOG` is `false` |
 | `terminal_hangup_failed` | warning | `error`: the exception class of the failed hang-up at the end of a terminal session |
@@ -131,10 +131,11 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `scheduler_recovered` | info | The start-up sweep finished | `interrupted`, `gated`, `revived` |
 | `scheduler_subsystem_unavailable` | warning | A job's subsystem has no implementation in this build | `subsystem` |
 | `scheduled_job_disabled` | warning | A job was disabled after repeated failures | none |
-| `job_run_failed` | error | A run raised an error | `run_id`, `job_id`, `error` (class name) |
+| `job_run_failed` | error | A run raised an error | `run_id`, `job_id`, `error` (class name), `exception` |
 | `subsystem_event_missing` | error | A run acted and recorded no required event | none |
 | `scheduler_tick_failed` | error | A scheduling pass failed. The loop pauses 5 seconds and continues | none |
 | `scheduler_job_failed`, `scheduler_job_unscheduled` | error | A job could not be served. After three failures in a row it is left without a next run | none |
+| `scheduler_job_unscheduled_unrecorded` | error | A job was left without a next run and its activity row could not be written | `job_id`, `error` (class name) |
 | `scheduler_housekeeping` | info | The hourly pass removed runs or activity events | `runs_pruned`, `events_removed` |
 | `run_pruning_failed` | error | A step of the hourly pass failed | none |
 
@@ -150,10 +151,12 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `engine_event_consumer_failed` | warning | A consumer of the events raised. The stream continues. At most one line a minute for each consumer and environment | `consumer`, `error`, `suppressed`: the failures since the last line |
 | `engine_events_health_queue_full` | warning | The health checker's queue of 64 events for an environment was full and an event was dropped. At most one line a minute | `environment_id` |
 | `engine_events_health_expedite_failed` | warning | Moving a health automation's next run forward failed | `environment_id`, `error` |
-| `snapshot_poke_failed` | warning | Requesting a snapshot refresh after events failed. Written with a traceback | `environment_id` |
+| `snapshot_poke_failed` | warning | Requesting a snapshot refresh after events failed | `environment_id`, `exception` |
 | `host_change_recording_capped` | warning | Host-change rows were dropped over the rate or queue limit. At most one line a minute | `environment_id`, `dropped` |
 | `host_change_record_failed` | warning | A host-change row could not be written | `environment_id`, `action`, `error` |
 | `host_change_replay_read_failed` | warning | The rows recorded in the last 180 s could not be read on connecting, so a replay may record a row twice | `environment_id`, `error` |
+| `host_change_inspect_failed` | warning | A container could not be read for an unexpected reason after it turned unhealthy or exited. The row is written with `health_unavailable` `read_failed` | `environment_id`, `error` |
+| `host_change_cause_read_failed` | warning | The event that led to a recovery could not be read. The row is written without `cause_event_id` | `environment_id`, `error` |
 | `host_change_services_read_failed` | warning | The environment's Swarm services could not be listed, so task containers are limited by container instead of service | `environment_id`, `error` |
 
 - Event stream losses of a host are logged as `events stream lost` and `events stream refused` with `environment_id` and `reason`. The stream reconnects from 1 s doubling to 60 s.
@@ -168,12 +171,13 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `health_watch_reconcile_failed` | `engine_events_reconcile_failed` |
 | `health_watch_expedite_failed` | `engine_events_health_expedite_failed` |
 | `health_watch_unavailable` | `engine_events_failed` with `error` `EnvironmentUnavailable` |
-- Limits and behaviour: [Engine events](Reference-Limits-Environments#engine-events), [Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes).
+- Limits and behaviour: [Engine events](Reference-Limits-Environments#engine-events), [Host-side container changes](Reference-Activity-Events-Host-Changes#host-side-container-changes).
 
 ## Activity and object storage
 
 | Event | Level | Written when | Fields |
 |---|---|---|---|
+| `activity_recorded` | info | A subsystem wrote an activity row | `event_id`, `action`, `result`, `subsystem`, `target_type`, `target_name` (`null` when the row has no name), `environment_id`, `summary` |
 | `activity_exported` | info | A download started | `user_id`, `filter_names`, `export_format` (`csv` or `ndjson`) |
 | `activity_retention_pass` | info | A pass removed events | `removed`, `batches` |
 | `retention_held_by_export` | info | The first unexported event by id is older than the cutoff | `watermark`, `oldest_unexported_at` (the time of that event) |
@@ -182,10 +186,14 @@ Every event dockmin writes to its own log, by area, with its level and fields. T
 | `retention_clock_jump` | warning | The cutoff moved more than 2 hours past the last accepted one | `accepted_cutoff`, `cutoff`, `limit_seconds` |
 | `retention_failed` | error | A pass raised an error | none |
 | `activity_log_object_exported` | info | An object was stored | `rule_id`, `rows`, `object_path` |
+| `notification_delivery_error` | error | A delivery failed in an unexpected way. It counts as an attempt with the code `protocol` | `error` |
 | `activity_event_write_failed` | error | An activity row could not be written | none |
 | `object_storage_plaintext` | warning | A client was built for an `http` endpoint | `host` |
 | `object_storage_tls_unverified` | warning | A client was built with `verify_tls` off | `host` |
 | `object_storage_request_failed` | info | A request answered a non-2xx status or failed | `kind`, and `status`, `code` or `cause` |
+
+- `activity_recorded` is written once the row is committed. Its `summary` holds no command output. Rows of users and sign-ins write none.
+- A line about an unexpected error also carries `exception` ([Unexpected errors](Reference-Log-Format#unexpected-errors)).
 
 ## See also
 

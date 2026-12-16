@@ -6,7 +6,7 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -53,6 +53,7 @@ from app.services.self_update import (
     UpdatePhase,
     UpdateRefusal,
     UpdateRefused,
+    database_copied,
     find_request_event,
     new_update_id,
     read_own_container,
@@ -149,7 +150,11 @@ class UnreadableView:
 
 @dataclass(frozen=True, slots=True)
 class UpdateOutcomeView:
-    """How the latest update ended, as stored; `excerpt` is the new container's scrubbed log."""
+    """How the latest update ended, as stored; `excerpt` is the new container's scrubbed log.
+
+    `kept_directory` and `database_copied` describe the update's directory as it is now; the
+    directory is None once it is gone.
+    """
 
     update_id: str
     outcome: str
@@ -159,7 +164,10 @@ class UpdateOutcomeView:
     request_event_id: int | None
     event_id: int | None
     previous_container_left: bool
+    container_name: str | None
     excerpt: tuple[str, ...]
+    kept_directory: str | None = None
+    database_copied: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +467,7 @@ def _outcome_view(text: str) -> UpdateOutcomeView | None:
     request_event = stored.get("request_event_id")
     event = stored.get("event_id")
     reason = stored.get("reason")
+    name = stored.get("container_name")
     if not (
         isinstance(stored.get("update_id"), str)
         and isinstance(stored.get("outcome"), str)
@@ -476,7 +485,19 @@ def _outcome_view(text: str) -> UpdateOutcomeView | None:
         request_event_id=request_event if isinstance(request_event, int) else None,
         event_id=event if isinstance(event, int) else None,
         previous_container_left=stored.get("previous_container_left") is True,
+        container_name=name if isinstance(name, str) and name else None,
         excerpt=tuple(line for line in excerpt if isinstance(line, str)),
+    )
+
+
+def _with_files(outcome: UpdateOutcomeView, data_dir: Path) -> UpdateOutcomeView:
+    if UPDATE_ID_PATTERN.fullmatch(outcome.update_id) is None:
+        return outcome
+    directory = update_root(data_dir) / outcome.update_id
+    if not directory.is_dir():
+        return outcome
+    return replace(
+        outcome, kept_directory=str(directory), database_copied=database_copied(directory)
     )
 
 
@@ -678,6 +699,9 @@ class InstanceService:
             except ProductError:
                 refusal = UpdateRefused("credential_unavailable")
         stored = await support.settings.get(OUTCOME_SETTING)
+        outcome = None if stored is None else _outcome_view(stored.value)
+        if outcome is not None:
+            outcome = await asyncio.to_thread(_with_files, outcome, support.data_dir)
         return UpdateView(
             refusal=None if refusal is None else refusal.reason,
             message=None if refusal is None else str(refusal),
@@ -689,7 +713,7 @@ class InstanceService:
             version=product_version(),
             environment_id=environment_id,
             offer=offer,
-            outcome=None if stored is None else _outcome_view(stored.value),
+            outcome=outcome,
             health_timeout_seconds=support.health_timeout_seconds,
             stop_timeout=None if own is None else own.stop_timeout,
         )

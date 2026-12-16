@@ -744,7 +744,9 @@ class CollisionChecker:
                     return [], False
                 except Exception as error:
                     logger.warning(
-                        "collision_inspect_failed", extra={"error": type(error).__name__}
+                        "collision_inspect_failed",
+                        extra={"error": type(error).__name__},
+                        exc_info=error,
                     )
                     return None
                 finally:

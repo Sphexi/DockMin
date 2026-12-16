@@ -6905,6 +6905,11 @@
             "type": "object",
             "title": "Detail",
             "description": "A flat object; values are strings, numbers, booleans or null; `{}` when there is none."
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "description": "The event as one plain sentence, for people. Its wording may change."
           }
         },
         "type": "object",
@@ -6925,7 +6930,8 @@
           "target_id",
           "action",
           "result",
-          "detail"
+          "detail",
+          "summary"
         ],
         "title": "ActivityItemModel",
         "description": "One event as stored, with the current names of its actor and environment."

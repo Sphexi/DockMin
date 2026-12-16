@@ -109,7 +109,7 @@ A container that cannot be recreated shows the text of its blocker instead: `Thi
 | Outage | dockmin is unavailable from the moment the container stops until the new one is healthy. Stopping takes up to the container's stop timeout (45 s when it sets none). The new container has up to `DOCKMIN_UPDATE_HEALTH_TIMEOUT_SECONDS` to become healthy |
 | Database copy | The database files are copied inside the data directory after the container stops and before the replacement is created |
 | Automatic rollback | If the new container exits, cannot be created, or is not healthy in time, it is removed, the database copy is restored and the previous container is started again. Anything written to the database since the copy is lost |
-| What happens | Five numbered items, as in [Sequence](#sequence) |
+| What happens | Five numbered items, as in [Sequence](Administration-Instance-Self-Update-Helper#sequence) |
 | Recovery | The names of the containers if the helper stops partway ([Manual recovery](Administration-Instance#manual-recovery)) |
 
 - The five items: the update is recorded; the images are pulled; the helper stops the container and copies the database; the helper renames, creates and starts; the previous container is removed when the new one is healthy, otherwise the rollback runs.
@@ -144,78 +144,13 @@ A failure before step 7 completes leaves dockmin running and unchanged. It recor
 
 | Updating page | Behaviour |
 |---|---|
-| Availability | Says dockmin stays available while the images are pulled, and unavailable from the moment the helper stops the container until the new one is healthy (stop and health times shown). Full text below the table |
+| Availability | Says dockmin stays available while the images are pulled, and unavailable from the moment the helper stops the container until the new one is healthy (stop and health times shown). |
 | Back | `dockmin is running again. The result of the update is under Progress.` |
-| Progress | The steps below. After a failure before the helper takes over: the badge `Not started` and the reason. After a lost helper: the badge `Helper stopped` and the recovery text |
+| Progress | The steps below. After a failure before the helper takes over: the badge `Not started` and the reason. After a lost helper or an unreadable result: the badge `Result unknown` and a reference to the Instance page |
 | Steps | `Pull the new image`, `Pull the update helper`, `Prepare the replacement`, `Start the update helper`, `Replace the container` |
 | Not started | The reason ends `dockmin was not changed.` |
 | Give up | The health timeout plus the container's stop timeout plus 600 s after the helper took over. The page then shows the names of the containers to start by hand |
 | Unknown update | `No status is available for this update. The Instance page shows the latest result.` |
-
-The availability text reads: `dockmin stays available while the images are pulled. From the moment the update helper stops the container until the new one is healthy, it is unavailable: stopping takes up to N seconds and the new container has up to M seconds to become healthy.`
-
-## Update helper
-
-| Item | Value |
-|---|---|
-| Image | `<image>-updater` at the target tag, such as `ghcr.io/sphexi/dockmin-updater:1.2.0` for `ghcr.io/sphexi/dockmin:1.2.0`. Published with the same tags (`X.Y.Z` and `latest`) as the dockmin image, for `linux/amd64` and `linux/arm64` |
-| Created from | The id of the pulled image, whose digest was shown on the review |
-| Contents | A Python program that uses the standard library only. `pip` is removed |
-| Name | `<name>-updater-<first 8 characters of the update id>`, where `<name>` is dockmin's container name |
-| Labels | `dockmin.role=updater`, `dockmin.update.id=<update id>` |
-| User | uid and gid 10001, with the supplementary groups of dockmin's own container, which give access to the Docker socket |
-| Mounts | The Docker socket of dockmin's local environment at `/var/run/docker.sock`; the data volume or directory at `/data` |
-| Network | None |
-| Privileges | `no-new-privileges`, all capabilities dropped |
-| Restart policy, `--rm` | None. The helper stays after it exits until dockmin removes it |
-| Environment | `DOCKMIN_UPDATE_ID`, the update id |
-
-## Sequence
-
-The helper reads `update/<update id>/plan.json`, takes an exclusive lock in the update directory and runs these steps. Each step prints one line of the form `step=<name> status=<status>` to the helper's output.
-
-| Step | Action | On failure |
-|---|---|---|
-| 1 | Check that the old container still has the planned name, that no container is named `<name>-previous`, and that the planned image is on the host with the planned id | Nothing is touched. Outcome `not_started` |
-| 2 | Stop the old container, waiting up to its stop timeout | Rollback |
-| 3 | Copy `dockmin.db`, `dockmin.db-wal` and `dockmin.db-shm`, as far as they exist, to `update/<update id>/db-before/` | Rollback |
-| 4 | Rename the old container to `<name>-previous` | Rollback |
-| 5 | Create the new container as `<name>` from the plan, and check that it uses the planned image id | Rollback |
-| 6 | Start the new container | Rollback |
-| 7 | Poll the new container every 2 s until it is `healthy`, for up to `DOCKMIN_UPDATE_HEALTH_TIMEOUT_SECONDS` | Rollback |
-| 8 | Remove `<name>-previous`, without force and without its volumes. Write the result, outcome `succeeded` | A container that cannot be removed is reported and the outcome stays `succeeded` |
-
-| Health | Result |
-|---|---|
-| The container reports `healthy` | Success |
-| It reports `unhealthy` | Rollback, reason `unhealthy` |
-| It exits, or restarts without a health check | Rollback, reason `exited` |
-| The time passes without `healthy` | Rollback, reason `health_timeout` |
-| The image has no health check | The container must be running when the time ends. The helper waits the whole time |
-
-Rollback:
-
-1. Read the last 200 log lines of the new container.
-2. Stop the new container, then remove it with force.
-3. Delete the live database files and copy `db-before/` back.
-4. Rename `<name>-previous` back to `<name>`.
-5. Start it.
-6. Write the result, outcome `rolled_back`, with the reason and the log lines.
-
-- A rollback step that fails does not stop the others. When the new container could not be removed, or the database could not be restored, the old container is not started, so two instances never run on one data directory and a half-restored database is never served. The outcome is `rollback_failed`.
-- An exception at any step after the stop runs the rollback. So does a SIGTERM or SIGINT received during the sequence, reason `engine_error`.
-
-| Reason | Outcome | Meaning |
-|---|---|---|
-| `unhealthy`, `health_timeout`, `exited` | `rolled_back`, `rollback_failed` | The new container's health |
-| `create_failed`, `start_failed`, `copy_failed` | `rolled_back`, `rollback_failed` | The step that failed |
-| `image_changed` | `rolled_back`, `rollback_failed`, `not_started` | The created container, or the image before the stop, was not the planned image |
-| `engine_error` | `rolled_back`, `rollback_failed`, `not_started` | The Docker host returned an error |
-| `previous_exists` | `not_started` | A container named `<name>-previous` exists |
-| `plan_invalid` | `not_started` | The plan could not be read or does not validate |
-| `locked` | `not_started` | Another update holds the lock |
-
-Helper exit status: `0` for `succeeded`, `rolled_back` or `not_started`; `1` for `rollback_failed` or an unwritable result; `2` when the update id is missing or malformed, the update directory is missing, or a result already exists.
 
 ## Outage
 
@@ -243,7 +178,7 @@ At start, dockmin looks for update directories. The process that requested the u
 | `succeeded` | `instance_updated` | `Updated`: `dockmin was updated.` When `<name>-previous` could not be removed, the page names it |
 | `rolled_back` | `instance_update_rolled_back` | `Rolled back` with the reason and `The previous container was started again.` The last log lines of the new container |
 | `rollback_failed` | `instance_update_rolled_back`, with `cause` | `Rollback failed` with the recovery steps. The helper and the update directory are kept |
-| Result unreadable | `instance_update_abandoned`, reason `result_unreadable` | `Not started` with the reason. The update directory is kept |
+| `unknown` | `instance_update_lost`, reason `helper_lost` or `result_unreadable` | `Result unknown` with the recovery steps. The helper and the update directory are kept |
 | `not_started` | `instance_update_abandoned` | `Not started` with the reason |
 
 | Reason | Message |
@@ -260,6 +195,7 @@ At start, dockmin looks for update directories. The process that requested the u
 | `plan_invalid` | `The update plan could not be read.` |
 | `locked` | `Another update already holds the update lock.` |
 | `helper_lost` | `The update helper stopped before it reported a result.` |
+| `helper_not_started` | `dockmin stopped before the update helper was started. dockmin was not changed.` |
 | `result_unreadable` | `The update helper's result could not be read.` |
 | `rollback_failed` | `The new container failed and the previous one could not be restored.` |
 | `pull_failed` | `An image could not be pulled. dockmin was not changed.` |
@@ -267,28 +203,17 @@ At start, dockmin looks for update directories. The process that requested the u
 | `plan_failed` | `The replacement could not be prepared. dockmin was not changed.` |
 | `helper_failed` | `The update helper could not be started. dockmin was not changed.` |
 
-- An update directory with no result whose helper is stopped or gone is recorded as `instance_update_abandoned`, reason `helper_lost`.
+- An update directory with no result whose helper is stopped or gone is recorded as `instance_update_lost`, reason `helper_lost`. One whose result cannot be read is recorded with reason `result_unreadable`. dockmin never removes either directory ([After a lost helper](Administration-Instance#after-a-lost-helper)).
+- An update directory without a plan or a database copy is recorded as `instance_update_abandoned`, reason `helper_not_started`, and removed.
 - An update directory with a plan, no result and a running helper is watched for the health timeout plus 600 s.
-- `Latest update` shows the badge, the message, the finish time, `Last log lines of the new container`, and the links `Update request` and `Update outcome` to the two activity rows.
-- `instance_updated` and `instance_update_rolled_back` can be reported through a channel ([Notifications](Administration-Notifications)).
+- `Latest update` shows the badge, message, finish time, `Last log lines of the new container`, and links to the request and outcome rows.
+- `instance_updated`, `instance_update_rolled_back` and `instance_update_lost` can be reported through a channel ([Notifications](Administration-Notifications)).
 
-Failure states of update refusals, rollbacks and unfinished updates: [Failure states](Administration-Instance#failure-states).
-
-## Files
-
-The update directory is `update/<update id>/` in the data directory, mode `0700`.
-
-| File | Content | Removed |
-|---|---|---|
-| `plan.json` | The plan the helper reads: the old and new container, the health timeout and the database file names. Mode `0600` | When the outcome is recorded |
-| `db-before/` | The copy of the database files | With the directory |
-| `result.json` | The helper's result: outcome, reason, finish time, new container id and up to 200 log lines. Mode `0600` | With the directory |
-| `recorded` | The marker that the outcome row exists | With the directory |
-
-`update/.lock` is held by the helper while it runs. The plan holds the replacement's create body, which includes its environment variables, and is deleted as soon as the outcome is recorded.
+Refusals, rollbacks and unfinished updates: [Failure states](Administration-Instance#failure-states).
 
 ## See also
 
+- [Update helper](Administration-Instance-Self-Update-Helper): the helper container, the steps it runs and the files it leaves
 - [Instance](Administration-Instance)
 - [Upgrading and removing](Getting-Started-Upgrading-and-Removing)
 - [Credential bindings](Usage-Images-Credential-Bindings)

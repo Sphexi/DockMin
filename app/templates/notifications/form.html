@@ -27,6 +27,7 @@
 
   {{ form_field("name", "Name", value=state.name, error=errors.get("name"), help="Up to 100 characters. Names are unique, ignoring case.", required=true) }}
   {{ checkbox_field("is_enabled", "Send notifications through this channel", checked=state.is_enabled, help="Turn this off to keep the settings and stop sending.") }}
+  {{ checkbox_field("include_output", "Include command output", checked=state.include_output, help="Health check output and Docker error text can hold addresses, paths or tokens. With this off, messages say that output was recorded. The health check command is never sent.") }}
 
   {% for item in spec.fields %}
   {{ channel_field(item, state, errors, stored) }}

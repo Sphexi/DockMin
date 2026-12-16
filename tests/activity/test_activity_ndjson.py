@@ -145,6 +145,7 @@ def test_a_record_carries_numbers_as_numbers_and_the_detail_as_an_object() -> No
         "reason": "budget",
         "message": "stopped",
         "detail": detail,
+        "summary": "Container c1 was started by nightly",
     }
 
 

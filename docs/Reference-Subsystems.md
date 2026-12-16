@@ -1,4 +1,4 @@
-A subsystem name is the actor recorded against an automated action. Subsystems run as scheduled jobs ([Jobs](Administration-Jobs)), except `activity-log-pruner`, which runs inside the scheduler's housekeeping pass, and `container-state-recorder`, which runs from each environment's Engine events stream ([Host-side container changes](Reference-Activity-Events-Operations#host-side-container-changes)). Rules for every subsystem that takes rules are managed on the Automation pages ([Automation](Operations-Automation)).
+A subsystem name is the actor recorded against an automated action. Subsystems run as scheduled jobs ([Jobs](Administration-Jobs)), except `activity-log-pruner`, which runs inside the scheduler's housekeeping pass, and `container-state-recorder`, which runs from each environment's Engine events stream ([Host-side container changes](Reference-Activity-Events-Host-Changes#host-side-container-changes)). Rules for every subsystem that takes rules are managed on the Automation pages ([Automation](Operations-Automation)).
 
 ## Name format
 
@@ -79,7 +79,7 @@ Job, targets, settings, schedule, per-run caps, activity rows and where to see e
 | Registry entry, with whether its actions carry a rule | `SUBSYSTEMS` in [app/services/activity.py](https://github.com/Sphexi/DockMin/blob/main/app/services/activity.py) |
 | A name that owns no job | `UNSCHEDULED_SUBSYSTEMS` in [app/services/activity.py](https://github.com/Sphexi/DockMin/blob/main/app/services/activity.py) |
 | Row in the Registered subsystems table | This page |
-| Migration widening the subsystem name checks of `automation_rule` (a subsystem that takes rules), `scheduled_job` (one that owns a job) and `activity_event` | [app/db/migrations/](https://github.com/Sphexi/DockMin/blob/main/app/db/migrations) |
+| Migration widening the subsystem name checks of `automation_rule` (a subsystem that takes rules) and `scheduled_job` (one that owns a job). `activity_event` accepts any lowercase kebab-case name of two words or more, up to 64 characters | [app/db/migrations/](https://github.com/Sphexi/DockMin/blob/main/app/db/migrations) |
 | Implementation declaring the properties above; one that takes rules also implements its target authorisation | [app/subsystems/](https://github.com/Sphexi/DockMin/blob/main/app/subsystems) |
 
 ## See also

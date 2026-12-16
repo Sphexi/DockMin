@@ -381,7 +381,9 @@ class BindingCandidateScanner:
                 return CandidateCheck(choice, name, "failed", error="timeout")
             except Exception as error:
                 logger.error(
-                    "binding_candidate_check_crashed", extra={"error": type(error).__name__}
+                    "binding_candidate_check_crashed",
+                    extra={"error": type(error).__name__},
+                    exc_info=error,
                 )
                 return CandidateCheck(choice, name, "failed", error="protocol")
         return CandidateCheck(choice, name, "match" if found in digests else "mismatch", found)

@@ -47,10 +47,23 @@ An event is removed only when all of these hold:
 | Age floor | Every event younger than the cutoff. The minimum of 7 days exceeds every window an automation counts over | `container-health-checker` budget window (up to 24 hours), the Swarm refresh interval (6 hours), suppression after a user acts (up to 1 hour), the required-event check of a run |
 
 - An anchor goes when its automation is deleted. The event is then removed by age. A Swarm refresh that depended on it becomes due early and sends an update that replaces no task.
+- An anchor lapses when the log proves that its target is gone ([Lapsed anchors](#lapsed-anchors)). The event is then removed by age.
 - Anchors grow with live automations, their targets and their actions.
 - A `stack` anchor older than the cutoff keeps every later user action on a `service` target in its environment while the anchor stands.
 - A pass reads every event written under an automation once, to find the anchors.
-- A pass that finds more than 50,000 anchors removes nothing and logs `retention_anchor_limit`.
+- A pass that finds more than 50,000 anchors removes nothing, logs `retention_anchor_limit` and records one `activity_log_pruned` failure with reason `anchor_limit`. Later passes log only, until a pass removes events again.
+
+## Lapsed anchors
+
+| Target | Proof that it is gone |
+|---|---|
+| Container | A later successful `container_removed`, or a successful `container_recreated` with `old_removed` `true` |
+| Service | A later successful `service_removed` |
+| Stack | A later successful `stack_removed` that is the newest event on the stack's name, ignoring case |
+| Any of the three | Its environment was deleted from dockmin |
+
+- Retention reads no host. An anchor stays when its target was removed outside dockmin, was replaced by a stack deploy, or was a service of a removed stack.
+- An unreachable environment lapses nothing.
 
 ## Export hold
 

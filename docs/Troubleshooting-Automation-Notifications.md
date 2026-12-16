@@ -6,9 +6,12 @@ Messages and symptoms of notification channels: test results, delivery failures,
 |---|---|---|
 | Test reads `Failed` | A test error | Read the text, correct the address or credential, save, test again ([Test](Administration-Notifications#test)) |
 | `Last error` is set and no message arrives | Three attempts failed | Fix the cause. New events are delivered; the removed entries are not resent |
-| A channel receives nothing | No event type ticked, the channel is `Disabled`, or the environment scope excludes the event | [Event types](Administration-Notifications#event-types) |
+| A channel receives nothing | No event type ticked, the channel is `Disabled`, or the environment scope excludes the event | [Event types](Administration-Notifications-Event-Types#event-types) |
 | `Stored secrets of this channel cannot be opened with the current key` | The key that sealed the secrets is not loaded | [Encryption](Administration-Encryption); enter each secret again |
 | `Changed since it was reviewed; nothing was saved.` | The channel changed after the form loaded | Open the channel again and repeat the edit |
+| A message reads `Output recorded; open the event to read it` | `Include command output` is off for the channel | [Command output](Administration-Notifications#command-output) |
+| New events are not sent after a failure | The channel waits 120 s or 480 s before its next attempt | Wait, or correct the channel and save it ([Delivery](Administration-Notifications#delivery)) |
+| A container restart by an automation gives no message | The channel is not subscribed to `Container restarted by an automation` | [Event types](Administration-Notifications-Event-Types#event-types) |
 | Messages wait and nothing is sent | The sender's job is paused, disabled or its subsystem is off | [Pause, resume and switches](Administration-Jobs#pause-resume-and-switches) |
 
 ## Delivery error texts
@@ -41,10 +44,11 @@ The channel page and the activity row show these texts. The activity row also ho
 | `The destination changed, so enter this again.` | A required secret was left blank after the address, the secret header name, the server address or the mail server changed | [Secrets](Administration-Notifications#secrets) |
 | `The stored secrets cannot be read with the current encryption key. Enter them again.` | The key that sealed the secrets is not loaded. A save or a test is refused until each stored secret is entered again or removed | [Secrets](Administration-Notifications#secrets) |
 | `Changed since it was reviewed; nothing was deleted.` | The channel changed after the delete confirmation page opened | [Delete a channel](Administration-Notifications#delete-a-channel) |
-| `Choose event types from the list.` | A subscription save named an event type that is not in the list | [Event types](Administration-Notifications#event-types) |
-| `Choose all environments or the listed ones.` | A subscription save chose neither scope | [Event types](Administration-Notifications#event-types) |
-| `An environment was deleted. Review the list again.` | A listed environment no longer exists | [Event types](Administration-Notifications#event-types) |
-| `More environments exist than are listed. Only the ones listed can be ticked.` | The subscriptions page lists up to 500 environments, sorted by name | [Event types](Administration-Notifications#event-types) |
+| `Choose an event type from the list.` | A test named an event type that is not in the list | [Test](Administration-Notifications#test) |
+| `Choose event types from the list.` | A subscription save named an event type that is not in the list | [Event types](Administration-Notifications-Event-Types#event-types) |
+| `Choose all environments or the listed ones.` | A subscription save chose neither scope | [Event types](Administration-Notifications-Event-Types#event-types) |
+| `An environment was deleted. Review the list again.` | A listed environment no longer exists | [Event types](Administration-Notifications-Event-Types#event-types) |
+| `More environments exist than are listed. Only the ones listed can be ticked.` | The subscriptions page lists up to 500 environments, sorted by name | [Event types](Administration-Notifications-Event-Types#event-types) |
 | `Enter an absolute http or https address with no query or fragment, up to 512 characters.` | The link base URL is not an absolute address of that form | [Link base URL](Administration-Notifications-Messages#link-base-url) |
 
 ## See also

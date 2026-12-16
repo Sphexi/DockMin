@@ -64,9 +64,9 @@ async def test_changing_and_clearing_the_link_are_recorded(
 
     events = await events_of(started_app, "user_updated")
     assert [sorted(event["detail"]) for event in events] == [
-        ["address", "external_identity_set"],
-        ["address", "external_identity_set", "previous_external_identity"],
-        ["address", "external_identity_cleared"],
+        ["address", "external_identity_set", "name"],
+        ["address", "external_identity_set", "name", "previous_external_identity"],
+        ["address", "external_identity_cleared", "name"],
     ]
     assert events[2]["detail"]["external_identity_cleared"] == OTHER_EMAIL
     assert await _identity(started_app, STANDARD_ID) is None

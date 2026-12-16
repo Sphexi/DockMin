@@ -11,7 +11,13 @@ from app.logging import get_logger
 MIGRATIONS_DIR = Path(__file__).resolve().parent
 LEDGER_TABLE = "schema_migration"
 
-FOREIGN_KEYS_OFF_VERSIONS = frozenset({19, 24, 36, 37})
+FOREIGN_KEYS_OFF_VERSIONS = frozenset({19, 24, 36, 37, 42})
+
+# The rebuilt tables and every table referring to one; a listed version not named here is checked
+# over the whole database.
+FOREIGN_KEY_CHECK_TABLES: dict[int, tuple[str, ...]] = {
+    42: ("activity_event", "notification_outbox"),
+}
 
 _FILENAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 
@@ -142,7 +148,7 @@ def _apply_in_transaction(
         for statement in _split_statements(migration.sql):
             connection.execute(statement)
         if check_foreign_keys:
-            violation = connection.execute("PRAGMA foreign_key_check").fetchone()
+            violation = _foreign_key_violation(connection, migration.version)
             if violation is not None:
                 raise MigrationError(
                     f"migration {migration.filename} would leave a row in {violation[0]}"
@@ -163,6 +169,18 @@ def _apply_in_transaction(
             connection.execute("ROLLBACK")
         raise
     return True
+
+
+def _foreign_key_violation(connection: sqlite3.Connection, version: int) -> sqlite3.Row | None:
+    tables = FOREIGN_KEY_CHECK_TABLES.get(version)
+    checks = [""] if tables is None else [f"({table})" for table in tables]
+    for scope in checks:
+        violation: sqlite3.Row | None = connection.execute(
+            f"PRAGMA foreign_key_check{scope}"
+        ).fetchone()
+        if violation is not None:
+            return violation
+    return None
 
 
 def migrate(connection: sqlite3.Connection, directory: Path = MIGRATIONS_DIR) -> list[Migration]:

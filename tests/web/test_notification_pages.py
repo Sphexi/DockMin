@@ -299,6 +299,51 @@ async def test_the_test_button_reports_the_receivers_answer_and_records_each_tes
     assert not any(secret in json.dumps(results) for secret in SECRETS)
 
 
+async def test_the_output_switch_is_on_for_a_new_channel_and_shown_as_it_was_saved(
+    admin_client: AsyncClient, receiver: Receiver, started_app: FastAPI
+) -> None:
+    blank = form_values((await admin_client.get("/notifications/new?kind=slack")).text)
+    await create(admin_client, "slack", include_output="on")
+    included = await admin_client.get("/notifications/1")
+    edit = form_values((await admin_client.get("/notifications/1/edit")).text)
+    await post(
+        admin_client,
+        "/notifications/1",
+        expected_updated_at=edit["expected_updated_at"],
+        name="slack channel",
+        is_enabled="on",
+        webhook_url="",
+    )
+    left_out = await admin_client.get("/notifications/1")
+    unticked = form_values((await admin_client.get("/notifications/1/edit")).text)
+
+    [event] = await rows(
+        started_app,
+        "SELECT detail FROM activity_event WHERE action = 'notification_channel_updated'",
+    )
+    assert blank["include_output"] == edit["include_output"] == "on"
+    assert "include_output" not in unticked
+    assert "<dd>Included</dd>" in included.text and "<dd>Not included</dd>" in left_out.text
+    assert json.loads(str(event["detail"]))["changed"] == "include_output"
+
+
+async def test_the_channel_page_offers_every_event_type_as_a_sample_and_refuses_an_unknown_one(
+    admin_client: AsyncClient, receiver: Receiver
+) -> None:
+    await create(admin_client, "slack")
+
+    page = await admin_client.get("/notifications/1")
+    sent = await post(admin_client, "/notifications/1/test", sample="container_unhealthy")
+    refused = await post(admin_client, "/notifications/1/test", sample="bogus")
+
+    assert all(f'<option value="{row.key}">' in page.text for row in CATALOGUE)
+    assert '<option value="container_unhealthy" selected>' in sent.text
+    assert "Choose an event type from the list." in refused.text
+    [request] = receiver.requests
+    title = json.loads(request.content)["text"]
+    assert title.startswith("dockmin: Test: ") and title.endswith(" is unhealthy")
+
+
 async def test_an_internal_address_is_refused_beside_its_field_naming_the_setting(
     admin_client: AsyncClient, receiver: Receiver
 ) -> None:

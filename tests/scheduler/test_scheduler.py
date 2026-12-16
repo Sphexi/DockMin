@@ -8,6 +8,7 @@ import pytest
 
 from app.db.repositories.clocked import format_timestamp
 from app.db.repositories.scheduled_job import ScheduledJobRepository
+from app.scheduler import events, loop
 from app.scheduler.loop import (
     DETAIL_INVALID_MESSAGE,
     ERROR_PAUSE,
@@ -19,8 +20,10 @@ from app.scheduler.loop import (
 )
 from app.scheduler.model import RunFailed, RunResult
 from app.scheduler.registry import HandlerRegistry
+from app.scheduler.schedules import ScheduleInvalid
 from tests.scheduler.support import (
     REFRESHER,
+    RESTARTER,
     UPDATER,
     WEBHOOK,
     BlockingSleeper,
@@ -35,6 +38,7 @@ from tests.scheduler.support import (
     stamp,
 )
 
+UNSCHEDULED = "scheduled_job_unscheduled"
 FIRST_FIRE = 60
 RESERVED_FOR_RULE_LESS = 1
 A_LONG_INTERVAL = "3600"
@@ -270,9 +274,51 @@ async def test_a_job_with_an_unreadable_schedule_is_cleared_instead_of_retried(r
     rig.clock.set(at(30))
 
     await scheduler.tick()
+    await scheduler.tick()
+    restarted = rig.scheduler(handler)
+    await restarted.start()
 
+    [event] = rig.events(UNSCHEDULED)
     assert handler.calls == []
     assert (await rig.job_row(job)).next_run_at is None
+    assert (event["result"], event["target_id"], detail_of(event)["reason"]) == (
+        "failure",
+        str(job),
+        "schedule_invalid",
+    )
+    assert detail_of(event)["rule_name"] == "r"
+
+
+async def test_a_job_whose_schedule_has_no_further_fire_runs_once_more_and_is_reported(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def exhausted(*args: Any, **kwargs: Any) -> Any:
+        raise ScheduleInvalid({"schedule": "This schedule has no further fire times."})
+
+    monkeypatch.setattr(loop, "next_run_at", exhausted)
+    job = await rig.rule_job("r", next_run=at(30))
+    scheduler = rig.scheduler(ScriptedHandler())
+    rig.clock.set(at(30))
+
+    started = await scheduler.tick()
+    await scheduler.idle()
+
+    [event] = rig.events(UNSCHEDULED)
+    assert started == 1
+    assert (await rig.job_row(job)).next_run_at is None
+    assert detail_of(event)["reason"] == "schedule_exhausted"
+
+
+async def test_a_job_held_back_by_its_subsystem_switch_is_not_reported_as_unscheduled(
+    rig: Rig,
+) -> None:
+    await rig.rule_job("r", expression="not-a-number", next_run=at(30))
+    scheduler = rig.scheduler()
+    rig.clock.set(at(30))
+
+    await scheduler.tick()
+
+    assert rig.events(UNSCHEDULED) == []
 
 
 async def test_a_loop_with_no_job_to_wait_for_sleeps_once_toward_the_next_hourly_upkeep(
@@ -399,6 +445,31 @@ async def test_a_job_whose_serving_keeps_failing_is_unscheduled_after_three_atte
 
     assert (await rig.job_row(job)).next_run_at is None
     assert [r["job_id"] for r in logged("scheduler_job_unscheduled")] == [job]
+    await scheduler.tick()
+    [event] = rig.events(UNSCHEDULED)
+    detail = detail_of(event)
+    assert (detail["reason"], detail["error"]) == ("serve_failed", "RuntimeError")
+    assert (event["actor_subsystem"], detail["due_at"]) == (RESTARTER, stamp(at(30)))
+
+
+async def test_a_job_is_still_unscheduled_when_its_event_cannot_be_written(
+    rig: Rig, logged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the rule row cannot be read")
+
+    monkeypatch.setattr(Scheduler, "_serve", unreadable)
+    monkeypatch.setattr(events, "rule_detail", unreadable)
+    job = await rig.rule_job("r", next_run=at(30))
+    scheduler = rig.scheduler(ScriptedHandler())
+    rig.clock.set(at(30))
+
+    for _ in range(SERVE_FAILURES_BEFORE_UNSCHEDULING):
+        await scheduler.tick()
+
+    assert (await rig.job_row(job)).next_run_at is None
+    assert rig.events(UNSCHEDULED) == []
+    assert [r["job_id"] for r in logged("scheduler_job_unscheduled_unrecorded")] == [job]
 
 
 async def test_a_manual_run_does_not_move_the_next_fire(rig: Rig) -> None:
@@ -538,12 +609,12 @@ async def test_the_heartbeat_stamps_every_run_in_flight(rig: Rig) -> None:
     assert (run["started_at"], run["heartbeat_at"]) == (stamp(at(30)), stamp(at(61)))
 
 
-async def test_an_unexpected_error_in_a_handler_is_logged_by_class_and_ends_the_run_cleanly(
+async def test_an_unexpected_error_in_a_handler_is_logged_with_its_cause_and_ends_the_run_cleanly(
     rig: Rig, logged: Any
 ) -> None:
     job = await rig.rule_job("r", next_run=at(30))
     handler = ScriptedHandler()
-    handler.behaviour = raises(KeyError("secret-value"))
+    handler.behaviour = raises(KeyError("volumes"))
     scheduler = rig.scheduler(handler)
     rig.clock.set(at(30))
 
@@ -552,7 +623,7 @@ async def test_an_unexpected_error_in_a_handler_is_logged_by_class_and_ends_the_
 
     [record] = logged("job_run_failed")
     assert record["error"] == "KeyError"
-    assert "secret-value" not in str(record)
+    assert "KeyError: 'volumes'" in record["exception"]
     assert rig.outcomes(job) == [("failure", "key_error")]
 
 

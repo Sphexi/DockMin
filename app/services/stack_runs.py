@@ -995,6 +995,7 @@ class StackRunner:
             logger.error(
                 "stack_binding_failed",
                 extra={"environment_id": plan.environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _bind_apart(self, plan: StackPlan, run: StackRun) -> None:
@@ -1524,6 +1525,7 @@ class StackRunner:
                 logger.error(
                     "stack_state_write_failed",
                     extra={"environment_id": plan.environment_id, "error": type(error).__name__},
+                    exc_info=error,
                 )
 
     async def _interrupted(
@@ -1608,6 +1610,7 @@ class StackRunner:
                     "environment_id": plan.environment_id,
                     "error": type(failure).__name__,
                 },
+                exc_info=failure,
             )
             return
         if run.mutated:

@@ -1871,6 +1871,7 @@ class _SwarmObjectActions:
                 "object_id": key.resource_id,
                 "error": type(error).__name__,
             },
+            exc_info=error,
         )
 
 

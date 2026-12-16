@@ -337,7 +337,9 @@ class ImageUpdateService:
             )
         except Exception as error:
             logger.warning(
-                "image_update_status_write_failed", extra={"error": type(error).__name__}
+                "image_update_status_write_failed",
+                extra={"error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _status(
@@ -440,7 +442,9 @@ class ImageUpdateService:
         except ManifestCheckFailed as failure:
             return _Verdict("unknown", failure.kind.value, None)
         except Exception as error:
-            logger.error("image_update_check_crashed", extra={"error": type(error).__name__})
+            logger.error(
+                "image_update_check_crashed", extra={"error": type(error).__name__}, exc_info=error
+            )
             return _Verdict("unknown", "protocol", None)
         return _Verdict("up_to_date" if remote in digests else "update_available", None, remote)
 

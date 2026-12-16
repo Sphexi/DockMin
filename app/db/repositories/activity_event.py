@@ -37,6 +37,26 @@ _SELECT = (
     "FROM activity_event"
 )
 
+# Whether anchor `a` names an object that no longer exists. Container and service ids are never
+# reused, so one later removal is enough; a stack name is, so the removal must be its last event.
+# Anything the log cannot prove counts as present: an anchor is what keeps a hold in force.
+_TARGET_GONE: Final = (
+    "(a.environment_id IS NULL AND a.target_type IN ('container', 'service', 'stack')) "
+    "OR EXISTS (SELECT 1 FROM activity_event AS g WHERE g.environment_id = a.environment_id "
+    "AND g.target_type = a.target_type AND g.target_id = a.target_id "
+    "AND g.occurred_at >= a.occurred_at AND g.result = 'success' "
+    "AND (g.id = a.id OR (g.id > a.id AND g.occurred_at > a.occurred_at)) "
+    "AND ((g.target_type = 'service' AND +g.action = 'service_removed') "
+    "OR (g.target_type = 'container' AND (+g.action = 'container_removed' "
+    "OR (+g.action = 'container_recreated' "
+    "AND json_extract(g.detail, '$.old_removed') = 1))))) "
+    "OR (a.target_type = 'stack' AND coalesce((SELECT g.action = 'stack_removed' "
+    "AND g.result = 'success' AND g.id > a.id AND g.occurred_at > a.occurred_at "
+    "FROM activity_event AS g WHERE g.environment_id = a.environment_id "
+    "AND g.target_type = 'stack' AND lower(g.target_id) = lower(a.target_id) "
+    "ORDER BY g.occurred_at DESC, g.id DESC LIMIT 1), 0))"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ActivityEvent:
@@ -249,6 +269,35 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
             next_cursor = encode_cursor(CursorPosition(str(last["occurred_at"]), int(last["id"])))
         return Page([self._map_row(row) for row in page_rows], next_cursor)
 
+    async def stack_events(
+        self,
+        environment_id: int,
+        name: str,
+        *,
+        limit: int,
+        actor_type: ActorType | None = None,
+        actions: Collection[str] | None = None,
+    ) -> list[ActivityEvent]:
+        """List the newest events on one stack, its name matched with ASCII case folded."""
+        validate_limit(limit)
+        # The unary pluses keep the planner on the stack index, which holds the order.
+        narrow = ""
+        params: list[Any] = [environment_id, name]
+        if actor_type is not None:
+            narrow += "AND +actor_type = ? "
+            params.append(actor_type)
+        if actions is not None:
+            narrow += f"AND +action IN ({', '.join('?' for _ in actions)}) "
+            params.extend(sorted(actions))
+        rows = await self._session.fetch_limited(
+            f"{_SELECT} WHERE environment_id = ? AND target_type = 'stack' "
+            f"AND lower(target_id) = lower(?) {narrow}"
+            "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+            (*params, limit),
+            limit=limit,
+        )
+        return [self._map_row(row) for row in rows]
+
     async def get(self, event_id: int) -> ActivityEvent | None:
         """Fetch one event by id."""
         return await self._one(f"{_SELECT} WHERE id = ?", (event_id,))
@@ -323,7 +372,7 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
         """List up to limit anchors older than cutoff, in id order.
 
         An anchor is the newest subsystem event, by (occurred_at, id), of one rule's action on one
-        target in one environment.
+        target in one environment, unless a recorded removal proves that target gone.
         """
         if limit < 1:
             raise ValueError("limit must be at least 1")
@@ -333,7 +382,8 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
             "PARTITION BY rule_id, environment_id, target_type, target_id, action "
             "ORDER BY occurred_at DESC, id DESC) AS position "
             "FROM activity_event WHERE rule_id IS NOT NULL AND actor_type = 'subsystem'"
-            ") WHERE position = 1 AND occurred_at < ? ORDER BY id LIMIT ?",
+            f") AS a WHERE position = 1 AND occurred_at < ? AND NOT ({_TARGET_GONE}) "
+            "ORDER BY id LIMIT ?",
             (cutoff, limit),
             limit=limit,
         )
@@ -517,15 +567,24 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
         A stack is matched with case folded, as its controls are.
         """
         marks = ", ".join("?" for _ in actions)
-        match = "lower(target_id) = lower(?)" if target_type == "stack" else "target_id = ?"
-        row = await self._session.fetch_one(
-            "SELECT max(occurred_at) AS at FROM activity_event "
-            f"WHERE action IN ({marks}) AND result = 'success' AND occurred_at >= ? "
-            "AND environment_id = ? "
-            f"AND target_type = ? AND {match} "
-            "AND (actor_subsystem IS NULL OR actor_subsystem != ?)",
-            (*actions, since, environment_id, target_type, target_id, excluding),
-        )
+        if target_type == "stack":
+            # The type is a literal because a partial index is not matched by a bound value.
+            row = await self._session.fetch_one(
+                "SELECT max(occurred_at) AS at FROM activity_event "
+                f"WHERE +action IN ({marks}) AND result = 'success' AND occurred_at >= ? "
+                "AND environment_id = ? AND target_type = 'stack' "
+                "AND lower(target_id) = lower(?) "
+                "AND (actor_subsystem IS NULL OR actor_subsystem != ?)",
+                (*actions, since, environment_id, target_id, excluding),
+            )
+        else:
+            row = await self._session.fetch_one(
+                "SELECT max(occurred_at) AS at FROM activity_event "
+                f"WHERE action IN ({marks}) AND result = 'success' AND occurred_at >= ? "
+                "AND environment_id = ? AND target_type = ? AND target_id = ? "
+                "AND (actor_subsystem IS NULL OR actor_subsystem != ?)",
+                (*actions, since, environment_id, target_type, target_id, excluding),
+            )
         return None if row is None or row["at"] is None else str(row["at"])
 
     async def count_subsystem_actions(
@@ -595,6 +654,40 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
             (environment_id, target_type, target_id, subsystem, *rule_args, *names),
         )
         return None if row is None else self._map_row(row)
+
+    async def latest_object_event(
+        self,
+        environment_id: int,
+        target_type: str,
+        target_id: str,
+        *,
+        action: str,
+        after_id: int = 0,
+    ) -> ActivityEvent | None:
+        """Return the newest successful event of an action on an object, whoever acted."""
+        return await self._one(
+            f"{_SELECT} WHERE environment_id = ? AND target_type = ? AND target_id = ? "
+            "AND +action = ? AND result = 'success' AND id > ? "
+            "ORDER BY occurred_at DESC, id DESC LIMIT 1",
+            (environment_id, target_type, target_id, action, after_id),
+        )
+
+    async def later_on_target(self, event: ActivityEvent, *, limit: int) -> list[ActivityEvent]:
+        """List the events on one event's target recorded after it, oldest first."""
+        rows = await self._session.fetch_limited(
+            f"{_SELECT} WHERE environment_id IS ? AND target_type = ? AND target_id = ? "
+            "AND occurred_at >= ? AND id > ? ORDER BY occurred_at, id LIMIT ?",
+            (
+                event.environment_id,
+                event.target_type,
+                event.target_id,
+                event.occurred_at,
+                event.id,
+                limit,
+            ),
+            limit=limit,
+        )
+        return [self._map_row(row) for row in rows]
 
     async def recent_engine_event_keys(
         self,

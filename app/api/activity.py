@@ -78,6 +78,9 @@ class ActivityItemModel(BaseModel):
         description="A flat object; values are strings, numbers, booleans or null; `{}` when "
         "there is none."
     )
+    summary: str = Field(
+        description="The event as one plain sentence, for people. Its wording may change."
+    )
 
 
 class ActivityPageModel(BaseModel):
@@ -109,6 +112,7 @@ def _item(view: ActivityEventView) -> ActivityItemModel:
         action=event.action,
         result=event.result,
         detail=dict(event.detail or {}),
+        summary=view.summary.text,
     )
 
 

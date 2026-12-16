@@ -230,10 +230,10 @@ class RuleEventRecorder(ActivityRecorder):
         detail: Mapping[str, DetailValue] | None,
         category: Category | None,
         unlinked: bool = False,
-    ) -> None:
+    ) -> int:
         if self._guard is not None:
             self._guard.violate(DRY_RUN_WROTE_EVENT, "A dry run must not record activity events.")
-        await super()._insert(
+        event_id = await super()._insert(
             actor,
             action=action,
             target_type=target_type,
@@ -246,6 +246,7 @@ class RuleEventRecorder(ActivityRecorder):
         )
         if unlinked:
             self.wrote_unlinked = True
+        return event_id
 
 
 class OwnerGate:

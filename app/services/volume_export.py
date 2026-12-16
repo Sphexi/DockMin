@@ -603,6 +603,7 @@ class VolumeExportService:
             logger.error(
                 "activity_event_write_failed",
                 extra={"action": "volume_exported", "error": type(error).__name__},
+                exc_info=error,
             )
 
     async def _readable(self, actor: Principal, environment_id: int, name: str) -> Volume:

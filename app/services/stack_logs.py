@@ -605,13 +605,14 @@ async def _take(queue: "asyncio.Queue[_Lines | _Ended]", wait: float) -> _Lines 
 class StackLogDownload:
     """A capped, streamed rendering of a stack's merged logs.
 
-    Holds no database session. A download of the newest lines (`tail` set) is read before the
-    object exists and holds no slot; one without a tail (`tail=all`) holds one view slot and the
-    Engine responses until `aclose`, which every path must call. Iterating yields UTF-8 chunks;
-    a capped download ends with one line naming the limit.
+    Holds no database session and one view slot until `aclose`, which every path must call. A
+    download of the newest lines (`tail` set) is read before the object exists and holds those
+    lines; one without a tail (`tail=all`) holds the Engine responses. Iterating yields UTF-8
+    chunks; a capped download ends with one line naming the limit.
     """
 
-    def __init__(self, filename: str, query: LogQuery) -> None:
+    def __init__(self, filename: str, query: LogQuery, slot: StreamSlot) -> None:
+        self._slot = slot
         self.filename = filename
         self.media_type = DOWNLOAD_MEDIA_TYPES[query.format]
         self.end_reason: Literal["finished", "capped", "unavailable", "closed"] | None = None
@@ -627,11 +628,18 @@ class StackLogDownload:
         """Read ahead of the response, so a failing host is reported before it starts."""
 
     async def aclose(self) -> None:
-        """End the download; safe to repeat."""
-        with anyio.CancelScope(shield=True):
-            await self._chunks.aclose()
-        if self.end_reason is None:
-            self.end_reason = "closed"
+        """End the download: release what it reads and give the slot back; safe to repeat."""
+        try:
+            with anyio.CancelScope(shield=True):
+                await self._chunks.aclose()
+                await self._release()
+        finally:
+            self._slot.close()
+            if self.end_reason is None:
+                self.end_reason = "closed"
+
+    async def _release(self) -> None:
+        """Close what the download still reads from."""
 
     def _generate(self) -> AsyncGenerator[bytes, None]:
         raise NotImplementedError
@@ -645,6 +653,7 @@ class _MergedDownload(StackLogDownload):
         *,
         query: LogQuery,
         filename: str,
+        slot: StreamSlot,
         limits: LogLimits,
         unreadable: int,
         context: LogContext,
@@ -655,7 +664,7 @@ class _MergedDownload(StackLogDownload):
         self._limits = limits
         self._unreadable = unreadable
         self._context = context
-        super().__init__(filename, query)
+        super().__init__(filename, query, slot)
 
     async def _generate(self) -> AsyncGenerator[bytes, None]:
         query, limits = self._query, self._limits
@@ -735,7 +744,6 @@ class _SequentialDownload(StackLogDownload):
     ) -> None:
         self._members = tuple(members)
         self._query = query
-        self._slot = slot
         self._limits = limits
         self._unreadable = unreadable
         self._context = context
@@ -743,19 +751,11 @@ class _SequentialDownload(StackLogDownload):
         self._current: _Open | None = None
         self._failed: list[_Member] = []
         self._deadline: float | None = None
-        super().__init__(filename, query)
+        super().__init__(filename, query, slot)
 
     def _remaining(self) -> float:
         assert self._deadline is not None
         return self._deadline - asyncio.get_running_loop().time()
-
-    async def aclose(self) -> None:
-        """End the download: close the Engine response and give the slot back; safe to repeat."""
-        try:
-            await super().aclose()
-            await self._release()
-        finally:
-            self._slot.close()
 
     async def _release(self) -> None:
         current, self._current = self._current, None
@@ -1100,19 +1100,21 @@ class StackLogService:
                 seconds=limits.download_seconds,
                 frame_bytes=LOG_FRAME_BYTES,
             )
-        finally:
+            if plan.members and len(read.failed) == len(plan.members):
+                raise LogsUnavailable("stack")
+            return _MergedDownload(
+                read,
+                plan.members,
+                query=query,
+                filename=filename,
+                slot=slot,
+                limits=limits,
+                unreadable=plan.info.unreadable,
+                context=context,
+            )
+        except BaseException:
             slot.close()
-        if plan.members and len(read.failed) == len(plan.members):
-            raise LogsUnavailable("stack")
-        return _MergedDownload(
-            read,
-            plan.members,
-            query=query,
-            filename=filename,
-            limits=limits,
-            unreadable=plan.info.unreadable,
-            context=context,
-        )
+            raise
 
     async def _tail(self, plan: _Plan, slot: StreamSlot, query: LogQuery) -> StackLogTail:
         tail = min(DEFAULT_PAGE_TAIL if query.tail is None else query.tail, MAX_PAGE_TAIL)

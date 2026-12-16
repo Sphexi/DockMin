@@ -316,7 +316,7 @@ class JoinerFollower:
                 self._actor,
                 self._environment_id,
                 container_id,
-                note={**self._note, "joined": owner.name},
+                note={**self._note, "joined": owner.name, "joined_recreated": True},
                 chain=frozenset({owner.new_id}),
                 joiners=self._confirmed,
                 wait=self._wait,

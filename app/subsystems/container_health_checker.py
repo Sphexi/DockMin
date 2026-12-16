@@ -34,6 +34,7 @@ from app.services.acting import AutomationAuthority
 from app.services.activity import ActivityRecorder
 from app.services.authorisation import Authoriser
 from app.services.container_actions import WaitBudget
+from app.services.container_evidence import engine_moment, health_evidence
 from app.services.containers import display_name, parse_engine_time
 from app.services.network_joiners import StaleNetwork, joined_reference, stale_network_of
 from app.services.object_inspector import EnvironmentUnavailable, unavailable_from
@@ -71,6 +72,7 @@ from app.subsystems.base import (
     TargetPreview,
     environment_outcome,
 )
+from app.subsystems.container_state_classifier import UNHEALTHY_ACTION
 from app.subsystems.pattern_targets import match_containers, no_match, visible_stack_names
 from app.subsystems.run_services import RunServices, check_target, run_services
 from app.subsystems.selectors import (
@@ -155,6 +157,8 @@ class _Pending:
     trigger: str = TRIGGER
     stale: StaleNetwork | None = None
     stack: ObjectKey | None = None
+    evidence: Mapping[str, DetailValue] = field(default_factory=dict, repr=False)
+    started_at: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +170,8 @@ class _Look:
     skip: str | None = None
     failure: str | None = None
     stale: StaleNetwork | None = None
-    stack: ObjectKey | None = None
+    evidence: Mapping[str, DetailValue] = field(default_factory=dict, repr=False)
+    started_at: str = ""
 
     @property
     def trigger(self) -> str:
@@ -342,7 +347,7 @@ class _Pass:
             return True
         if look.failure is not None:
             self.tally.begin(None)
-            self._record_look(look)
+            self._record_look(look, held.name)
             return True
         if look.skip is not None or (
             isinstance(self.selector, StackTarget | StackPatternTarget) and look.origin is None
@@ -375,7 +380,7 @@ class _Pass:
         """Count a held container, read first so its health decides what else happens."""
         look = await self._look(row.id, held=True)
         if look.skip is not None or look.failure is not None:
-            self._record_look(look)
+            self._record_look(look, display_name(row.names, row.id))
             return True
         await self._settle_hold(key, look, held_since)
         return True
@@ -432,7 +437,7 @@ class _Pass:
     ) -> None:
         look = await self._look(row.id)
         if look.skip is not None or look.failure is not None:
-            self._record_look(look)
+            self._record_look(look, display_name(row.names, row.id))
             return
         if look.trigger == TRIGGER:
             self.unhealthy += 1
@@ -453,11 +458,11 @@ class _Pass:
             )
         )
 
-    def _record_look(self, look: _Look) -> None:
+    def _record_look(self, look: _Look, name: str | None = None) -> None:
         if look.skip is not None:
             self.tally.record("skipped", attempted=False, reason=look.skip)
         else:
-            self.tally.record("failed", attempted=False, reason=look.failure)
+            self.tally.record("failed", attempted=False, name=name, reason=look.failure)
 
     async def _look(self, container_id: str, *, held: bool = False) -> _Look:
         """Read the container now and say whether it is still one this rule should act on.
@@ -512,6 +517,8 @@ class _Pass:
             streak=0 if health is None else health.failing_streak,
             health="" if health is None else health.status,
             stale=stale,
+            evidence=health_evidence(inspected) if unhealthy else {},
+            started_at=inspected.state.started_at,
         )
 
     async def _in_grace(self, started_at: str) -> bool:
@@ -608,19 +615,30 @@ class _Pass:
                 if item.kind == "restart":
                     tally.record("done", attempted=False, name=item.name)
                 else:
-                    tally.record("exhausted", attempted=False, reason=EXHAUSTED_REASON)
+                    tally.record(
+                        "exhausted", attempted=False, name=item.name, reason=EXHAUSTED_REASON
+                    )
                 continue
             try:
                 look = await self._look(item.id)
             except EnvironmentUnavailable as error:
-                tally.record("failed", attempted=False, reason=failure_reason(error))
+                tally.record(
+                    "failed", attempted=False, name=item.name, reason=failure_reason(error)
+                )
                 continue
             if look.skip is not None or look.failure is not None:
                 if look.skip is not None and item.trigger == TRIGGER:
                     self.unhealthy -= 1
-                self._record_look(look)
+                self._record_look(look, item.name)
                 continue
-            item = replace(item, streak=look.streak, trigger=look.trigger, stale=look.stale)
+            item = replace(
+                item,
+                streak=look.streak,
+                trigger=look.trigger,
+                stale=look.stale,
+                evidence=look.evidence,
+                started_at=look.started_at,
+            )
             await act_on(
                 context,
                 item.key,
@@ -641,6 +659,10 @@ class _Pass:
             note: dict[str, DetailValue] = {
                 "trigger": item.trigger,
                 "restarts_in_window": item.restarts + 1,
+                "max_restarts": self.params.max_restarts,
+                "window_seconds": self.params.window_seconds,
+                **item.evidence,
+                **await self._cause(item),
             }
             if item.trigger == TRIGGER:
                 note["failing_streak"] = item.streak
@@ -653,6 +675,20 @@ class _Pass:
             settle_joiners(self.tally, restarted, self.joiner_counts)
 
         return work
+
+    async def _cause(self, item: _Pending) -> dict[str, DetailValue]:
+        """Name the recorded unhealthy turn of the container's current run, when there is one."""
+        if item.trigger != TRIGGER:
+            return {}
+        turn = await ActivityEventRepository(self.context.db).latest_object_event(
+            self.environment_id, "container", item.id, action=UNHEALTHY_ACTION
+        )
+        stamp = None if turn is None else (turn.detail or {}).get("engine_time_nano")
+        turned = engine_moment(stamp) if isinstance(stamp, int) else None
+        started = parse_engine_time(item.started_at)
+        if turn is None or turned is None or started is None or turned < started:
+            return {}
+        return {"cause_event_id": turn.id}
 
     def _release_work(
         self, container_id: str, name: str
@@ -681,6 +717,7 @@ class _Pass:
                 restarts=item.restarts,
                 params=self.params,
                 message=EXHAUSTED_MESSAGE if item.trigger == TRIGGER else STALE_EXHAUSTED_MESSAGE,
+                evidence={**item.evidence, **await self._cause(item)},
             )
 
         return work
@@ -696,6 +733,7 @@ async def record_exhaustion(
     restarts: int,
     params: HealthCheckerParameters,
     message: str = EXHAUSTED_MESSAGE,
+    evidence: Mapping[str, DetailValue] | None = None,
 ) -> None:
     """Write the row that holds a container whose restart budget is used up."""
     await activity.record_failure(
@@ -706,6 +744,7 @@ async def record_exhaustion(
         environment_id=environment_id,
         reason=EXHAUSTED_REASON,
         detail={
+            **(evidence or {}),
             "name": name,
             "restarts": restarts,
             "max_restarts": params.max_restarts,

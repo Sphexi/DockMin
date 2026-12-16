@@ -2,53 +2,47 @@
 
 import asyncio
 import ssl
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import ClassVar, Final
+from typing import Any, ClassVar, Final
 
 import httpx
 
 from app import netcheck
-from app.db.engine import Session
 from app.db.repositories.activity_event import ActivityEvent, ActivityEventRepository
-from app.db.repositories.automation_rule import AutomationRuleRepository
-from app.db.repositories.clocked import Clock, parse_timestamp
-from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.notification_channel import (
     NotificationChannel,
     NotificationChannelRepository,
 )
 from app.db.repositories.notification_outbox import NotificationOutboxRepository, OutboxRow
-from app.db.repositories.scheduled_job import OverrunPolicy, ScheduledJobRepository, ScheduleKind
+from app.db.repositories.scheduled_job import OverrunPolicy, ScheduleKind
 from app.db.repositories.setting import SettingRepository
-from app.db.repositories.user import UserRepository
 from app.logging import get_logger
 from app.notifications import catalogue
 from app.notifications.catalogue import DELIVERY_FAILED_ACTION, EventType, event_type
 from app.notifications.content import (
     MAX_EVENTS_PER_MESSAGE,
-    ActorType,
     NotificationEvent,
     UnsentNote,
 )
 from app.notifications.delivery import (
+    MAX_DELIVERIES,
     DeliveryError,
     HttpDeliverer,
     HttpTarget,
     message_for,
 )
-from app.notifications.details import detail_name, detail_rule_name, details_of
 from app.notifications.poker import NotificationPoker
 from app.notifications.smtp import SmtpTarget
 from app.scheduler.model import RunResult
 from app.services.activity import (
-    CLEAR_LOCKOUT_ACTION,
-    LOGIN_ACTION,
     SubsystemActor,
     completed,
     linked_environment,
 )
-from app.services.activity_csv import ExportRow, export_rows
+from app.services.activity_csv import export_rows
+from app.services.notification_events import earlier_events, notification_event, target_names
 from app.services.notifications import (
     LINK_BASE_URL_KEY,
     SecretsUnreadable,
@@ -64,15 +58,9 @@ NAME: Final = "notification-sender"
 INTERVAL_SECONDS: Final = 60
 MAX_PASSES: Final = 5
 CHANNELS_PER_PASS: Final = 20
-CONCURRENT_DELIVERIES: Final = 4
 RETRY_DELAYS: Final = (timedelta(seconds=120), timedelta(seconds=480))
 MAX_EVENT_TYPES_TEXT: Final = 512
 TARGET_TYPE: Final = "notification_channel"
-MAX_ID_DIGITS: Final = 18
-NO_SUCH_ACCOUNT: Final = "no such account"
-DELETED_USER: Final = "deleted user"
-OPERATOR_COMMAND: Final = "operator command"
-ANONYMOUS: Final = "anonymous"
 CAPPED_SPACING: Final = timedelta(seconds=INTERVAL_SECONDS)
 
 
@@ -93,11 +81,34 @@ class _Batch:
         return self.rows[: self.carried]
 
 
+@dataclass(frozen=True, slots=True)
+class _Backoff:
+    until: datetime
+    updated_at: str
+
+
 @dataclass(slots=True)
 class _Tally:
     delivered: int = 0
     retried: int = 0
     failed: int = 0
+
+
+@dataclass(slots=True)
+class _Pass:
+    """One run's shared state; `database` serialises the use of the run's session."""
+
+    gate: asyncio.Semaphore
+    database: asyncio.Lock = field(default_factory=asyncio.Lock)
+    sent: Counter[int] = field(default_factory=Counter)
+    ended: set[int] = field(default_factory=set)
+    spaced: set[int] = field(default_factory=set)
+    error: BaseException | None = None
+
+    def look_again(self) -> None:
+        """Take back the channels that only wait for their next message of capped events."""
+        self.ended -= self.spaced
+        self.spaced.clear()
 
 
 class NotificationSender(Subsystem):
@@ -131,22 +142,61 @@ class NotificationSender(Subsystem):
         self._resolver = resolver
         self._ssl_context = ssl_context
         self._capped_sent: dict[int, datetime] = {}
+        self._backoff: dict[int, _Backoff] = {}
 
     async def run(self, context: RunContext) -> RunResult:
-        """Deliver what is due, in at most a few passes, and report how many messages were tried."""
+        """Deliver what is due, every channel at its own pace, and report the messages tried."""
         outbox = NotificationOutboxRepository(context.db, context.clock)
         tally = _Tally()
-        skipped: set[int] = set()
+        pass_ = _Pass(asyncio.Semaphore(MAX_DELIVERIES))
+        running: dict[int, asyncio.Task[bool]] = {}
+        arrival: asyncio.Task[None] | None = None
         if self._poker is not None:
             self._poker.take()
         async with HttpDeliverer(transport=self._transport, clock=context.clock) as http:
-            for _ in range(MAX_PASSES):
-                channel_ids = await outbox.due_channel_ids(limit=CHANNELS_PER_PASS, exclude=skipped)
-                if not channel_ids:
-                    if self._poker is not None and self._poker.take():
-                        continue
-                    break
-                await self._pass(context, http, channel_ids, tally, skipped)
+            try:
+                while True:
+                    async with pass_.database:
+                        due = await outbox.due_channel_ids(
+                            limit=CHANNELS_PER_PASS, exclude={*pass_.ended, *running}
+                        )
+                    for channel_id in due:
+                        running[channel_id] = asyncio.create_task(
+                            self._send_one(context, http, channel_id, tally, pass_),
+                            name=f"notification-channel-{channel_id}",
+                        )
+                    if not running:
+                        if due:
+                            continue
+                        if self._poker is not None and self._poker.take():
+                            pass_.look_again()
+                            continue
+                        break
+                    if self._poker is not None and arrival is None:
+                        arrival = asyncio.create_task(self._poker.arrival())
+                    waiting: set[asyncio.Task[Any]] = {*running.values()}
+                    if arrival is not None:
+                        waiting.add(arrival)
+                    await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                    if arrival is not None and arrival.done():
+                        arrival = None
+                        if self._poker is not None:
+                            self._poker.take()
+                        pass_.look_again()
+                    for channel_id, task in list(running.items()):
+                        if task.done():
+                            del running[channel_id]
+                            if not self._goes_on(channel_id, task, pass_):
+                                pass_.ended.add(channel_id)
+            finally:
+                left: list[asyncio.Task[Any]] = [*running.values()]
+                if arrival is not None:
+                    left.append(arrival)
+                for task in left:
+                    task.cancel()
+                await asyncio.gather(*left, return_exceptions=True)
+        if pass_.error is not None:
+            raise pass_.error
         return RunResult(
             "success",
             attempted=tally.delivered + tally.retried + tally.failed,
@@ -157,38 +207,41 @@ class NotificationSender(Subsystem):
             },
         )
 
-    async def _pass(
+    @staticmethod
+    def _goes_on(channel_id: int, task: asyncio.Task[bool], pass_: _Pass) -> bool:
+        """Report whether a channel takes another message; an error ends it and fails the run."""
+        error = task.exception()
+        if error is None:
+            return task.result()
+        logger.error(
+            "notification_channel_failed",
+            extra={"channel_id": channel_id, "error": type(error).__name__},
+            exc_info=error,
+        )
+        pass_.error = pass_.error or error
+        return False
+
+    async def _send_one(
         self,
         context: RunContext,
         http: HttpDeliverer,
-        channel_ids: list[int],
+        channel_id: int,
         tally: _Tally,
-        skipped: set[int],
-    ) -> None:
-        link_base = await self._link_base(context)
+        pass_: _Pass,
+    ) -> bool:
+        """Send a channel's next message; False once it takes no more in this run."""
         now = context.clock()
-        batches = [
-            batch
-            for channel_id in channel_ids
-            if (batch := await self._load_batch(context, channel_id, link_base, now, skipped))
-            is not None
-        ]
-        gate = asyncio.Semaphore(CONCURRENT_DELIVERIES)
-        recording = asyncio.Lock()
-
-        async def handle(batch: _Batch) -> None:
-            await self._deliver(batch, http, gate, now)
-            if batch.code is not None:
-                skipped.add(batch.channel.id)
-            async with recording:
-                await completed(self._settle(context, batch, tally))
-
-        outcomes = await asyncio.gather(
-            *(handle(batch) for batch in batches), return_exceptions=True
-        )
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                raise outcome
+        async with pass_.database:
+            batch = await self._load_batch(
+                context, channel_id, await self._link_base(context), now, pass_
+            )
+        if batch is None:
+            return channel_id not in pass_.ended
+        await self._deliver(batch, http, pass_.gate, now)
+        async with pass_.database:
+            await completed(self._settle(context, batch, tally))
+        pass_.sent[channel_id] += 1
+        return batch.code is None and pass_.sent[channel_id] < MAX_PASSES
 
     async def _link_base(self, context: RunContext) -> str | None:
         stored = await SettingRepository(context.db, context.clock).get(LINK_BASE_URL_KEY)
@@ -200,7 +253,7 @@ class NotificationSender(Subsystem):
         channel_id: int,
         link_base: str | None,
         now: datetime,
-        skipped: set[int],
+        pass_: _Pass,
     ) -> _Batch | None:
         db, clock = context.db, context.clock
         channels = NotificationChannelRepository(db, clock)
@@ -210,6 +263,9 @@ class NotificationSender(Subsystem):
         )
         channel = await channels.get(channel_id)
         if channel is None or not rows:
+            return None
+        if self._backing_off(channel, now):
+            pass_.ended.add(channel_id)
             return None
         subscribed = await channels.subscriptions(channel_id)
         listed = (
@@ -254,11 +310,13 @@ class NotificationSender(Subsystem):
         capped_only = wanted[0][2].capped
         last_capped = self._capped_sent.get(channel_id)
         if capped_only and last_capped is not None and now - last_capped < CAPPED_SPACING:
-            skipped.add(channel_id)
+            pass_.ended.add(channel_id)
+            pass_.spaced.add(channel_id)
             return None
         exported = await export_rows(db, [event for _, event, _ in wanted])
         named = {item.event.id: item for item in exported}
-        targets = await _target_names(db, clock, exported)
+        targets = await target_names(db, clock, exported)
+        earlier = await earlier_events(db, clock, [event for _, event, _ in wanted])
         unsent = tuple(
             UnsentNote(key, kind.label if (kind := event_type(key)) else key, count)
             for key, count in await outbox.unsent_counts(channel_id)
@@ -268,7 +326,14 @@ class NotificationSender(Subsystem):
             channel=channel,
             rows=rows_wanted,
             events=[
-                _notification_event(named[event.id], kind, link_base, targets[event.id])
+                notification_event(
+                    named[event.id],
+                    kind,
+                    link_base,
+                    targets[event.id],
+                    earlier=earlier.get(event.id),
+                    include_output=channel.include_output,
+                )
                 for _, event, kind in wanted
             ],
             target=self._target_of(channel),
@@ -276,6 +341,11 @@ class NotificationSender(Subsystem):
             capped_only=capped_only,
             carried=len(rows_wanted),
         )
+
+    def _backing_off(self, channel: NotificationChannel, now: datetime) -> bool:
+        """Report whether a failed channel still waits; a saved change ends the wait."""
+        held = self._backoff.get(channel.id)
+        return held is not None and held.updated_at == channel.updated_at and now < held.until
 
     def _target_of(self, channel: NotificationChannel) -> HttpTarget | SmtpTarget | None:
         try:
@@ -309,7 +379,11 @@ class NotificationSender(Subsystem):
                 if failure.carried is not None:
                     batch.carried = max(1, min(failure.carried, len(batch.rows)))
             except Exception as error:
-                logger.error("notification_delivery_error", extra={"error": type(error).__name__})
+                logger.error(
+                    "notification_delivery_error",
+                    extra={"error": type(error).__name__},
+                    exc_info=error,
+                )
                 batch.code = "protocol"
 
     async def _settle(self, context: RunContext, batch: _Batch, tally: _Tally) -> None:
@@ -317,7 +391,9 @@ class NotificationSender(Subsystem):
         outbox = NotificationOutboxRepository(db, clock)
         channels = NotificationChannelRepository(db, clock)
         channel = batch.channel
+        tries = batch.rows[0].attempts
         if batch.code is None:
+            self._backoff.pop(channel.id, None)
             async with db.transaction():
                 await outbox.delete([row.id for row in batch.settled_rows])
                 await outbox.clear_unsent(
@@ -327,7 +403,8 @@ class NotificationSender(Subsystem):
             tally.delivered += 1
             return
         ids = [row.id for row in batch.settled_rows]
-        tries = batch.rows[0].attempts
+        delay = RETRY_DELAYS[min(tries, len(RETRY_DELAYS) - 1)]
+        self._backoff[channel.id] = _Backoff(clock() + delay, channel.updated_at)
         if tries < len(RETRY_DELAYS):
             async with db.transaction():
                 await outbox.defer(ids, clock() + RETRY_DELAYS[tries])
@@ -363,109 +440,3 @@ def _capped_keys() -> frozenset[str]:
 def _actor_of(context: RunContext) -> SubsystemActor:
     run_id = context.actor.job_run_id
     return SubsystemActor(NAME, None, run_id if run_id is not None and run_id > 0 else None)
-
-
-def _numeric(text: str | None) -> int | None:
-    if text is not None and text.isdecimal() and len(text) <= MAX_ID_DIGITS:
-        return int(text)
-    return None
-
-
-async def _target_names(db: Session, clock: Clock, rows: list[ExportRow]) -> dict[int, str]:
-    """Name each event's target from one batch read per kind; the event id keys the result."""
-    users: set[int] = set()
-    rules: set[int] = set()
-    jobs: set[int] = set()
-    environments: set[int] = set()
-    for row in rows:
-        event = row.event
-        target = _numeric(event.target_id)
-        match event.target_type:
-            case "user" if target is not None:
-                users.add(target)
-            case "automation_rule" if target is not None and detail_name(event.detail) is None:
-                rules.add(target)
-            case "scheduled_job" if detail_rule_name(event.detail) is None:
-                if event.rule_id is not None:
-                    rules.add(event.rule_id)
-                if target is not None:
-                    jobs.add(target)
-            case "environment" if target is not None:
-                environments.add(target)
-    lookups = _Lookups(
-        users=await UserRepository(db).usernames(users),
-        rules=await AutomationRuleRepository(db, clock).names(rules),
-        jobs=await ScheduledJobRepository(db, clock).subsystems(jobs),
-        environments=await EnvironmentRepository(db).names(environments),
-    )
-    return {row.event.id: _target_name(row.event, lookups) for row in rows}
-
-
-@dataclass(frozen=True, slots=True)
-class _Lookups:
-    users: dict[int, str]
-    rules: dict[int, str]
-    jobs: dict[int, str]
-    environments: dict[int, str]
-
-
-def _target_name(event: ActivityEvent, found: _Lookups) -> str:
-    target = _numeric(event.target_id)
-    named = detail_name(event.detail)
-    resolved: str | None
-    match event.target_type:
-        case "user":
-            if event.action == LOGIN_ACTION and event.result == "failure" and target is None:
-                return NO_SUCH_ACCOUNT
-            if target is None:
-                if event.action == CLEAR_LOCKOUT_ACTION and event.target_id is None:
-                    return OPERATOR_COMMAND
-                return named or DELETED_USER
-            return found.users.get(target) or named or DELETED_USER
-        case "scheduled_job":
-            resolved = detail_rule_name(event.detail)
-            if resolved is None and event.rule_id is not None:
-                resolved = found.rules.get(event.rule_id)
-            if resolved is None and target is not None:
-                resolved = found.jobs.get(target)
-        case "automation_rule":
-            resolved = named
-            if resolved is None and target is not None:
-                resolved = found.rules.get(target)
-        case "environment":
-            resolved = found.environments.get(target) if target is not None else None
-            resolved = resolved or named
-        case _:
-            resolved = named
-    return resolved or event.target_id or ""
-
-
-def _notification_event(
-    row: ExportRow, kind: EventType, link_base: str | None, target_name: str
-) -> NotificationEvent:
-    event = row.event
-    actor_type: ActorType
-    if event.actor_type == "subsystem":
-        actor_type, actor_name = "subsystem", event.actor_subsystem or "unknown"
-    elif event.actor_user_id is None:
-        actor_type, actor_name = "anonymous", ANONYMOUS
-    else:
-        actor_type, actor_name = "user", row.actor_username or f"user {event.actor_user_id}"
-    return NotificationEvent(
-        id=event.id,
-        type=kind.key,
-        label=kind.label,
-        result=event.result,
-        actor_type=actor_type,
-        actor_name=actor_name,
-        actor_rule=detail_rule_name(event.detail),
-        target_type=event.target_type,
-        target_name=target_name,
-        environment_id=event.environment_id,
-        environment_name=row.environment_name,
-        time=parse_timestamp(event.occurred_at),
-        link=None if link_base is None else f"{link_base}/activity/{event.id}",
-        target_id=event.target_id,
-        run_id=event.job_run_id,
-        details=details_of(event.action, event.detail),
-    )

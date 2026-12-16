@@ -120,3 +120,18 @@ async def test_a_closed_poker_makes_no_request() -> None:
     await poker.aclose()
 
     assert calls == [] and poker.take() is False
+
+
+async def test_an_arrival_is_seen_until_it_is_taken_and_then_only_after_another_poke() -> None:
+    poker = NotificationPoker()
+    poker.poke()
+
+    await poker.arrival()
+    taken = poker.take()
+    waiting = asyncio.ensure_future(poker.arrival())
+    await asyncio.sleep(0)
+    before = waiting.done()
+    poker.poke()
+    await waiting
+
+    assert taken is True and before is False

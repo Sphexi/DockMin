@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from collections.abc import MutableMapping
 from typing import Any, NamedTuple
 
 import pytest
@@ -17,7 +18,7 @@ from tests.docker_engine.fake_engine import Ending, Reply, Stream
 from tests.docker_engine.helpers import STDERR, STDOUT, log_frame
 from tests.docker_engine.swarm_engine import SwarmEngine, plain_spec, stamp
 from tests.stack_support import PROJECT_LABEL, SERVICE_LABEL
-from tests.stream_support import leftover_tasks, read_stream
+from tests.stream_support import leftover_tasks, read_stream, request_scope
 from tests.swarm_support import NAMESPACE_LABEL
 from tests.web.environment_support import World, seed_stack_rows
 
@@ -463,6 +464,27 @@ async def test_a_download_refuses_a_bad_query_a_missing_stack_and_hosts_that_can
     assert missing.status_code == 404
     assert unavailable.status_code == 503 and UNAVAILABLE in unavailable.text
     assert world.app.state.engine.stream_slots.open_count == 0
+
+
+async def test_a_merged_download_gives_its_slot_back_when_the_browser_leaves_before_it_is_read(
+    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+) -> None:
+    await seed_shop(world, container_host)
+    slots = world.app.state.engine.stream_slots
+    scope = request_scope(admin_client, f"{stack_url(world)}/logs/download", query="tail=10")
+    requests: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    requests.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+    held: list[int] = []
+
+    async def leave(_: MutableMapping[str, Any]) -> None:
+        held.append(slots.open_count)
+        raise ConnectionResetError
+
+    with pytest.raises(ConnectionResetError):
+        await world.app(scope, requests.get, leave)
+
+    assert held[0] == 1
+    assert (slots.open_count, slots.stack_open_count(world.remote_id)) == (0, 0)
 
 
 async def test_a_download_holding_a_slot_gives_it_back_when_the_browser_leaves(

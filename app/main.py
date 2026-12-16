@@ -524,7 +524,9 @@ async def _attempt(step: str, closing: Awaitable[None]) -> None:
     try:
         await closing
     except Exception as exc:
-        logger.error("shutdown_step_failed", extra={"step": step, "error": type(exc).__name__})
+        logger.error(
+            "shutdown_step_failed", extra={"step": step, "error": type(exc).__name__}, exc_info=exc
+        )
 
 
 async def _drain_requests(gate: RestoreGate) -> None:

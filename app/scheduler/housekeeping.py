@@ -71,12 +71,14 @@ class Housekeeping:
                     for job in page:
                         pruned += await runs.prune(job.id, keep=KEEP_RUNS_PER_JOB)
         except Exception as error:
-            logger.error("run_pruning_failed", extra={"error": type(error).__name__})
+            logger.error(
+                "run_pruning_failed", extra={"error": type(error).__name__}, exc_info=error
+            )
         return pruned
 
     async def _apply_retention(self) -> int:
         try:
             return (await self._retention.apply(self._clock())).removed
         except Exception as error:
-            logger.error("retention_failed", extra={"error": type(error).__name__})
+            logger.error("retention_failed", extra={"error": type(error).__name__}, exc_info=error)
             return 0

@@ -46,6 +46,10 @@
       <time datetime="{{ view.last_run_at|timestamp_iso }}">{{ view.last_run_at|timestamp }}</time>
       {% else %}Never run{% endif %}
     </dd>
+    {% if view.unscheduled %}
+    <dt>Stopped being scheduled</dt>
+    <dd><time datetime="{{ view.unscheduled.occurred_at|timestamp_iso }}">{{ view.unscheduled.occurred_at|timestamp }}</time> <a href="{{ route_path('activity_event_detail', event_id=view.unscheduled.event_id) }}">Open the event</a></dd>
+    {% endif %}
     {% if view.paused_until %}
     <dt>Paused until</dt>
     <dd><time datetime="{{ view.paused_until|timestamp_iso }}">{{ view.paused_until|timestamp }}</time></dd>

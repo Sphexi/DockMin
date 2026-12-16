@@ -273,6 +273,7 @@ class ProbeCoordinator:
             logger.error(
                 "connection_test_crashed",
                 extra={"environment_id": environment_id, "error": type(error).__name__},
+                exc_info=error,
             )
             return unavailable_result(Stage.ENGINE, "The connection test could not be completed.")
 

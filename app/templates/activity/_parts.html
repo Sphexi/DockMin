@@ -2,8 +2,12 @@
 {% from "partials/badge.html" import badge %}
 {% from "partials/object_links.html" import user_link with context %}
 
-{% macro result_badge(result) -%}
-{% if result == "success" %}{{ badge("Success", "ok") }}{% else %}{{ badge("Failure", "danger") }}{% endif %}
+{% macro state_badge(view) -%}
+{% set state = view.state %}{{ badge(state.label, state.tone) }}
+{%- endmacro %}
+
+{% macro summary_text(view) -%}
+{% set summary = view.summary %}<span class="cell-wrap">{{ summary.text|visible_text }}</span>
 {%- endmacro %}
 
 {% macro when(event) -%}
@@ -37,7 +41,6 @@
 {% set named = recorded is string and recorded and recorded != event.target_id %}
 <div class="cell-stack">
   <span class="cell-wrap">{% if event.target_id is none %}&mdash;{% elif href %}<a href="{{ with_origin(href, origin) }}">{{ (recorded if named else event.target_id)|visible_text }}</a>{% else %}{{ (recorded if named else event.target_id)|visible_text }}{% endif %}</span>
-  {% if named %}<span class="cell-note mono cell-wrap">{{ event.target_id|visible_text }}</span>{% endif %}
   <span class="cell-note mono">{{ event.target_type|visible_text }}</span>
 </div>
 {% endmacro %}

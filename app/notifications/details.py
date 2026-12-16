@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Final, get_args
 
 from app.db.repositories.user import Role
+from app.notifications.detail_keys import OUTPUT_KEYS, SENT_KEYS, label_of, value_text
+from app.notifications.facts import Fact
 
 MAX_DETAIL_CHARS: Final = 512
 MAX_NAME_CHARS: Final = 256
@@ -137,3 +139,115 @@ def detail_name(detail: Mapping[str, Any] | None) -> str | None:
 def detail_rule_name(detail: Mapping[str, Any] | None) -> str | None:
     """Return the row's `rule_name` detail when it is a bounded, non-blank string."""
     return _name(detail.get("rule_name")) if detail else None
+
+
+# Values the headline, the reason, the check line or a field of its own gives.
+_TOLD_KEYS: Final = frozenset(
+    {
+        *ALLOWED_DETAIL_KEYS,
+        "attempted",
+        "cause_event_id",
+        "commit_after",
+        "commit_before",
+        "consecutive_failures",
+        "done",
+        "done_names",
+        "failed",
+        "failed_names",
+        "failed_stage",
+        "failing_streak",
+        "health_checked_at",
+        "health_duration_ms",
+        "health_exit_code",
+        "health_unavailable",
+        "interrupted",
+        "joined",
+        "joined_recreated",
+        "last_reason",
+        "locked",
+        "locks_lifted",
+        "matched",
+        "max_restarts",
+        "message",
+        "name",
+        "old_username",
+        "oom_killed",
+        "previous_status",
+        "ran_seconds",
+        "recovered_by",
+        "released",
+        "restarted_by",
+        "restarts",
+        "restarts_in_window",
+        "rollback_reason",
+        "sessions_ended",
+        "start_failure",
+        "trigger",
+        "unhealthy",
+        "unhealthy_seconds",
+        "unreachable_seconds",
+        "updated_references",
+        "verify_failure",
+        "window_seconds",
+    }
+)
+_CHECK_MISSING: Final[Mapping[str, str]] = {
+    "unreachable": "no result, the host did not answer",
+    "timeout": "no result, the host took too long to answer",
+    "too_large": "no result, the container's description is too large to read",
+    "no_result": "Docker holds no failed check",
+    "replaced": "no result, the container was replaced",
+    "removed": "no result, the container was removed",
+    "read_failed": "no result, Docker refused the read",
+}
+
+
+def facts_of(action: str, detail: Mapping[str, Any] | None, *, output: bool) -> tuple[Fact, ...]:
+    """Return every recorded value a message may carry, in key order.
+
+    False and empty values are left out, and text a workload or the Engine wrote unless `output`
+    is set.
+    """
+    allowed = SENT_KEYS | OUTPUT_KEYS if output else SENT_KEYS
+    return tuple(
+        Fact(
+            key,
+            label_of(key),
+            value_text(key, value),
+            value,
+            told=key in _TOLD_KEYS or key in _OUTPUT_ORDER,
+        )
+        for key, value in sorted((detail or {}).items())
+        if key in allowed
+        and action in _KEY_ACTIONS.get(key, {action})
+        and isinstance(value, str | int)
+        and value not in ("", False)
+    )
+
+
+_OUTPUT_ORDER: Final = ("health_output", "start_error", "progress", "log_excerpt")
+
+
+def output_of(detail: Mapping[str, Any] | None) -> str:
+    """Return the text a workload or the Engine wrote on the row, or nothing."""
+    found = (value for key in _OUTPUT_ORDER if isinstance(value := (detail or {}).get(key), str))
+    return next((text for text in found if text.strip()), "")
+
+
+def check_of(detail: Mapping[str, Any] | None) -> str:
+    """Describe the failed health check on one line, or why there is no result."""
+    values = detail or {}
+    missing = values.get("health_unavailable")
+    if isinstance(missing, str):
+        return _CHECK_MISSING.get(missing, "")
+    code = values.get("health_exit_code")
+    if not isinstance(code, int):
+        return ""
+    parts = ["ran out of time" if code == -1 else f"exit code {code}"]
+    ran = values.get("health_duration_ms")
+    if isinstance(ran, int):
+        parts.append(f"ran {value_text('health_duration_ms', ran)}")
+    ended = values.get("health_checked_at")
+    if isinstance(ended, str):
+        parts.append(f"{ended.replace('T', ' ').rstrip('Z')} UTC")
+    return ", ".join(parts)

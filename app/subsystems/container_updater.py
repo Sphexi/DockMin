@@ -70,6 +70,7 @@ from app.services.stack_deploy import StackRejected, in_project
 from app.services.stack_queries import read_project_containers
 from app.services.swarm_stack_plan import StackCredentialsRefused
 from app.subsystems.acting_run import (
+    EVENT_NAMES_LIMIT,
     JOINER_RUN_WAIT_SECONDS,
     NAMES_LISTING_LIMIT,
     PERMISSION_DENIED,
@@ -94,6 +95,7 @@ from app.subsystems.base import (
     TargetPreview,
     environment_outcome,
 )
+from app.subsystems.container_rollbacks import ROLLED_BACK_ACTION, record_rollback
 from app.subsystems.pattern_targets import (
     match_services,
     match_stacks,
@@ -136,7 +138,6 @@ logger = get_logger(__name__)
 
 NAME: Final = "container-updater"
 REFUSED_ACTION: Final = "image_update_refused"
-ROLLED_BACK_ACTION: Final = "container_update_rolled_back"
 RECREATED_ACTION: Final = "container_recreated"
 REDEPLOYED_ACTION: Final = "stack_redeployed"
 TRIGGER: Final = "update"
@@ -342,7 +343,7 @@ class _Plan:
     pulls: tuple[_Pull, ...] = ()
     refusals: tuple[tuple[str, str], ...] = ()
     members: tuple[ObjectKey, ...] = ()
-    updated: int = 0
+    updated: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -385,26 +386,6 @@ async def record_refusal(
             "refused": refused if refused is not None else refusal_signature([(reference, reason)]),
         },
         message=REFUSALS[reason].message,
-    )
-
-
-async def record_rolled_back(
-    activity: ActivityRecorder,
-    authority: AutomationAuthority,
-    *,
-    environment_id: int,
-    container_id: str,
-    detail: dict[str, DetailValue],
-) -> None:
-    """Write the row that holds a container whose update failed and was undone."""
-    await activity.record_event(
-        authority.actor,
-        action=ROLLED_BACK_ACTION,
-        target_type="container",
-        target_id=container_id,
-        environment_id=environment_id,
-        result="success",
-        detail={key: value for key, value in detail.items() if value is not None},
     )
 
 
@@ -795,6 +776,7 @@ class _Pass:
             logger.warning(
                 "image_prune_phase_failed",
                 extra={"rule_id": self.rule_id, "error": type(error).__name__},
+                exc_info=error,
             )
             self.pruning = PruneReport(failed=1)
             return
@@ -959,7 +941,7 @@ class _Pass:
         except EnvironmentUnavailable:
             raise
         except ProductError as error:
-            tally.count("failed", reason=reason_of(error))
+            tally.count("failed", name=display_name(row.names, row.id), reason=reason_of(error))
             return True
         labels = inspected.config.labels
         current = display_name([inspected.name], inspected.id)
@@ -1079,7 +1061,7 @@ class _Pass:
         refusal = _refusal_reason(status)
         if refusal is not None:
             if not self.planning_update:
-                tally.count("failed", reason=refusal)
+                tally.count("failed", name=item.name, reason=refusal)
                 return
             refusals = ((item.reference, refusal),)
             if await self._refusal_held("container", item.container_id, refusals):
@@ -1098,7 +1080,7 @@ class _Pass:
             return
         failure = check_failure(status)
         if failure is not None:
-            tally.count("failed", reason=failure)
+            tally.count("failed", name=item.name, reason=failure)
             return
         verdict = verdict_of(status, item.image_id)
         if verdict is None:
@@ -1161,7 +1143,7 @@ class _Pass:
             except EnvironmentUnavailable:
                 raise
             except ProductError as error:
-                tally.count("failed", reason=reason_of(error))
+                tally.count("failed", name=f"stack {stack_name}", reason=reason_of(error))
                 return
             reference = self._reference_of(inspected.config.image)
             if reference is not None:
@@ -1216,7 +1198,7 @@ class _Pass:
             else:
                 local.add(item.reference)
         for failure in failures.values():
-            tally.count("failed", reason=failure)
+            tally.count("failed", name=f"stack {stack_name}", reason=failure)
         if not self.planning_update:
             return
         owed = tuple(sorted(refusals.items()))
@@ -1236,7 +1218,7 @@ class _Pass:
         ):
             tally.count("held")
             return
-        changed = len(set(pulls) | local)
+        changed = {*pulls, *local}
         self.plans.append(
             _Plan(
                 "stack",
@@ -1247,7 +1229,7 @@ class _Pass:
                 pulls=tuple(sorted(pulls.values(), key=lambda pull: pull.reference)),
                 refusals=owed,
                 members=members,
-                updated=changed,
+                updated=tuple(sorted(changed)),
             )
         )
 
@@ -1434,6 +1416,8 @@ class _Pass:
                     "failed_container_id": failure.failed_container_id,
                     "stage": failure.stage,
                     "verify_failure": failure.verify_failure,
+                    "reason": failure.cause,
+                    **failure.evidence,
                 }
 
             images: dict[str, DetailValue] = {
@@ -1457,9 +1441,10 @@ class _Pass:
                 detail = {**rollback_detail(failure), "interrupted": True}
                 if failure.settled_late:
                     detail["settled_late"] = True
-                await record_rolled_back(
+                await record_rollback(
                     activity,
                     authority,
+                    failure,
                     environment_id=self.environment_id,
                     container_id=plan.target_id,
                     detail=detail,
@@ -1492,15 +1477,18 @@ class _Pass:
                     on_recreated=follower.planned,
                 )
             except RecreateFailed as failure:
+                await record_rollback(
+                    self.context.activity,
+                    authority,
+                    failure,
+                    environment_id=self.environment_id,
+                    container_id=plan.target_id,
+                    detail=rollback_detail(failure),
+                )
                 if failure.rolled_back:
-                    await record_rolled_back(
-                        self.context.activity,
-                        authority,
-                        environment_id=self.environment_id,
-                        container_id=plan.target_id,
-                        detail=rollback_detail(failure),
-                    )
                     self.counts["rolled_back"] += 1
+                elif failure.rollback_failed:
+                    self.counts["rollback_failed"] += 1
                 raise
             await self._remember_replaced(plan, outcome, image_after)
             await self._follow_joiners(follower, outcome)
@@ -1570,7 +1558,10 @@ class _Pass:
                     pull=False,
                     note=self.note()
                     if plan.reason == "redeploy"
-                    else self.note(references_updated=plan.updated),
+                    else self.note(
+                        references_updated=len(plan.updated),
+                        updated_references=listing(plan.updated, EVENT_NAMES_LIMIT),
+                    ),
                 )
             except StackRejected as rejected:
                 refusals = credential_refusals(rejected)

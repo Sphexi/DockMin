@@ -168,7 +168,7 @@ Every action is written for success and for failure. Export and import: [Export 
 | `in_use_containers` | `volume_removed`: the number of containers using the volume when it was removed |
 | `force` | `volume_removed`: `true` when it ended a removal with containers |
 | `containers_removed` | `volume_removed`: the number of containers removed first. `0` otherwise |
-| `target` | `volume_removed` of a bulk removal: the volume's name, creation time and the number of containers mounting it |
+| `batch` | `volume_removed`: `true` for a bulk removal |
 | `backfill` | `resource_control_created` from an owner assignment: `true` |
 | `candidate_source` | `resource_control_created` from an owner assignment: `container_control`, or `activity` when any mounting container's owner came from the activity log. From `Adopt everything on this host`, set for a volume that took its owner from the creation record |
 | `containers` | `resource_control_created` from an owner assignment: the short ids of the mounting containers, comma-separated |
@@ -201,17 +201,17 @@ Category `user_action` unless the table says otherwise.
 | Action | Written by | Target | Detail keys |
 |---|---|---|---|
 | `login` | Sign-in | `user` | `address`, `method` (`password` or `jwt`). Failures: `reason`, `username` or `identity`, and `locked` `true` on the failed attempt that places a lockout |
-| `logout` | Sign-out; an access platform session ended | `user` | `address`, `method`. Platform end: `reason` (`platform_assertion_ended`, `platform_identity_changed`, `session_replaced` or `password_sign_in_disabled`) |
+| `logout` | Sign-out; an access platform session ended | `user` | `address`. Platform end also: `method` `jwt`, `reason` (`platform_assertion_ended`, `platform_identity_changed`, `session_replaced` or `password_sign_in_disabled`) |
 | `bootstrap` | First-run setup. Category `authentication` | `user`, the new administrator | `address`. Failure by an anonymous actor: `address`, `reason` (`bad_setup_token` or `validation_failed`) and, for `validation_failed`, `fields` |
-| `lockout_cleared` | `Lift the lock`; the `clear-lockout` command | `user` | `address`; the command records `source` and `subject` |
+| `lockout_cleared` | `Lift the lock`; the `clear-lockout` command | `user` | `name`, `locks_lifted` (`0` when there was no lock), `address`; the command records `source`, `subject` and `locks_lifted` |
 | `password_change` | Own password change | The actor | `tokens_revoked`, `webhook_tokens_revoked`, `address`. Failures: `reason` `bad_current_password` or `locked_out` |
-| `password_reset` | Administrator reset | `user` | `tokens_revoked`, `webhook_tokens_revoked`, `address` |
-| `sessions_revoked` | `End all sessions` | `user` | `tokens_revoked`, `webhook_tokens_revoked`, `address` |
-| `profile_updated` | Own username change | The actor | `address` |
+| `password_reset` | Administrator reset | `user` | `name`, `tokens_revoked`, `webhook_tokens_revoked`, `address` |
+| `sessions_revoked` | `End all sessions` | `user` | `name`, `sessions_ended`, `tokens_revoked`, `webhook_tokens_revoked`, `address` |
+| `profile_updated` | Own username change | The actor | `name`, `old_username`, `address` |
 | `token_created`, `token_revoked` | Create or revoke a token | The owner | `label`, `prefix`, `address` |
-| `user_created` | Create a user; a just-in-time account from an access platform | `user` | `role`, `address`; from an access platform also `method` |
-| `user_updated` | Username or role change; identity link | `user` | `old_role`, `new_role`, `address`; identity keys `external_identity_set`, `previous_external_identity`, `external_identity_cleared` |
-| `user_enabled`, `user_disabled` | Enable, disable | `user` | `address` |
+| `user_created` | Create a user; a just-in-time account from an access platform | `user` | `name`, `role`, `address`; from an access platform also `method` |
+| `user_updated` | Username or role change; identity link | `user` | `name`, `old_username` after a rename, `old_role` and `new_role` after a role change, `address`; identity keys `external_identity_set`, `previous_external_identity`, `external_identity_cleared` |
+| `user_enabled`, `user_disabled` | Enable, disable | `user` | `name`, `address` |
 | `user_deleted` | Delete | `user` | `name`, `address` |
 | `team_created`, `team_deleted` | Create, delete a team | `team` | `name` |
 | `team_renamed` | Rename | `team` | `old_name`, `new_name` |
@@ -228,6 +228,11 @@ Category `user_action` unless the table says otherwise.
 | `jwt_account_disabled` | The linked account is disabled |
 | `jwt_username_invalid` | A just-in-time account's name fails the username form, or the username claim is absent |
 | `jwt_username_taken` | A just-in-time account's name belongs to another account |
+| `unknown_user` | No account has the name |
+| `bad_password` | The password is wrong |
+| `account_disabled` | The account is disabled |
+| `locked_out` | A lockout is in force |
+| `server_busy` | Too many sign-ins were being checked |
 | `commit_failed` | The session could not be written |
 | `password_sign_in_disabled` | Password sign-in of a standard user while `DOCKMIN_JWT_PASSWORD_SIGN_IN` is `administrators` |
 

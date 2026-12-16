@@ -89,10 +89,10 @@ def ntfy(receiver: HttpReceiver) -> HttpTarget:
 def check_ntfy(received: Received) -> None:
     assert received.target == "/base/alerts"
     assert received.headers["content-type"] == "text/plain; charset=utf-8"
-    assert received.headers["title"] == "dockmin: Update applied"
+    assert received.headers["title"] == "dockmin: Update applied: web"
     assert received.headers["tags"] == "white_check_mark"
     assert received.headers["authorization"] == f"Bearer {TOKEN}"
-    assert received.body.decode().startswith("Update applied (success)\n  Target: container web")
+    assert received.body.decode().startswith("Update applied: web\n  Container: web")
 
 
 def gotify(receiver: HttpReceiver) -> HttpTarget:
@@ -102,7 +102,7 @@ def gotify(receiver: HttpReceiver) -> HttpTarget:
 def check_gotify(received: Received) -> None:
     assert received.target == "/message"
     assert received.headers["x-gotify-key"] == TOKEN
-    assert received.json()["title"] == "dockmin: Update applied"
+    assert received.json()["title"] == "dockmin: Update applied: web"
     assert received.json()["priority"] == 5
 
 
@@ -122,7 +122,7 @@ def slack(receiver: HttpReceiver) -> HttpTarget:
 
 def check_slack(received: Received) -> None:
     assert received.target == "/services/T/B/token"
-    assert received.json()["text"] == "dockmin: Update applied"
+    assert received.json()["text"] == "dockmin: Update applied: web"
 
 
 def teams(receiver: HttpReceiver) -> HttpTarget:
