@@ -80,6 +80,14 @@ _COUNTS_UNAVAILABLE = "The host answered but its object counts could not be read
 _TOO_MANY_OBJECTS = "Too many objects to count."
 
 
+def _ignore_type_change() -> None:
+    return None
+
+
+def _ignore_recovery(_environment_id: int) -> None:
+    return None
+
+
 def _no_compose_version() -> str | None:
     return None
 
@@ -135,8 +143,12 @@ class EnvironmentSnapshotService:
         host_budget: float = HOST_BUDGET_SECONDS,
         compose_version: Callable[[], str | None] = _no_compose_version,
         monotonic: Callable[[], float] = time.monotonic,
+        type_changed: Callable[[], None] = _ignore_type_change,
+        became_reachable: Callable[[int], None] = _ignore_recovery,
     ) -> None:
         self._monotonic = monotonic
+        self._type_changed = type_changed
+        self._became_reachable = became_reachable
         self._database = database
         self._vault = vault
         self._registry = registry
@@ -437,7 +449,11 @@ class EnvironmentSnapshotService:
             else:
                 await snapshots.record_error(environment_id, record.checked_at, failure)
         self._written.add(environment_id)
+        if record.type is not None and current.type != record.type:
+            self._type_changed()
         if current.status != record.status:
+            if record.status == "reachable":
+                self._became_reachable(environment_id)
             logger.info(
                 "environment_status_changed",
                 extra={

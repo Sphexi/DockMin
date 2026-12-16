@@ -18,7 +18,7 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.registry import EngineClientRegistry
 from app.logging import configure_logging
 from app.main import AppOptions, attach_state
-from app.self_identity import HomeEnvironment, SelfIdentity
+from app.self_identity import EnvironmentRef, HomeEnvironment, SelfIdentity
 from app.services.activity import ActivityRecorder
 from app.services.custom_templates import CustomTemplateService
 from app.services.template_catalogues import CatalogueInput, TemplateCatalogueService
@@ -382,6 +382,10 @@ async def _render(
             source="mountinfo",
             verified=(HomeEnvironment(world.local_id, "unix_socket", DOCKMIN_NAME),),
             restartable_via=world.local_id,
+            read={
+                world.local_id: EnvironmentRef(world.local_id, "unix_socket"),
+                world.remote_id: EnvironmentRef(world.remote_id, "tcp_tls", is_swarm=True),
+            },
         )
         browsers = Browsers(app)
         admin = browsers.open(session_token=ADMIN_SESSION_TOKEN)

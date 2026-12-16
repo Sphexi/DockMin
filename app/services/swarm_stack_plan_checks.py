@@ -14,10 +14,12 @@ from app.docker_engine.models import (
     Network,
     ServiceDocument,
 )
+from app.services.access import SWARM_NAMESPACE_LABEL
 from app.services.acting import Acting, is_administrator
 from app.services.environment_pass import EnvironmentPass
-from app.services.service_restrictions import references
+from app.services.service_restrictions import KNOWN_FIELD_NAMES, references
 from app.services.stack_deploy import (
+    MIN_SECRET_TERM,
     FindingView,
     ServiceSummary,
     StackRejected,
@@ -25,6 +27,7 @@ from app.services.stack_deploy import (
 from app.services.stack_document import (
     CompanionFile,
     ComposeDocumentRejected,
+    path_part,
     swarm_stack_name,
 )
 from app.services.stack_restrictions import (
@@ -64,7 +67,25 @@ SECRET_IN_CONFIG: Final = (
 SECRET_IN_SERVICE: Final = (
     "This value contains the value of a secret variable, which every reader of services would see."
 )
+SECRET_IN_OBJECT: Final = (
+    "This setting contains the value of a secret variable, which every reader of {kind} would see."
+)
 ENVIRONMENT_PATH: Final = "TaskTemplate.ContainerSpec.Env"
+_USER_KEYED_MAPS: Final = frozenset({"Labels", "Sysctls", "Options", "DriverOpts"})
+_NETWORK_SETTINGS: Final[Mapping[str, str]] = {
+    "Driver": "driver",
+    "Labels": "labels",
+    "Options": "driver_opts",
+    "IPAM": "ipam",
+}
+_FIXED_KEYS: Final = KNOWN_FIELD_NAMES | {
+    "IPAM",
+    "Driver",
+    "Config",
+    "Subnet",
+    "Gateway",
+    "IPRange",
+}
 _EQUIVALENT_OPTIONS: Final[Mapping[str, str]] = {"volume_driver": "volume_option"}
 
 
@@ -192,7 +213,12 @@ def _whole_secret_files(files: Sequence[CompanionFile]) -> frozenset[str]:
 
 
 def _secret_in_output(translation: Translation, secrets: frozenset[str]) -> None:
-    wanted = [value for value in secrets if value]
+    """Refuse an object of the stack that would show a secret value to its readers.
+
+    Values shorter than MIN_SECRET_TERM are not searched for: they occur by chance in ordinary
+    names and images.
+    """
+    wanted = [value for value in secrets if len(value) >= MIN_SECRET_TERM]
     if not wanted:
         return
     found: dict[str, str] = {}
@@ -203,6 +229,9 @@ def _secret_in_output(translation: Translation, secrets: frozenset[str]) -> None
         content = file.data.reveal()
         if any(value in content for value in encoded):
             found[f"configs.{file.key}"] = SECRET_IN_CONFIG
+    for kind, path, text in _object_strings(translation):
+        if any(value in text for value in wanted):
+            found.setdefault(path, SECRET_IN_OBJECT.format(kind=kind))
     for item in translation.services:
         for path, text in _readable_strings(item.spec, ""):
             if any(value in text for value in wanted):
@@ -211,10 +240,41 @@ def _secret_in_output(translation: Translation, secrets: frozenset[str]) -> None
         raise StackRejected(found, "secret_in_config")
 
 
-def _readable_strings(value: Any, path: str) -> Iterator[tuple[str, str]]:
-    """Yield every string a reader of the service would see, with its ServiceSpec path.
+def _object_strings(translation: Translation) -> Iterator[tuple[str, str, str]]:
+    """Yield each string sent in a network, config or secret, with its kind and Compose path.
 
-    Environment values are left out: they carry secrets by design and are redacted when shown.
+    Object names are left out: every object is used by a service, whose specification names it.
+    """
+    for network in translation.networks:
+        base = f"networks.{path_part(network.key)}"
+        for key, value in network.body.items():
+            if key != "Name":
+                where = f"{base}.{_NETWORK_SETTINGS.get(key, key)}"
+                for _, text in _readable_strings({key: value}, ""):
+                    yield "networks", where, text
+    for file in translation.files:
+        if file.external:
+            continue
+        section = f"{file.kind}s"
+        base = f"{section}.{path_part(file.key)}"
+        driver = file.driver
+        for setting, sent in (
+            ("labels", {"Labels": file.labels}),
+            ("driver", {"Name": driver.name if driver else None}),
+            ("driver_opts", {"Options": driver.options if driver else None}),
+        ):
+            for _, text in _readable_strings(sent, ""):
+                yield section, f"{base}.{setting}", text
+
+
+def _readable_strings(
+    value: Any, path: str, *, user_keyed: bool = False
+) -> Iterator[tuple[str, str]]:
+    """Yield every string the file can put before a reader of the object, with its Engine path.
+
+    A key is left out only when it is the Engine's own field name outside a map whose keys the
+    file writes (`user_keyed`), or the namespace label, which the file may not set. Environment
+    values are left out: they carry secrets by design and are redacted when shown.
     """
     if path == ENVIRONMENT_PATH:
         return
@@ -223,8 +283,13 @@ def _readable_strings(value: Any, path: str) -> Iterator[tuple[str, str]]:
     elif isinstance(value, Mapping):
         for key, entry in value.items():
             if isinstance(key, str):
-                yield f"{path}.{key}" if path else key, key
-                yield from _readable_strings(entry, f"{path}.{key}" if path else key)
+                where = f"{path}.{key}" if path else key
+                fixed = key == SWARM_NAMESPACE_LABEL if user_keyed else key in _FIXED_KEYS
+                if not fixed:
+                    yield where, key
+                yield from _readable_strings(
+                    entry, where, user_keyed=not user_keyed and key in _USER_KEYED_MAPS
+                )
     elif isinstance(value, list | tuple):
         for ordinal, entry in enumerate(value):
             yield from _readable_strings(entry, f"{path}[{ordinal}]")

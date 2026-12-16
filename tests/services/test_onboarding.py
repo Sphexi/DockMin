@@ -17,7 +17,7 @@ from app.registry_client.manifests import ManifestCheckKind
 from app.registry_client.probe import RegistryLogin, RegistryTarget
 from app.registry_client.references import ImageReference
 from app.registry_client.reuse import SetReuse
-from app.self_identity import NOT_CONTAINERISED, SelfIdentity
+from app.self_identity import NOT_CONTAINERISED, EnvironmentRef, SelfIdentity
 from app.services.activity import ActivityRecorder
 from app.services.object_inspector import EngineObjectInspector, EnvironmentUnavailable
 from app.services.onboarding import OnboardingChanged
@@ -31,9 +31,11 @@ from app.wiring.onboarding import OnboardingServices, build_onboarding_services
 from tests.access_support import ADMIN, ENV_A, ENV_B, STANDARD
 from tests.auth_support import STANDARD_ID, STANDARD_USERNAME
 from tests.docker_engine.container_engine import ContainerEngine
+from tests.docker_engine.swarm_engine import plain_spec
 from tests.host_read_support import PROJECT, ReaderEngine, add_project_container, compose_labels
 from tests.image_support import ScriptedManifests, binding_rows, digest, full_id, register, rows_for
 from tests.registry_support import ADDRESS, make_team
+from tests.self_support import INCOMPLETE_IDENTITIES
 from tests.stack_files_support import use_files_compose, use_files_compose_for_swarm
 from tests.stack_support import PROJECT_LABEL, SERVICE_LABEL, Rig, SimRun
 from tests.swarm_stack_support import NAME, StackDaemon, create_stack, deploy_stack
@@ -164,6 +166,7 @@ async def test_the_review_lists_each_project_image_and_object_and_never_offers_d
         container_id=OWN_CONTAINER,
         volumes={ENV_B: frozenset({OWN_VOLUME})},
         compose_project={ENV_B: OWN_PROJECT},
+        read={ENV_B: EnvironmentRef(ENV_B, "unix_socket")},
     )
 
     review = await review_of(rig, identity)
@@ -609,6 +612,30 @@ async def test_a_swarm_namespace_is_reviewed_and_adopted_with_the_chosen_owner_a
     [adopted] = await rig.rows("stack_adopted")
     assert adopted["detail"]["onboarding"] is True and adopted["detail"]["kind"] == "swarm"
     assert len(daemon.mutating()) == writes
+
+
+async def test_no_swarm_service_or_stack_is_offered_or_called_dockmins_while_its_own_is_unknown(
+    defaulting_stack_rig: Rig, tmp_path: Path
+) -> None:
+    rig = defaulting_stack_rig
+    daemon = rig.host
+    assert isinstance(daemon, StackDaemon)
+    await use_files_compose_for_swarm(rig, tmp_path / "files-compose")
+    await create_stack(rig)
+    await deploy_stack(rig)
+    deployed = await rig.fresh().swarm_planner.require_stack(ADMIN, ENV_A, NAME)
+    await rig.fresh().swarm_actions.forget(ADMIN, ENV_A, NAME, stack_id=deployed.id)
+    await ResourceControlRepository(rig.db, rig.clock).delete_for(ENV_A, "stack", NAME)
+    daemon.add_service(plain_spec("loose"))
+    services = onboarding_for(rig, INCOMPLETE_IDENTITIES["environment-unreadable"])
+
+    review = await services.onboarding.review(ADMIN, ENV_A)
+
+    [target] = [item for item in review.stacks if item.kind == "swarm"]
+    assert (target.name, target.offered, target.reason) == (NAME, False, "own_service_unknown")
+    assert review.swarm_withheld
+    assert [item for item in review.objects if item.type in ("service", "config", "secret")] == []
+    assert review.protected == ()
 
 
 async def test_the_review_leaves_dismissed_projects_out_counts_them_and_they_do_not_use_the_cap(

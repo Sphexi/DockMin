@@ -4,10 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.auth.errors import SELF_PROTECTED_REASON
+from app.auth.errors import SELF_IDENTITY_INCOMPLETE_REASON, SELF_PROTECTED_REASON
 from app.db.engine import Session
 from app.db.repositories.environment import ConnectionKind
-from app.self_identity import HomeEnvironment, SelfIdentity, SelfIdentitySource
+from app.self_identity import EnvironmentRef, HomeEnvironment, SelfIdentity, SelfIdentitySource
 from tests.access_support import ENV_A, container_id, service_id
 from tests.environment_support import activity_rows
 
@@ -29,17 +29,29 @@ def home_identity(
     swarm_service: str | None = None,
     swarm_node: str | None = None,
 ) -> SelfIdentity:
-    """Return the identity of a dockmin whose container the environment's Engine reports."""
+    """Return the identity of a dockmin whose container the environment's Engine reports.
+
+    A Swarm task always has both a service and a node, so naming one gives the other a default.
+    """
+    service = swarm_service or (SELF_SERVICE if swarm_node else None)
+    node = swarm_node or (SELF_NODE if swarm_service else None)
     return SelfIdentity(
         container_id=container,
         source="mountinfo",
         verified=(HomeEnvironment(environment_id, kind, SELF_NAME),),
         volumes={environment_id: frozenset(volumes)} if volumes else {},
         compose_project={environment_id: compose_project.casefold()} if compose_project else {},
-        swarm_service={environment_id: swarm_service} if swarm_service else {},
-        swarm_node={environment_id: swarm_node} if swarm_node else {},
+        swarm_service={environment_id: service} if service else {},
+        swarm_node={environment_id: node} if node else {},
         restartable_via=environment_id if kind == "unix_socket" else None,
+        read={environment_id: EnvironmentRef(environment_id, kind, is_swarm=True)},
     )
+
+
+INCOMPLETE_IDENTITIES: dict[str, SelfIdentity] = {
+    "environment-unreadable": SelfIdentity(container_id=SELF_ID, unreadable=(ENV_A,)),
+    "environments-not-listed": SelfIdentity(container_id=SELF_ID, listing_failed=True),
+}
 
 
 @dataclass(slots=True)
@@ -58,10 +70,19 @@ def source_of_identity(identity: SelfIdentity) -> SelfIdentitySource:
 
 async def self_protected_rows(db: Session) -> list[dict[str, Any]]:
     """Return every recorded failure whose reason is the self-protection one."""
+    return await _failures(db, SELF_PROTECTED_REASON)
+
+
+async def identity_incomplete_rows(db: Session) -> list[dict[str, Any]]:
+    """Return every recorded failure whose reason is that dockmin's own identity is unknown."""
+    return await _failures(db, SELF_IDENTITY_INCOMPLETE_REASON)
+
+
+async def _failures(db: Session, reason: str) -> list[dict[str, Any]]:
     return [
         row
         for row in await activity_rows(db)
-        if row["result"] == "failure" and row["detail"].get("reason") == SELF_PROTECTED_REASON
+        if row["result"] == "failure" and row["detail"].get("reason") == reason
     ]
 
 

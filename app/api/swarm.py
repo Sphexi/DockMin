@@ -627,10 +627,11 @@ def _write_responses(*conflict: ReasonCode, refused: str | None = None) -> Respo
         404: _NOT_FOUND,
         409: error_response(
             "A conflict: the object is busy, the service changed since it was read, or the "
-            "service is the one dockmin runs as",
+            "service is, or cannot yet be told from, the one dockmin runs as",
             *conflict,
             ReasonCode.CHANGED_SINCE_REVIEW,
             ReasonCode.OBJECT_BUSY,
+            ReasonCode.SELF_IDENTITY_INCOMPLETE,
             ReasonCode.SELF_PROTECTED,
         ),
         422: error_response("A parameter or body outside its bounds or an unknown field"),

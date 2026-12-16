@@ -1,5 +1,6 @@
 {% from "partials/badge.html" import badge %}
 {% from "swarm/stacks/_parts.html" import object_items %}
+{% from "stacks/_parts.html" import job_problems %}
 {% from "stacks/_validation.html" import collision_notice %}
 
 {% set kind_labels = {"create": "Create and deploy", "redeploy": "Redeploy", "remove": "Remove"} %}
@@ -79,7 +80,14 @@
     {% endif %}
     {% endif %}
     {% else %}
-    {% if outcome.reason == "outcome_unknown" %}
+    {{ job_problems(outcome) }}
+    {% set refused = outcome.reason not in ("failed", "outcome_unknown") and not (result and result.created is defined) %}
+    {% if refused %}
+    <p>Nothing was sent to the cluster.{% if job.kind == "create" %} The stack is stored: open it to change its file, or redeploy it.{% endif %}</p>
+    {% if outcome.reason in ("credential_choice_required", "credential_unavailable") and job.review %}
+    <p>An image needs a credential set. Choose it on the review page.</p>
+    {% endif %}
+    {% elif outcome.reason == "outcome_unknown" %}
     <p>Check the stack's services before trying again. The cluster may have changed.</p>
     {% elif job.kind == "remove" %}
     <p>Objects already removed stay removed. Remove the stack again to take away the rest.</p>
@@ -96,14 +104,23 @@
     {{ object_items(items) }}
     {% endfor %}
     {% endif %}
+    {% if job.review and job.review.credential_choices %}
+    <p>The credential sets chosen for this redeploy were not kept. Choose them again if the review asks for them.</p>
+    {% endif %}
     {% if outcome.progress %}
     <p class="field__help">Last events: <span class="cell-wrap">{{ outcome.progress }}</span></p>
     {% endif %}
     {% endif %}
   </div>
   <p class="row-actions">
+    {% set review_again = job.review and not outcome.ok %}
+    {% if review_again and job.kind == "redeploy" %}
+    <a class="btn btn--primary" href="{{ route_path('environment_swarm_stack_redeploy', environment_id=job.environment_id, namespace=job.stack) }}{% if job.review.remove_orphans %}?remove_orphans=yes{% endif %}">Review the redeploy again</a>
+    {% elif review_again %}
+    <a class="btn btn--primary" href="{{ route_path('environment_swarm_stack_remove', environment_id=job.environment_id, namespace=job.stack) }}">Review the removal again</a>
+    {% endif %}
     {% if not (outcome.ok and job.kind == "remove") %}
-    <a class="btn btn--primary" href="{{ route_path('environment_swarm_stack_detail', environment_id=job.environment_id, namespace=job.stack) }}">Open stack</a>
+    <a class="btn{% if not review_again %} btn--primary{% endif %}" href="{{ route_path('environment_swarm_stack_detail', environment_id=job.environment_id, namespace=job.stack) }}">Open stack</a>
     {% endif %}
     <a class="btn" href="{{ route_path('environment_swarm_stack_list', environment_id=job.environment_id) }}">Back to Swarm stacks</a>
   </p>

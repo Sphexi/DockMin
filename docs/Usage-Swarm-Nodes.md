@@ -77,7 +77,7 @@ Administrators list nodes and change a node's availability, role and labels, and
 | Rule | Value |
 |---|---|
 | Same role | `The node already had this role.` |
-| Demoting the node that runs dockmin | Allowed |
+| The node that runs dockmin | [Changes that would move dockmin](#changes-that-would-move-dockmin) |
 
 ## Labels
 
@@ -104,6 +104,26 @@ Administrators list nodes and change a node's availability, role and labels, and
 - Only `Labels` changes. Engine labels are read only.
 - The edit replaces the whole label set with the rows submitted.
 
+## Changes that would move dockmin
+
+Swarm stops a task whose placement constraints its node no longer matches. A role or label change is refused on the node that runs dockmin when a constraint of dockmin's service matches before the change and not after it.
+
+| Constraint of dockmin's service | Refused change |
+|---|---|
+| `node.role==manager`, `node.role!=worker` | Demotion |
+| `node.role==worker`, `node.role!=manager` | Promotion |
+| `node.labels.<key>==<value>` | Changing or removing the label |
+| `node.labels.<key>!=<value>` | Setting the label to that value |
+
+| Case | Message |
+|---|---|
+| A constraint would break | `This node runs the container dockmin runs in. The change would break a placement constraint of its service and stop the container. Change the constraint with the Docker command line first.` |
+| dockmin's service cannot be read | `dockmin runs on this node and could not read its own service, so it cannot tell whether the change would stop its container. Nothing was changed. Try again shortly.` |
+| dockmin cannot tell which node runs it | Every role and label change is refused ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
+
+- The first two are recorded with the reason `self_protected`, the third with `self_identity_incomplete`.
+- The confirmation page opens. The refusal comes when the change is confirmed.
+
 ## Removal
 
 1. Open the node page. Under `Remove from the swarm`, choose `Remove…`. A node that cannot be removed shows the reason instead.
@@ -120,6 +140,7 @@ Administrators list nodes and change a node's availability, role and labels, and
 | A manager | `This node is a manager. Demote it first.` |
 | A node whose status is not `down` | `Only a node whose status is down can be removed.` |
 | The node that runs dockmin | `This node runs the container dockmin runs in. It cannot be removed from dockmin.` |
+| Any node, while dockmin cannot tell which one runs it | `dockmin cannot yet tell whether it runs on this node, so the node cannot be drained or removed, and its role and labels cannot be changed. If this lasts, add the Docker host dockmin runs on as an environment.` |
 
 - Removal is never forced.
 - A node that is already gone: `The node no longer exists.`

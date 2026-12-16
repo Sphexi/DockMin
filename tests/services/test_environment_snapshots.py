@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 
 import app.docker_engine.resources as engine_resources
 import app.docker_engine.swarm_resources as swarm_resources
@@ -381,6 +382,79 @@ async def test_a_swarm_manager_also_reports_its_services_and_nodes(rig: Rig) -> 
     assert snapshot is not None
     assert (snapshot.counts.service_count, snapshot.counts.swarm_node_count) == (SERVICES, NODES)
     assert (environment.type, environment.swarm_control_available) == ("swarm", True)
+
+
+async def test_only_a_refresh_that_stores_another_environment_type_reports_the_change(
+    make_rig: Callable[..., Rig],
+) -> None:
+    changes: list[str] = []
+    rig = make_rig(type_changed=lambda: changes.append("changed"))
+    engine = stocked_engine()
+    await rig.add("alpha", engine)
+    await rig.service.refresh_one(rig.ids["alpha"])
+    changes.clear()
+    await rig.service.refresh_one(rig.ids["alpha"])
+    unchanged = list(changes)
+    manager = {"LocalNodeState": "active", "ControlAvailable": True}
+    engine.route("GET", "/info", json_reply(info_document(Swarm=manager)))
+    engine.route("GET", "/services", json_reply([]))
+    engine.route("GET", "/nodes", json_reply([]))
+
+    await rig.service.refresh_one(rig.ids["alpha"])
+
+    assert unchanged == []
+    assert changes == ["changed"]
+
+
+async def test_only_a_refresh_that_finds_an_environment_answering_again_reports_the_recovery(
+    make_rig: Callable[..., Rig],
+) -> None:
+    recovered: list[int] = []
+    rig = make_rig(became_reachable=recovered.append)
+    await rig.add("alpha", stocked_engine(), status="unreachable")
+    await rig.add("beta", stocked_engine())
+
+    await rig.service.refresh_all()
+    await rig.service.refresh_all()
+
+    assert recovered == [rig.ids["alpha"]]
+
+
+@dataclass(slots=True)
+class StubResolver:
+    """Counts the looks it was asked for."""
+
+    requested: int = 0
+    answering_again: list[int] = field(default_factory=list)
+
+    def request(self) -> None:
+        self.requested += 1
+
+    def recovered(self, environment_id: int) -> None:
+        self.answering_again.append(environment_id)
+
+    async def aclose(self) -> None: ...
+
+
+async def test_the_running_application_tells_its_resolver_of_a_changed_type_and_of_a_recovered_host(
+    started_app: FastAPI, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = started_app.state.runtime
+    resolver = StubResolver()
+    monkeypatch.setattr(runtime, "self_identity_resolver", resolver)
+    monkeypatch.setattr(
+        runtime.engine.registry, "_bundle_factory", lambda settings: stocked_engine().bundle()
+    )
+    async with runtime.session() as db:
+        created = await seed_environment(
+            db, clock, "alpha", kind="unix_socket", endpoint="/run/alpha.sock", status="unreachable"
+        )
+        await db.execute("UPDATE environment SET type = 'swarm' WHERE id = ?", (created.id,))
+
+    await runtime.engine.snapshots.refresh_one(created.id)
+
+    assert resolver.requested == 1
+    assert resolver.answering_again == [created.id]
 
 
 async def test_a_listing_over_the_cap_records_an_error_and_null_counts(rig: Rig) -> None:

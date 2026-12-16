@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from app.auth.errors import PermissionDenied, ResourceNotFound
@@ -44,9 +44,11 @@ __all__ = [
     "manager_node_id",
     "mapping_of",
     "pin_image",
+    "pin_settled",
     "pinned_text",
     "resolve_file",
     "resolve_network",
+    "settle_image",
     "split_service_image",
     "volume_reach",
 ]
@@ -137,15 +139,19 @@ async def manager_node_id(
 
 
 async def resolve_network(
-    inspector: EngineObjectInspector, environment_id: EnvironmentPass, key: str
+    inspector: EngineObjectInspector,
+    environment_id: EnvironmentPass,
+    key: str,
+    *,
+    client: EngineClient | None = None,
 ) -> Network:
     """Resolve a network by id or exact name; ResourceNotFound when none has that id or name."""
     if NETWORK_ID.fullmatch(key):
         try:
-            return await inspector.network(environment_id, key)
+            return await inspector.network(environment_id, key, client=client)
         except ResourceNotFound:
             pass
-    return await inspector.network_named(environment_id, key)
+    return await inspector.network_named(environment_id, key, client=client)
 
 
 async def resolve_file(
@@ -153,6 +159,8 @@ async def resolve_file(
     environment_id: EnvironmentPass,
     kind: Literal["config", "secret"],
     key: str,
+    *,
+    client: EngineClient | None = None,
 ) -> tuple[str, str]:
     """Resolve a config or secret by id or exact name to (id, name).
 
@@ -162,16 +170,16 @@ async def resolve_file(
     if is_canonical_id(kind, key):
         try:
             if kind == "config":
-                document = await inspector.config(environment_id, key)
+                document = await inspector.config(environment_id, key, client=client)
                 return document.config.id, document.config.name
-            secret = await inspector.secret(environment_id, key)
+            secret = await inspector.secret(environment_id, key, client=client)
             return secret.id, secret.name
         except ResourceNotFound:
             pass
     if kind == "config":
-        named = (await inspector.config_named(environment_id, key)).config
+        named = (await inspector.config_named(environment_id, key, client=client)).config
         return named.id, named.name
-    found = await inspector.secret_named(environment_id, key)
+    found = await inspector.secret_named(environment_id, key, client=client)
     return found.id, found.name
 
 
@@ -251,6 +259,26 @@ async def pin_image(
     An automation run resolves with no principal and no choice, so only the binding can name
     the set; the set is then checked by `authorise_set`, which defaults to the run's own check.
     """
+    settled = await settle_image(
+        resolver, actor, environment_id, image, choice, authorise_set=authorise_set
+    )
+    return None if settled is None else await pin_settled(client, environment_id, settled)
+
+
+async def settle_image(
+    resolver: PullCredentialResolver,
+    actor: Acting,
+    environment_id: int,
+    image: str,
+    choice: CredentialChoice | None,
+    *,
+    authorise_set: Callable[[int], Awaitable[None]] | None = None,
+) -> PinnedImage | None:
+    """Choose and authorise the credentials for an image and ask no registry for its digest.
+
+    The result is pinned only when the reference names a digest. None and the errors are those
+    of `pin_image`.
+    """
     if image.startswith("sha256:") and ":" not in image[7:]:
         return None
     reference = parse_pull_reference(image)
@@ -265,19 +293,28 @@ async def pin_image(
         check = authorise_set
     if check is not None and credentials.credential_set_id is not None:
         await check(credentials.credential_set_id)
-    if reference.digest is not None:
-        return PinnedImage(image, credentials, reference, reference.digest, True)
+    return PinnedImage(
+        image, credentials, reference, reference.digest, reference.digest is not None
+    )
+
+
+async def pin_settled(
+    client: EngineClient, environment_id: int, settled: PinnedImage
+) -> PinnedImage:
+    """Look the digest of a settled image up; it stays unpinned when the lookup fails."""
+    if settled.pinned:
+        return settled
     try:
-        typed = split_reference(image).typed()
+        typed = split_reference(settled.image).typed()
         descriptor = await client.distribution.inspect(
-            typed, registry_auth=credentials.registry_auth
+            typed, registry_auth=settled.credentials.registry_auth
         )
     except (EngineError, ReferenceInvalid) as error:
         logger.warning(
             "service_image_unpinned",
             extra={"environment_id": environment_id, "error": type(error).__name__},
         )
-        return PinnedImage(image, credentials, reference, None, False)
-    return PinnedImage(
-        f"{typed}@{descriptor.digest}", credentials, reference, descriptor.digest, True
+        return settled
+    return replace(
+        settled, image=f"{typed}@{descriptor.digest}", digest=descriptor.digest, pinned=True
     )

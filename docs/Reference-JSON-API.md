@@ -163,7 +163,7 @@ Routes under `/api/v1/environments/{environment_id}/swarm`. The environment must
 | Redeploy body | `expected_file_digest`, `expected_inputs_digest`, `expected_plan`, `remove_orphans` (only `false`) and `credential_choices` |
 | `remove_orphans: true` | `400`, `reason` `invalid`, on `body.remove_orphans`. No JSON route removes a service. A redeploy removes only a config or secret the plan replaces |
 | Changed since read | `409`, `reason` `changed_since_review`, when the service version, replica count, file digest, inputs digest or plan differ from the bound values |
-| Busy, protected | `409`, `reason` `object_busy` with `holder`, or `self_protected` |
+| Busy, protected | `409`, `reason` `object_busy` with `holder`, `self_protected`, or `self_identity_incomplete` while dockmin cannot tell whether the target is its own ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
 | Replicas of a service that is not replicated | `409`, `reason` `not_replicated` |
 | Read holder, or a standard user on a local-socket environment, on a write | `403` |
 | Docker refuses a change | `502`, `reason` `engine_rejected` |

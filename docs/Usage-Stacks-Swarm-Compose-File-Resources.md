@@ -46,16 +46,33 @@ Detail of the Swarm objects a stack creates or reads: networks, volumes, configs
 | Failure | Nothing is removed when the sequence fails |
 | Names | The confirmation names each config and secret to create and each to remove |
 
-### Secret values
+## Secret values
 
 | Where | Behaviour |
 |---|---|
-| Config content and every string of a service specification except environment values | Refused when it contains the value of any secret variable of the stack, the content of a secret file or one of its lines of 8 characters or more, or, for a secret environment file, one of its values |
+| By name: a secret variable | Refused wherever its value would be shown, at any length: every `services` setting that reaches the specification as text, except `environment`, and the [object settings](#object-settings-that-refuse-a-secret-variable) below |
+| Forms refused by name | `$NAME`, `${NAME}` and `${NAME` with an operator other than `+` and `:+`, nested references included, in the stack's file and companion Compose files. Services nobody extends, overridden settings and unused configs are checked too |
+| Refusal by name | Names each path and the secret variables used there, never a value |
+| Numbers and flags | Not refused by name: ports, replicas, limits, durations, `ulimits`, file modes, `tty`, a network's `attachable`, `internal` and `enable_ipv6`, and the like |
+| Also not refused by name | `${NAME:+text}`; `$$NAME`; a mapping key, which Compose leaves as written; environment and label files; the `environment` and `file` source of a secret; `x-` extensions nothing refers to; a variable whose value is empty |
+| By value: every string of a service specification except environment values, config content, and the labels, options, driver and addresses of each network, config and secret the stack creates | Refused when it contains, anywhere in it, the value of a secret variable of the stack or the whole content of a secret file, of 8 characters or more |
+| Keys | The keys the file writes are searched as well: label names, kernel parameters, driver and log options. The Engine's own field names are not |
+| Shorter than 8 characters | Not searched for by value. One typed as plain text is accepted and shown |
 | Environment values | May contain a secret variable's value and carry the values a secret environment file defines. They are part of the service configuration on the host: anyone with access to the Engine API can read them |
-| Why refused | A config is shown to every reader of configs, a service specification to every reader of services |
+| Why refused | Each object is shown to every reader of its kind: services, networks, volumes, configs and secrets |
 | Transit | A secret value is decrypted for one operation, held in memory from the variable to the Engine call, and dropped. It is in no activity row, log line, progress page, plan digest or exception |
 | Display | dockmin shows environment values to no standard user and redacts names that look like secrets for administrators ([Swarm services](Usage-Swarm-Services)) |
 | Name | The secret's name carries a random token, not a digest of the value |
+
+### Object settings that refuse a secret variable
+
+| Object | Settings |
+|---|---|
+| Network | `name`, `driver`, `driver_opts`, `labels`, `ipam` |
+| Volume | `name`, `driver`, `driver_opts`, `labels` |
+| Config | `name`, `content`, `labels`, `template_driver` |
+| Secret | `name`, `labels`, `driver`, `driver_opts`, `template_driver` |
+| External object (`external: true`) | `name` |
 
 ## Stack files
 
@@ -83,6 +100,7 @@ For everyone, on create, check, save, redeploy and adopt. Each service, network,
 | Present with the stack's label (any case) | The stack's own: reused, or updated |
 | Present without it | Refused, with the object named. Several are joined with `; ` |
 | Config of the stack with other content under the same name | Refused as above |
+| Config of the stack whose label has a spelling that the stack's name, its folded form and the other objects do not have | Refused as above when the file declares a config of that name. Adoption counts it as the stack's own |
 | Project volume on the connected manager | Must carry the stack's label and have no access control of its own, else refused as above. Volumes on other nodes cannot be checked |
 | Creation conflicts at the Engine | Reported as a refusal for that object |
 

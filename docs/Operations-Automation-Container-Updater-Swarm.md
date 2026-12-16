@@ -43,13 +43,15 @@ A Swarm service target. The first condition that applies decides.
 | 1 | The environment is not a Swarm manager, the service does not exist, or the owner cannot read it | `failure`, reason `target_missing` |
 | 2 | The service's labels could not be read | Skipped, `unaddressable` |
 | 3 | The owner may read but not change it | `failure`, reason `permission_denied` |
-| 4 | A user acted on it inside the [suppression window](Operations-Automation-Runs#suppression-window) | Run `skipped`, reason `suppressed` |
-| 5 | Job mode | Skipped, `job_mode`. A job runs again when its image changes |
-| 6 | Replicated with 0 replicas | Skipped, `not_running` |
-| 7 | A rolling update is running | Skipped, `update_in_progress` |
-| 8 | An update is paused | Skipped, `update_paused` |
-| 9 | The image is pinned, unpinned or an image id | Skipped for that reason ([Swarm detection](#swarm-detection)) |
-| 10 | The update check | [Swarm detection](#swarm-detection) |
+| 4 | dockmin runs in a container and cannot tell which service here is its own | Skipped, `self_identity_incomplete` ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
+| 5 | It is dockmin's own service | Skipped, `self_protected` |
+| 6 | A user acted on it inside the [suppression window](Operations-Automation-Runs#suppression-window) | Run `skipped`, reason `suppressed` |
+| 7 | Job mode | Skipped, `job_mode`. A job runs again when its image changes |
+| 8 | Replicated with 0 replicas | Skipped, `not_running` |
+| 9 | A rolling update is running | Skipped, `update_in_progress` |
+| 10 | An update is paused | Skipped, `update_paused` |
+| 11 | The image is pinned, unpinned or an image id | Skipped for that reason ([Swarm detection](#swarm-detection)) |
+| 12 | The update check | [Swarm detection](#swarm-detection) |
 
 A service that belongs to a Swarm stack is a valid target. Authorisation follows the service, which inherits the stack's access control.
 
@@ -129,13 +131,15 @@ A stack target naming a Swarm stack. The stack is one object. The first conditio
 | 1 | The stack's services cannot be read in full | `failure` for the stack |
 | 2 | More than 200 services | Counted `deferred` |
 | 3 | The owner may not change the stack or one of its services | `failure`, reason `permission_denied` |
-| 4 | A user acted on the stack or one of its services inside the suppression window | Run `skipped`, reason `suppressed` |
-| 5 | The stored file or variables differ from the last deploy | Skipped, `pending_changes` |
-| 6 | A service is in job mode | Skipped, `job_mode`. A redeploy would run it again |
-| 7 | A service has a rolling update running or paused | Skipped, `update_in_progress` or `update_paused` |
-| 8 | No service has a running task | Skipped, `not_running` |
-| 9 | More than 100 distinct references | Counted `deferred` |
-| 10 | Each service's image is checked ([Swarm detection](#swarm-detection)) | `unpinned`, `pinned` and `image_id_reference` services are counted and do not trigger a redeploy |
+| 4 | dockmin runs in a container and cannot tell which service here is its own | Skipped, `self_identity_incomplete` ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
+| 5 | One of its services is dockmin's own | Skipped, `self_protected` |
+| 6 | A user acted on the stack or one of its services inside the suppression window | Run `skipped`, reason `suppressed` |
+| 7 | The stored file or variables differ from the last deploy | Skipped, `pending_changes` |
+| 8 | A service is in job mode | Skipped, `job_mode`. A redeploy would run it again |
+| 9 | A service has a rolling update running or paused | Skipped, `update_in_progress` or `update_paused` |
+| 10 | No service has a running task | Skipped, `not_running` |
+| 11 | More than 100 distinct references | Counted `deferred` |
+| 12 | Each service's image is checked ([Swarm detection](#swarm-detection)) | `unpinned`, `pinned` and `image_id_reference` services are counted and do not trigger a redeploy |
 
 | Result of the checks | Update mode |
 |---|---|

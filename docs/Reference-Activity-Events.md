@@ -94,6 +94,7 @@ Conventions of the activity log: stored fields, actors, categories, what is not 
 | `changed_since_review` | The object differs from what the confirmation showed |
 | `object_busy` | Another action holds the object |
 | `self_protected` | The action would stop the container dockmin runs in, or take away what it runs on |
+| `self_identity_incomplete` | dockmin cannot yet tell whether the Swarm service, stack or node is its own ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
 | `engine_rejected` | Docker refused the request or configuration |
 | `engine_error`, `conflict` | Docker refused the call |
 | `not_found` | The object no longer exists |

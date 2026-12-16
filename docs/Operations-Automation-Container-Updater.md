@@ -228,6 +228,7 @@ Skip counts:
 |---|---|
 | `suppressed`, `busy`, `not_permitted`, `deferred` | Any object |
 | `swarm_managed`, `compose_managed`, `unaddressable`, `not_running`, `partly_stopped`, `pending_changes`, `built_image`, `not_deployed`, `image_id_reference`, `pinned`, `gone`, `not_matched`, `self_protected` | Any object |
+| `self_identity_incomplete` | Swarm services and stacks, while dockmin cannot tell which service is its own ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
 | `unpinned`, `job_mode`, `update_in_progress`, `update_paused`, `refresh_not_due` | Swarm services. A stack's services are counted individually for `unpinned`, `pinned` and `image_id_reference`, and as one object for `job_mode`, `update_in_progress`, `update_paused` and `not_running` |
 
 - Container names appear in a dry run's `would_update`. References appear in `would_pull` and `update_available_refs`.

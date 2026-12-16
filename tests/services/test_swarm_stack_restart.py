@@ -4,7 +4,12 @@ from typing import Any
 
 import pytest
 
-from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected
+from app.auth.errors import (
+    PermissionDenied,
+    ResourceNotFound,
+    SelfIdentityIncomplete,
+    SelfProtected,
+)
 from app.services.activity import ActivityRecorder, UserActor
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
@@ -16,7 +21,7 @@ from app.wiring.swarm import build_swarm_services
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import authority_context, event_rows
 from tests.docker_engine.fake_engine import json_reply
-from tests.self_support import Held, home_identity
+from tests.self_support import INCOMPLETE_IDENTITIES, Held, home_identity
 from tests.stack_support import Rig
 from tests.swarm_stack_support import StackDaemon, namespaced_service, seed_swarm_stack
 
@@ -190,6 +195,22 @@ async def test_a_stack_holding_the_service_dockmin_runs_in_is_refused_without_a_
     assert sends(daemon) == []
     [row] = await event_rows(rig.db, "stack_restarted")
     assert row["detail"]["reason"] == "self_protected"
+
+
+async def test_a_stack_is_not_restarted_while_the_service_dockmin_runs_as_is_unknown(
+    swarm_stack_rig: Rig,
+) -> None:
+    rig = swarm_stack_rig
+    daemon = await seeded(rig)
+    web = add(daemon, WEB)
+    held = Held(INCOMPLETE_IDENTITIES["environment-unreadable"])
+
+    with pytest.raises(SelfIdentityIncomplete):
+        await run(rig, planned(daemon, web), held=held)
+
+    assert sends(daemon) == []
+    [row] = await event_rows(rig.db, "stack_restarted")
+    assert row["detail"]["reason"] == "self_identity_incomplete"
 
 
 async def test_a_run_that_may_not_write_the_stack_sends_nothing(swarm_stack_rig: Rig) -> None:

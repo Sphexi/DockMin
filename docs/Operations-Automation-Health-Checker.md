@@ -234,7 +234,7 @@ Restarts containers or Compose stacks on a schedule, and force-updates Swarm ser
 | `target_kind` | `container`, `stack` or `service` |
 | `restarted` | Targets restarted. A dry run has `would_restart` and `would_restart_count` |
 | `services` | Stack target: the number of services stopped and started, or force-updated for a Swarm stack, over all the stacks. Service target: 1 when force-updated |
-| `not_running`, `swarm_managed`, `unaddressable`, `self_protected`, `job_mode`, `update_in_progress`, `update_paused` | Targets skipped for that reason. The last three apply to a Swarm service |
+| `not_running`, `swarm_managed`, `unaddressable`, `self_protected`, `self_identity_incomplete`, `job_mode`, `update_in_progress`, `update_paused` | Targets skipped for that reason. The last four apply to Swarm targets |
 | `jobs_left`, `scaled_to_zero_left` | Swarm stack target: member services left alone, over all the stacks |
 | `deferred` | Swarm stack target: stacks of more than 200 services, left for no run |
 | `suppressed`, `busy` | With several names, targets skipped for that reason |
@@ -259,6 +259,7 @@ The environment must be a Swarm manager. A target that is not found or not visib
 | An update in progress | `update_in_progress` | None |
 | An update paused | `update_paused` | None |
 | dockmin's own service | `self_protected` | None |
+| dockmin cannot tell which service is its own ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) | `self_identity_incomplete` | None |
 | Labels cut when read | `unaddressable` | None |
 | A user acted on it inside the suppression window | `suppressed` | None |
 
@@ -266,6 +267,7 @@ The environment must be a Swarm manager. A target that is not found or not visib
 |---|---|
 | More than 200 services | `deferred` |
 | The owner may not write the stack or a member | `failed`, reason `permission_denied` |
+| dockmin cannot tell which service is its own | `self_identity_incomplete` |
 | The stack or a member is dockmin's own | `self_protected` |
 | The stack or a member was acted on by a user inside the suppression window | `suppressed` |
 | No running member that is not a job and not scaled to zero | `not_running` |

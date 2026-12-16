@@ -160,7 +160,7 @@ class RunListing:
 
     async def _read_namespaces(self) -> dict[str, _Group[SwarmService]]:
         client = await self._hosts.client(self._environment_id)
-        found = await read_namespaces(client, self._environment_id, self._poke)
+        found = await read_namespaces(client, self._environment_id, self._poke, configs=False)
         return {
             key: _Group(members.services, _networks_of(members)) for key, members in found.items()
         }

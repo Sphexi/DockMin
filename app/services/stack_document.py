@@ -3,7 +3,7 @@
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, NoReturn
 
@@ -90,6 +90,19 @@ SWARM_SECRET_CONTENT_MESSAGE: Final = (
     "a secret value must come from a secret variable, not from the file."
 )
 
+SECRET_IN_SERVICE_MESSAGE: Final = (
+    "A service setting other than environment cannot use the secret variable {names}."
+)
+SECRET_IN_CONFIG_MESSAGE: Final = "Config content cannot use the secret variable {names}."
+SECRET_IN_VOLUME_MESSAGE: Final = "A volume setting cannot use the secret variable {names}."
+SECRET_IN_SETTING_MESSAGES: Final[Mapping[str, str]] = {
+    "networks": "A network setting cannot use the secret variable {names}.",
+    "volumes": SECRET_IN_VOLUME_MESSAGE,
+    "configs": "A config setting cannot use the secret variable {names}.",
+    "secrets": "A secret's labels, driver and options cannot use the secret variable {names}.",
+}
+SECRET_IN_NAME_MESSAGE: Final = "A name cannot use the secret variable {names}."
+
 ServiceBuildCheck = Callable[[str, Mapping[Any, Any]], Mapping[str, str]]
 
 REFUSED_SERVICE_KEYS: Final[Mapping[str, str]] = {
@@ -119,6 +132,31 @@ _STR_TAG: Final = "tag:yaml.org,2002:str"
 
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _REFERENCE: Final = re.compile(r"\$(?:\$|\{?([A-Za-z_][A-Za-z0-9_]*))")
+# Service settings that reach the service specification only as a number or a flag.
+_NUMERIC_SETTING: Final = re.compile(
+    r"""
+    ports\[\d+\]\.(target|published)
+    |deploy\.(
+        replicas
+        |placement\.max_replicas_per_node
+        |resources\.(limits|reservations)\.(cpus|memory|pids)
+        |resources\.reservations\.generic_resources\[\d+\]\.discrete_resource_spec\.value
+        |restart_policy\.(delay|window|max_attempts)
+        |(update_config|rollback_config)\.(parallelism|delay|monitor|max_failure_ratio)
+    )
+    |healthcheck\.(interval|timeout|start_period|start_interval|retries|disable)
+    |stop_grace_period|oom_score_adj|tty|stdin_open|init|read_only
+    |ulimits\.[^.\[]+(\.(soft|hard))?
+    |volumes\[\d+\]\.(read_only|volume\.nocopy|tmpfs\.(size|mode)|bind\.create_host_path)
+    |(configs|secrets)\[\d+\]\.mode
+    """,
+    re.VERBOSE,
+)
+_SHORT_PORT: Final = re.compile(r"ports\[\d+\]")
+# Settings of a network, volume, config or secret that are a flag or name where a value is read.
+_UNSHOWN_SETTINGS: Final = frozenset(
+    {"attachable", "internal", "enable_ipv4", "enable_ipv6", "environment", "file"}
+)
 _SAFE_PART: Final = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _NOT_PRINTABLE: Final = re.compile(r"[^\x20-\x7e]")
 _BOM: Final = b"\xef\xbb\xbf"
@@ -136,6 +174,7 @@ FILE_NAME_MESSAGE: Final = (
 )
 VARIABLE_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MAX_VARIABLES: Final = 100
+MAX_NAMED_VARIABLES: Final = 5
 MAX_VARIABLE_VALUE_BYTES: Final = 8192
 MAX_VARIABLES_TOTAL_BYTES: Final = 65536
 _ROW: Final = re.compile(r"variable-([0-9]{1,4})-(name|value|secret|remove)")
@@ -560,6 +599,7 @@ def precheck(
     kind: StackKind = "compose",
     files: Sequence[CompanionFile] = (),
     builds: ServiceBuildCheck | None = None,
+    secret_names: Collection[str] = (),
 ) -> FileUses:
     """Refuse a Compose file that would make Compose read other files or run a binary.
 
@@ -568,11 +608,14 @@ def precheck(
     the name of one of `files`, and each companion Compose file and environment file it names is
     checked too. Returns where each file in use is named. `builds` admits a Compose service's
     `build` section: it maps a service path and the service to the refusals by path, and without
-    it `build` is refused.
+    it `build` is refused. A swarm file may not use a variable of `secret_names` where a reader
+    of a service or config would see its value.
     """
     check_files(files)
     data, index = _load(text)
-    return check_structure(data, kind=kind, files=files, lines=index, builds=builds)
+    return check_structure(
+        data, kind=kind, files=files, lines=index, builds=builds, secret_names=secret_names
+    )
 
 
 def check_structure(
@@ -582,13 +625,15 @@ def check_structure(
     files: Sequence[CompanionFile] = (),
     lines: Mapping[str, int] | None = None,
     builds: ServiceBuildCheck | None = None,
+    secret_names: Collection[str] = (),
 ) -> FileUses:
     """Apply the refused-construct rules to a loaded document and the files it names.
 
     `lines` is the path-to-line index of the document, which gives a refusal its line.
-    `builds` is as for `precheck`; a swarm document refuses `build` whatever it is.
+    `builds` and `secret_names` are as for `precheck`; a swarm document refuses `build`
+    whatever it is.
     """
-    walk = _Walk(kind, files, builds)
+    walk = _Walk(kind, files, builds, secret_names)
     walk.document(data, 0, None, lines or {})
     return {name: tuple(uses) for name, uses in walk.uses.items()}
 
@@ -679,7 +724,10 @@ def check_files(files: Sequence[CompanionFile]) -> None:
 
 
 def _located(rejected: ComposeDocumentRejected, item: CompanionFile) -> ComposeDocumentRejected:
-    message = "; ".join(rejected.fields.values())
+    message = "; ".join(
+        text if key == COMPOSE_FIELD else f"`{key}`: {text}"
+        for key, text in rejected.fields.items()
+    )
     line = min(rejected.lines.values(), default=None)
     return ComposeDocumentRejected(
         {_file_field(item, "content"): f"{item.name}: {message}"},
@@ -712,8 +760,10 @@ class _Walk:
         kind: StackKind,
         files: Sequence[CompanionFile],
         builds: ServiceBuildCheck | None = None,
+        secret_names: Collection[str] = (),
     ) -> None:
         self.kind = kind
+        self.secret_names = frozenset(secret_names if kind == "swarm" else ())
         self.builds = builds if kind == "compose" else None
         self.files = {item.name: item for item in files}
         self.uses: dict[str, list[FileUse]] = {}
@@ -858,6 +908,10 @@ class _Walk:
                         _refuse(f"{section}.<key>", "keys must be text.")
                     self._source(f"{section}.{path_part(name)}", entry, secret=section == "secrets")
         _check_references("", data, set())
+        if self.secret_names:
+            found = _secret_references(data, self.secret_names)
+            if found:
+                raise ComposeDocumentRejected(found, "invalid", path=next(iter(found)))
 
     def _include(self, entries: object) -> None:
         if not isinstance(entries, list):
@@ -985,6 +1039,87 @@ def _check_references(path: str, node: object, seen: set[int]) -> None:
         seen.add(id(node))
         for index, item in enumerate(node):
             _check_references(f"{path}[{index}]", item, seen)
+
+
+def _shown_names(text: str, names: frozenset[str]) -> str:
+    """Return the named variables the text refers to other than as `${NAME+text}`, or nothing."""
+    used = dict.fromkeys(
+        match[1]
+        for match in _REFERENCE.finditer(text)
+        if match[1] in names
+        and not (match[0].startswith("${") and text.startswith((":+", "+"), match.end()))
+    )
+    more = len(used) - MAX_NAMED_VARIABLES
+    listed = ", ".join(list(used)[:MAX_NAMED_VARIABLES])
+    return f"{listed} and {more} more" if more > 0 else listed
+
+
+def _specification_text(setting: str, text: str) -> str:
+    """Return the part of a service setting that reaches the service specification as text."""
+    if _NUMERIC_SETTING.fullmatch(setting):
+        return ""
+    if _SHORT_PORT.fullmatch(setting):
+        return text.rpartition("/")[2] if "/" in text else ""
+    return text
+
+
+def _secret_references(data: Mapping[Any, Any], names: frozenset[str]) -> dict[str, str]:
+    """Return, by path, each use of a named variable that a reader of an object would see.
+
+    Compose does not interpolate mapping keys, so they are not searched. The loader bounds the
+    values a document expands to and refuses an alias that leads back to itself.
+    """
+    found: dict[str, str] = {}
+
+    def search(path: str, value: object, message: str) -> None:
+        for where, text in _texts(value, ""):
+            if used := _shown_names(text, names):
+                found[f"{path}{where}"] = message.format(names=used)
+
+    for base, service in _entries(data, "services"):
+        for key, value in service.items():
+            if key == "environment" or not isinstance(key, str) or key.startswith("x-"):
+                continue
+            for where, text in _texts(value, path_part(key)):
+                if used := _shown_names(_specification_text(where, text), names):
+                    found[f"{base}.{where}"] = SECRET_IN_SERVICE_MESSAGE.format(names=used)
+    for section, message in SECRET_IN_SETTING_MESSAGES.items():
+        for base, entry in _entries(data, section):
+            external = entry.get("external")
+            # Text is not taken as true: a variable in it may resolve to false.
+            named_only = external is True or isinstance(external, Mapping)
+            for key, value in entry.items():
+                if not isinstance(key, str) or key.startswith("x-") or key in _UNSHOWN_SETTINGS:
+                    continue
+                if key == "name" or (key == "external" and isinstance(value, Mapping)):
+                    search(f"{base}.{key}", value, SECRET_IN_NAME_MESSAGE)
+                elif key != "external" and not named_only:
+                    is_content = section == "configs" and key == "content"
+                    search(
+                        f"{base}.{path_part(key)}",
+                        value,
+                        SECRET_IN_CONFIG_MESSAGE if is_content else message,
+                    )
+    return found
+
+
+def _texts(node: object, path: str) -> Iterator[tuple[str, str]]:
+    if isinstance(node, str):
+        yield path, node
+    elif isinstance(node, Mapping):
+        for key, value in node.items():
+            yield from _texts(value, f"{path}.{path_part(key)}")
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            yield from _texts(item, f"{path}[{index}]")
+
+
+def _entries(data: Mapping[Any, Any], section: str) -> Iterator[tuple[str, Mapping[Any, Any]]]:
+    entries = data.get(section)
+    if isinstance(entries, Mapping):
+        for name, entry in entries.items():
+            if isinstance(entry, Mapping):
+                yield f"{section}.{path_part(name)}", entry
 
 
 def _check_text(path: str, text: str) -> None:

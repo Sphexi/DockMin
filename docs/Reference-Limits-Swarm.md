@@ -11,6 +11,7 @@ Limits on Swarm stacks, services, service logs, tasks, configs and secrets. Comp
 |Replicas per service|100 standard, 1000 administrators|Swarm stack|`A service can run at most {N} replicas.`|
 |Config content, config file|1 byte to 128 KiB|Swarm stack|`Content must be from 1 byte to 128 KiB.`|
 |Secret value, secret file|1 byte to 64 KiB|Swarm stack|`A secret must be from 1 byte to 64 KiB.`|
+|Secret value searched for in configs and service strings|8 characters or more|Swarm stack|A shorter value is refused only where the file refers to its variable ([Secret values](Usage-Stacks-Swarm-Compose-File-Resources#secret-values))|
 |Compose file|128 KiB|Swarm stack|Refused|
 |File of a Swarm stack|64 KiB|Swarm stack files|Refused|
 
@@ -39,6 +40,18 @@ The form of a Swarm stack page is limited to 256 KiB in total ([Configs and secr
 |Config and secret name|64 characters, leaving 13 for the suffix|Swarm stack file|The key is refused at its path|
 |Healthcheck duration|0, or 1ms to 24h|Swarm stack file|Refused|
 |Published ports in one file|1024|Swarm stack file|The file is refused and nothing else is compared|
+
+## Reads of one Swarm stack
+
+|Limit|Value|Applies to|What happens at the limit|
+|---|---|---|---|
+|Objects one plan reads from a host at once|8|Check, create, redeploy confirmation, deploy, redeploy|The next read waits|
+|Digest lookups one plan runs at once|4 per registry, 8 in all|Redeploy confirmation, deploy, redeploy|The next lookup waits|
+|Config list of one stack|32 MiB per spelling of the stack's name|Stack page, plans, stack logs, restart, automation|`This host reports more config data than can be listed here (limit 32 MiB).`|
+|Config lists of one stack|8, one per spelling of its name|The same|The configs of every stack are read in one list of 32 MiB|
+|Config list of all stacks|32 MiB|Swarm stack list, create, import, remove, forget, adopt, dismiss|The same message|
+
+Docker sends the full content of each config it lists.
 
 ## Deploy and remove timing
 

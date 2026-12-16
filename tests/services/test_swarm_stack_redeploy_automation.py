@@ -40,8 +40,10 @@ from tests.swarm_stack_support import (
     StackDaemon,
     create_stack,
     deploy_stack,
+    fill_engine_defaults,
     redeploy_stack,
     shop_file,
+    simple_file,
 )
 from tests.updater_support import UPDATER
 
@@ -51,6 +53,7 @@ OLD = digest(1)
 PINNED_OLD = f"busybox:latest@{OLD}"
 SHORT_WAIT = 0.05
 WEB = "Shop_web"
+PORTS = [{"target": 80, "published": "8080", "protocol": "tcp", "mode": "ingress"}]
 API = "Shop_api"
 
 
@@ -141,6 +144,60 @@ async def test_the_defaults_the_engine_fills_in_are_neither_drift_nor_a_reason_t
 
     assert outcome.updated == () and len(outcome.unchanged) == 2
     assert sends(daemon, before) == []
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [
+        {},
+        {"deploy": {"endpoint_mode": "vip"}},
+        {"security_opt": ["seccomp=unconfined"]},
+        {
+            "deploy": {
+                "restart_policy": {"condition": "on-failure"},
+                "update_config": {"parallelism": 2, "max_failure_ratio": 0},
+                "rollback_config": {"parallelism": 2},
+            }
+        },
+    ],
+    ids=["no-mode", "vip-stated", "privileges", "partial-policies"],
+)
+async def test_an_unchanged_service_the_engine_completed_is_neither_drift_nor_sent_again(
+    defaulting_stack_rig: Rig, stated: dict[str, Any]
+) -> None:
+    rig, daemon = defaulting_stack_rig, daemon_of(defaulting_stack_rig)
+    await deployed(rig, simple_file(ports=PORTS, **stated))
+    before = len(daemon.mutating())
+    _, acting = await authority(rig)
+
+    unattended = await automated(rig, acting)
+    by_hand = await redeploy_stack(rig)
+
+    assert unattended.updated == () and unattended.unchanged == (f"service:{WEB}",)
+    assert by_hand.state == "succeeded"
+    assert sends(daemon, before) == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "endpoint"),
+    [
+        (simple_file(), None),
+        (simple_file(deploy={"endpoint_mode": "dnsrr"}), {"Mode": "dnsrr"}),
+    ],
+    ids=["ports-removed", "mode-changed"],
+)
+async def test_a_changed_endpoint_is_sent(
+    defaulting_stack_rig: Rig, changed: str, endpoint: dict[str, Any] | None
+) -> None:
+    rig, daemon = defaulting_stack_rig, daemon_of(defaulting_stack_rig)
+    await deployed(rig, simple_file(ports=PORTS))
+    await rig.fresh().swarm_actions.update(ADMIN, ENV_A, NAME, compose_text=changed)
+    before = len(daemon.mutating())
+
+    await redeploy_stack(rig)
+
+    assert len([m for m in sends(daemon, before) if "/update" in m]) == 1
+    assert daemon.service(WEB).get("EndpointSpec") == endpoint
 
 
 async def test_a_users_second_redeploy_of_an_unchanged_stack_sends_no_member_again(
@@ -521,16 +578,14 @@ async def test_each_reference_a_redeploy_refuses_keeps_its_own_reason(
 ) -> None:
     rig = swarm_stack_rig
     await deployed(rig, shop_file(image="alpine:3"))
-    real = swarm_common.pin_image
+    real = swarm_common.settle_image
 
-    async def refusing(
-        resolver: Any, client: Any, actor: Any, env: int, image: str, *a: Any, **k: Any
-    ) -> Any:
+    async def refusing(resolver: Any, actor: Any, env: int, image: str, *a: Any) -> Any:
         if image in errors:
             raise errors[image]
-        return await real(resolver, client, actor, env, image, *a, **k)
+        return await real(resolver, actor, env, image, *a)
 
-    monkeypatch.setattr(swarm_stack_plan, "pin_image", refusing)
+    monkeypatch.setattr(swarm_stack_plan, "settle_image", refusing)
     _, acting = await authority(rig)
 
     with pytest.raises(StackCredentialsRefused) as raised:
@@ -640,6 +695,7 @@ async def test_a_cancelled_redeploy_leaves_an_interrupted_row_under_the_subsyste
 
 
 NETWORK_ID = "n" * 25
+PORT_ENTRY = {"Protocol": "tcp", "TargetPort": 80, "PublishMode": "ingress"}
 NETWORKS = {"front": NETWORK_ID}
 
 
@@ -656,11 +712,14 @@ def spec(**changes: Any) -> dict[str, Any]:
     return document
 
 
+def privileges(**fields: Any) -> dict[str, Any]:
+    container = {"Image": "busybox:1", "Privileges": fields}
+    return {"TaskTemplate": {"ContainerSpec": container, "Networks": [{"Target": "front"}]}}
+
+
 def with_defaults(document: dict[str, Any]) -> dict[str, Any]:
-    document["TaskTemplate"]["Runtime"] = "container"
-    document["TaskTemplate"]["ContainerSpec"]["Isolation"] = "default"
     document["TaskTemplate"]["Networks"] = [{"Target": NETWORK_ID}]
-    return document
+    return fill_engine_defaults(document)
 
 
 def scaled() -> dict[str, Any]:
@@ -697,11 +756,66 @@ def test_a_held_spec_with_only_the_engines_defaults_added_does_not_differ() -> N
 
 
 @pytest.mark.parametrize(
+    ("sent", "held"),
+    [
+        pytest.param({}, {"EndpointSpec": {"Mode": "vip"}}, id="absent-and-default-mode"),
+        pytest.param({}, {"EndpointSpec": {}}, id="absent-and-empty"),
+        pytest.param(
+            {"EndpointSpec": {"Ports": [PORT_ENTRY]}},
+            {"EndpointSpec": {"Mode": "vip", "Ports": [PORT_ENTRY]}},
+            id="ports-without-a-mode",
+        ),
+        pytest.param(
+            privileges(NoNewPrivileges=True),
+            privileges(NoNewPrivileges=True, CredentialSpec=None, SELinuxContext=None),
+            id="null-privileges",
+        ),
+        pytest.param(
+            {"UpdateConfig": {"MaxFailureRatio": 0.0}},
+            {"UpdateConfig": {"MaxFailureRatio": 0}},
+            id="zero-ratio-as-a-float",
+        ),
+    ],
+)
+def test_a_default_stated_on_one_side_only_does_not_differ(
+    sent: dict[str, Any], held: dict[str, Any]
+) -> None:
+    assert not spec_differs(spec(**sent), spec(**held), NETWORKS)
+
+
+@pytest.mark.parametrize(
+    ("sent", "held"),
+    [
+        pytest.param({}, {"EndpointSpec": {"Mode": "dnsrr"}}, id="another-mode"),
+        pytest.param(
+            {}, {"EndpointSpec": {"Mode": "vip", "Ports": [PORT_ENTRY]}}, id="removed-ports"
+        ),
+        pytest.param(privileges(NoNewPrivileges=True), privileges(), id="removed-privilege"),
+        pytest.param(
+            privileges(),
+            privileges(CredentialSpec={"File": "spec.json"}, SELinuxContext=None),
+            id="credential-spec",
+        ),
+        pytest.param({}, privileges(CredentialSpec=None), id="privileges-never-sent"),
+        pytest.param(
+            {"UpdateConfig": {"MaxFailureRatio": 0.5}},
+            {"UpdateConfig": {"MaxFailureRatio": 0}},
+            id="another-ratio",
+        ),
+    ],
+)
+def test_an_endpoint_or_rollout_value_other_than_the_default_differs(
+    sent: dict[str, Any], held: dict[str, Any]
+) -> None:
+    assert spec_differs(spec(**sent), spec(**held), NETWORKS)
+
+
+@pytest.mark.parametrize(
     "held",
     [scaled, other_runtime, other_isolation, another_network, an_extra_key],
     ids=["replicas", "runtime", "isolation", "network", "extra-key"],
 )
-def test_any_difference_beyond_the_three_engine_defaults_counts(
+def test_any_difference_beyond_the_engine_defaults_counts(
     held: Callable[[], dict[str, Any]],
 ) -> None:
     assert spec_differs(spec(), held(), NETWORKS)

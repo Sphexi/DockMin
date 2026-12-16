@@ -67,6 +67,13 @@ Refused for everyone, administrators included. The message names the Compose pat
 | Message | Cause | Fix |
 |---|---|---|
 | `A config cannot be read from a secret variable.` | A config `environment` names a secret variable | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `A service setting other than environment cannot use the secret variable {names}.` | A `services` setting refers to a secret variable | Use it in `environment` or a secret, or make it a plain variable. [Secret values](Usage-Stacks-Swarm-Compose-File-Resources#secret-values) |
+| `Config content cannot use the secret variable {names}.` | A config's `content` refers to a secret variable | Use a secret, or a plain variable |
+| `A volume setting cannot use the secret variable {names}.` | A volume's `driver`, `driver_opts` or `labels` refers to a secret variable | Use a plain variable |
+| `A network setting cannot use the secret variable {names}.` | A network's `driver`, `driver_opts`, `labels` or `ipam` refers to a secret variable | Use a plain variable |
+| `A config setting cannot use the secret variable {names}.` | A config's `labels` or `template_driver` refers to a secret variable | Use a plain variable |
+| `A secret's labels, driver and options cannot use the secret variable {names}.` | One of these settings, or `template_driver`, refers to a secret variable | Use a plain variable |
+| `A name cannot use the secret variable {names}.` | The `name` of a network, volume, config or secret refers to a secret variable | Use a plain variable |
 | `A config must be read from a plain file.` | A config `file` names a secret file | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `Use exactly one of content and environment.` | A config sets both or neither | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `This must name a variable of the stack.` | `environment` names an undefined variable | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
@@ -75,6 +82,7 @@ Refused for everyone, administrators included. The message names the Compose pat
 | `This secret variable holds no value.` | The secret variable is empty | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `A secret must be read from a secret file.` | A secret `file` names a plain file | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `This config contains the value of a secret variable, which every reader of configs would see.` | Config content holds a secret value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
+| `This setting contains the value of a secret variable, which every reader of {kind} would see.` | A label, option, driver or address of a network, config or secret holds a secret value | [Secret values](Usage-Stacks-Swarm-Compose-File-Resources#secret-values) |
 | `This value contains the value of a secret variable, which every reader of services would see.` | A service specification string other than an environment value holds a secret value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `Content must be from 1 byte to 128 KiB.` / `A secret must be from 1 byte to 64 KiB.` | A config or secret outside its size range | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |
 | `Must be golang.` | `template_driver` on a config or secret with another value | [Configs and secrets](Usage-Stacks-Swarm-Compose-File-Resources#configs-and-secrets) |

@@ -40,7 +40,7 @@ class Host:
             raise self.error
         return list(self.rows)
 
-    async def _namespaces(self, *arguments: Any) -> dict[str, NamespaceMembers]:
+    async def _namespaces(self, *arguments: Any, **options: Any) -> dict[str, NamespaceMembers]:
         self.reads += 1
         return dict(self.namespaces)
 

@@ -57,6 +57,8 @@ A run does not act on the container dockmin runs in, on its Compose project, on 
 | `stack-restarter` | The container under a container target; a Compose stack that is dockmin's project or holds the container; a Swarm service target that is dockmin's service; a Swarm stack target that is dockmin's stack or holds that service (all skipped) |
 | `container-updater` | The container under a container or labels target; a Compose stack that is dockmin's project or holds it; a Swarm service target that runs it; a Swarm stack target containing that service (the whole stack is skipped) |
 
+While dockmin runs in a container and cannot tell which Swarm service of an environment is its own, `stack-restarter`, `container-updater` and `webhook-receiver` skip every Swarm service and Swarm stack there, counted `self_identity_incomplete` ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)). Compose stacks and containers are not affected.
+
 The restart, update and recreate of dockmin's own container are done from the instance page ([Instance](Administration-Instance)).
 
 ## Outcomes

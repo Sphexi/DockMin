@@ -122,7 +122,8 @@ class OnboardingReview:
 
     `dismissed` counts the unmanaged stack entries a dismissal covers, which are not reviewed.
     `objects_beyond` counts uncontrolled objects past the cap, which are left alone. The
-    `*_complete` flags are false when a list could not be read in full.
+    `*_complete` flags are false when a list could not be read in full. `swarm_withheld` is true
+    when Swarm services and stacks were left out because dockmin could not tell which are its own.
     """
 
     environment_id: int
@@ -135,6 +136,7 @@ class OnboardingReview:
     objects_beyond: int = 0
     images_complete: bool = True
     objects_complete: bool = True
+    swarm_withheld: bool = False
     finished_at: datetime | None = None
 
 

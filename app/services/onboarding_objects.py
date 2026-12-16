@@ -35,13 +35,16 @@ class ObjectScan:
     """The uncontrolled objects of one environment, capped, and what was left out.
 
     `beyond` counts the uncontrolled objects past the cap. `complete` is false when a Swarm list
-    could not be read, so the objects of those types are missing.
+    could not be read, so the objects of those types are missing. `withheld` is true when the
+    Swarm services and the members of Swarm stacks were left out because dockmin could not tell
+    which are its own.
     """
 
     objects: tuple[ObjectTarget, ...]
     protected: tuple[ProtectedObject, ...]
     beyond: int
     complete: bool
+    withheld: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,10 @@ class UncontrolledObjectScanner:
         self._identity = identity
         self._backfill = backfill
         self._poke = poke
+
+    def swarm_unknown(self, environment_id: int) -> bool:
+        """Report whether dockmin cannot tell which Swarm service here is its own."""
+        return self._identity().swarm_unknown(environment_id)
 
     async def own_stack_keys(self, environment_id: EnvironmentPass) -> frozenset[str]:
         """Return the canonical keys of dockmin's own Compose project and Swarm namespace here."""
@@ -134,6 +141,20 @@ class UncontrolledObjectScanner:
                 found.extend(_Found("config", c.id, c.name, c.labels) for c in configs)
                 found.extend(_Found("secret", s.id, s.name, s.labels) for s in secrets)
         own = _own_stacks(identity, environment_id, services)
+        withheld = False
+        if identity.swarm_unknown(environment_id):
+            namespaces = {stack_of(service.spec.labels) for service in services} - {None}
+            offerable = [
+                item
+                for item in found
+                if item.type != "service"
+                and (
+                    stack_of(item.labels) not in namespaces
+                    or _is_own(identity, environment_id, item)
+                )
+            ]
+            withheld = len(offerable) < len(found)
+            found = offerable
         listed, protected = await self._classify(
             actor, environment_id, found, identity, own, offered_stacks
         )
@@ -148,6 +169,7 @@ class UncontrolledObjectScanner:
             tuple(sorted(protected, key=lambda p: (TYPE_ORDER.index(p.type), p.name, p.id))),
             len(listed) - len(kept),
             complete,
+            withheld,
         )
 
     async def _classify(
@@ -189,7 +211,7 @@ def _own_stacks(
     project = identity.compose_project.get(environment_id)
     if project is not None:
         keys.add(canonical_stack_key(project))
-    for service in services:
+    for service in () if identity.swarm_unknown(environment_id) else services:
         if identity.protects_service(environment_id, service.id):
             namespace = stack_of(service.spec.labels)
             if namespace is not None:

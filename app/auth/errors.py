@@ -3,7 +3,9 @@
 from typing import Final, Self
 
 SELF_PROTECTED_REASON: Final = "self_protected"
+SELF_IDENTITY_INCOMPLETE_REASON: Final = "self_identity_incomplete"
 _INSTANCE_PAGE: Final = "Administration > Instance"
+_UNKNOWN_REMEDY: Final = "If this lasts, add the Docker host dockmin runs on as an environment."
 
 
 class ProductError(Exception):
@@ -160,6 +162,23 @@ class SelfProtected(ProductError):
         )
 
     @classmethod
+    def node_placement(cls) -> Self:
+        """Return the refusal for a node change that breaks a constraint of dockmin's service."""
+        return cls(
+            "This node runs the container dockmin runs in. The change would break a placement "
+            "constraint of its service and stop the container. Change the constraint with the "
+            "Docker command line first."
+        )
+
+    @classmethod
+    def node_unverified(cls) -> Self:
+        """Return the refusal for a node change while dockmin's own service cannot be read."""
+        return cls(
+            "dockmin runs on this node and could not read its own service, so it cannot tell "
+            "whether the change would stop its container. Nothing was changed. Try again shortly."
+        )
+
+    @classmethod
     def joins(cls) -> Self:
         """Return the refusal for joining the namespaces or volumes of dockmin's container."""
         return cls(
@@ -197,6 +216,36 @@ class SelfProtected(ProductError):
         return cls(
             "This service runs the container dockmin runs in. It cannot be changed or removed "
             f"from dockmin; restart dockmin from {_INSTANCE_PAGE}."
+        )
+
+
+class SelfIdentityIncomplete(SelfProtected):
+    """Raised while dockmin cannot tell whether a Swarm target is, or holds, its own."""
+
+    reason = SELF_IDENTITY_INCOMPLETE_REASON
+
+    @classmethod
+    def service(cls) -> Self:
+        """Return the refusal for a Swarm service that may run dockmin's container."""
+        return cls(
+            "dockmin cannot yet tell whether this is the service it runs as, so the service "
+            f"cannot be changed or removed. {_UNKNOWN_REMEDY}"
+        )
+
+    @classmethod
+    def stack(cls, name: str) -> Self:
+        """Return the refusal for a Swarm stack that may hold the service dockmin runs as."""
+        return cls(
+            f"dockmin cannot yet tell whether the stack {name} contains the service it runs as, "
+            f"so the stack cannot be changed, removed or exported. {_UNKNOWN_REMEDY}"
+        )
+
+    @classmethod
+    def node(cls) -> Self:
+        """Return the refusal for a change to a Swarm node that may run dockmin's container."""
+        return cls(
+            "dockmin cannot yet tell whether it runs on this node, so the node cannot be "
+            f"drained or removed, and its role and labels cannot be changed. {_UNKNOWN_REMEDY}"
         )
 
 

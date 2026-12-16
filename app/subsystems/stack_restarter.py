@@ -87,6 +87,7 @@ type _Verdict = Literal[
     "unaddressable",
     "permission_denied",
     "self_protected",
+    "self_identity_incomplete",
     "suppressed",
     "job_mode",
     "update_in_progress",
@@ -502,7 +503,10 @@ class StackRestarter(Subsystem):
 
         if not await check_authorised(context, key, explicit=True):
             return planned("permission_denied")
-        if self._self_identity().protects_service(environment_id, service.id):
+        identity = self._self_identity()
+        if identity.swarm_unknown(environment_id):
+            return planned("self_identity_incomplete")
+        if identity.protects_service(environment_id, service.id):
             return planned("self_protected")
         if service.spec.labels_truncated:
             return planned("unaddressable")
@@ -551,6 +555,8 @@ class StackRestarter(Subsystem):
         if len(keys) != len(found) or not await permitted(context, key, *keys):
             return planned("permission_denied")
         identity = self._self_identity()
+        if identity.swarm_unknown(environment_id):
+            return planned("self_identity_incomplete")
         if identity.protects_stack(environment_id, name) or any(
             identity.protects_service(environment_id, service.id) for service in found
         ):

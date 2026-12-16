@@ -49,6 +49,7 @@ Every Swarm mutation writes one row for success and for failure, with the object
 | `update_paused`, `tasks_not_running`, `rolled_back_by_swarm`, `rollback_paused`, `unverifiable`, `interrupted` | `service_updated` by `container-updater`: how the watched rollout ended |
 | `update_in_progress`, `legacy_networks` | `service_credentials_refreshed`: a rollout is running or paused; the legacy `Networks` setting cannot be sent unchanged |
 | `self_protected` | The service, Swarm stack or node runs the container dockmin runs in |
+| `self_identity_incomplete` | dockmin cannot yet tell whether the Swarm service, stack or node is its own ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)) |
 | `node_environment_ambiguous` | `service_created`, `service_updated`, `service_rolled_back` of a standard user: two environments verify as the node the service is pinned to |
 | `not_swarm_manager` | A Swarm call answered service unavailable (503) |
 

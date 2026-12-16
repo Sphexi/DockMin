@@ -1,6 +1,7 @@
 """In-process stack operation jobs: the registry that runs them and the progress they report."""
 
 import asyncio
+import re
 import secrets
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
@@ -8,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
+from itertools import islice
 from typing import Final, Literal
 
 from app.auth.errors import ProductError, ResourceNotFound
@@ -19,7 +21,7 @@ from app.db.repositories.stack import StackKind
 from app.logging import get_logger
 from app.services.image_jobs import JobProgress, ProgressView
 from app.services.image_jobs import outcome_of as image_outcome_of
-from app.services.stack_deploy import JobResult, StackOperationFailed, StackRejected
+from app.services.stack_deploy import JobResult, StackError, StackOperationFailed, StackRejected
 from app.services.stack_views import StackOutcome
 
 __all__ = [
@@ -36,8 +38,10 @@ __all__ = [
     "StackJobRegistry",
     "StackJobState",
     "StackJobView",
+    "StackProblem",
     "StackProgress",
     "StackProgressView",
+    "StackReview",
     "TooManyStackJobs",
 ]
 
@@ -55,7 +59,15 @@ MAX_BUILD_LOG_LINES: Final = 200
 MAX_BUILD_LOG_CHARS: Final = 512
 MAX_TRACKED_RESOURCES: Final = 500
 SHUTDOWN_WAIT_SECONDS: Final = 10.0
+# Keys of a refusal that name a form field or the whole stack rather than a place in the file.
+_FORM_KEY: Final = re.compile(
+    r"stack|name|compose_file|variables|files|volumes|expected_containers"
+    r"|(?:variable|file)-[0-9]{1,4}-[a-z]+"
+)
 MAX_RESOURCE_TEXT: Final = 512
+MAX_PROBLEMS: Final = 50
+MAX_PROBLEM_PATH: Final = 256
+MAX_PROBLEM_TEXT: Final = 1024
 
 type StackJobKind = Literal["create", "redeploy", "start", "stop", "restart", "remove", "adopt"]
 type StackJobState = Literal["running", "succeeded", "failed", "cancelled"]
@@ -256,12 +268,21 @@ def _resource_view(resource: str, event: ProgressEvent) -> ResourceView:
 
 
 @dataclass(frozen=True, slots=True)
+class StackProblem:
+    """One reason a job was refused; `path` is the Compose path or image reference, if any."""
+
+    path: str | None
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class StackJobOutcome:
     """How a job ended.
 
     `reason` is a stable identifier and `message` is product-written. `stderr` is Compose's
     stderr after scrubbing, shown only in an escaped block; `progress` is a short summary of
-    the last event of each resource.
+    the last event of each resource. `problems` lists the reasons of a refusal that names places
+    in the file, with `more_problems` the number left out; `message` then only counts them.
     """
 
     ok: bool
@@ -272,6 +293,8 @@ class StackJobOutcome:
     events: int = 0
     progress: str | None = None
     result: JobResult | None = None
+    problems: tuple[StackProblem, ...] = ()
+    more_problems: int = 0
 
 
 _CANCELLED: Final = StackJobOutcome(
@@ -279,6 +302,17 @@ _CANCELLED: Final = StackJobOutcome(
     "The operation was interrupted. What it left on the host is not known.",
     "outcome_unknown",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class StackReview:
+    """The review page a job was confirmed on, for the way back to it when the job fails.
+
+    `credential_choices` is true when the review carried choices, which nothing stores.
+    """
+
+    remove_orphans: bool = False
+    credential_choices: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +334,7 @@ class StackJobView:
     outcome: StackJobOutcome | None
     version: int
     stack_kind: StackKind = "compose"
+    review: StackReview | None = None
 
     @property
     def running(self) -> bool:
@@ -322,6 +357,32 @@ class _Job:
     task: asyncio.Task[None] | None = None
     state_version: int = 0
     stack_kind: StackKind = "compose"
+    review: StackReview | None = None
+
+
+def _refusal(error: StackRejected) -> StackJobOutcome:
+    stderr = error.stderr or None
+    total = len(error.fields)
+    if all(_FORM_KEY.fullmatch(key) for key in error.fields):
+        return StackJobOutcome(False, str(error), error.reason, stderr=stderr)
+    return StackJobOutcome(
+        False,
+        f"The operation was refused because of {total} {'problem' if total == 1 else 'problems'}.",
+        error.reason,
+        stderr=stderr,
+        problems=tuple(
+            StackProblem(
+                None if _FORM_KEY.fullmatch(key) else _cut(key, MAX_PROBLEM_PATH),
+                _cut(message, MAX_PROBLEM_TEXT),
+            )
+            for key, message in islice(error.fields.items(), MAX_PROBLEMS)
+        ),
+        more_problems=max(0, total - MAX_PROBLEMS),
+    )
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
 def outcome_of(error: Exception) -> StackJobOutcome:
@@ -339,7 +400,9 @@ def outcome_of(error: Exception) -> StackJobOutcome:
                 result=error.result,
             )
         case StackRejected():
-            return StackJobOutcome(False, str(error), error.reason, stderr=error.stderr or None)
+            return _refusal(error)
+        case StackError():
+            return StackJobOutcome(False, str(error), error.reason)
         case ProductError():
             base = image_outcome_of(error)
             return StackJobOutcome(False, base.message, base.reason)
@@ -394,11 +457,13 @@ class StackJobRegistry:
         run: Callable[[StackProgress], Awaitable[JobResult]],
         *,
         stack_kind: StackKind = "compose",
+        review: StackReview | None = None,
     ) -> str:
         """Start a job and return its id; TooManyStackJobs when a limit is reached.
 
         `run` receives the progress collector; its failure or cancellation is the job's outcome.
-        `stack_kind` tags the job with the kind of stack it works on.
+        `stack_kind` tags the job with the kind of stack it works on, and `review` with the page
+        it was confirmed on.
         It must be called inside a running event loop.
         """
         if self._closed:
@@ -407,7 +472,14 @@ class StackJobRegistry:
         self._require_room(owner)
         job_id = secrets.token_urlsafe(JOB_ID_BYTES)
         job = _Job(
-            job_id, kind, owner.user_id, environment_id, stack, self._clock(), stack_kind=stack_kind
+            job_id,
+            kind,
+            owner.user_id,
+            environment_id,
+            stack,
+            self._clock(),
+            stack_kind=stack_kind,
+            review=review,
         )
         self._jobs[job_id] = job
         job.task = asyncio.get_running_loop().create_task(
@@ -449,6 +521,7 @@ class StackJobRegistry:
             outcome=job.outcome,
             version=job.progress.version + job.state_version,
             stack_kind=job.stack_kind,
+            review=job.review,
         )
 
     def refuse_new(self) -> None:

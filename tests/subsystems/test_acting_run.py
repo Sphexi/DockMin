@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 
-from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, SelfProtected
+from app.auth.errors import (
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    SelfIdentityIncomplete,
+    SelfProtected,
+)
 from app.scheduler.model import RunFailed, RunResult, RunSkipped
 from app.scheduler.suppression import SuppressionRegistry
 from app.services.acting import AutomationAuthority
@@ -286,6 +292,23 @@ async def test_work_refused_for_dockmins_own_container_is_a_skip_not_a_failure(r
     assert status == "skipped"
     assert (result.outcome, result.attempted) == ("success", 0)
     assert detail(result)["self_protected"] == 1
+
+
+async def test_work_refused_while_dockmins_own_service_is_unknown_is_a_skip_that_says_so(
+    rig: Rig,
+) -> None:
+    async with rig.database.session() as db:
+        context = await run_context(rig, db)
+        built = tally()
+
+        status = await acted(
+            context,
+            Work(context, record=False, raises=SelfIdentityIncomplete.service()),
+            built=built,
+        )
+
+    assert status == "skipped"
+    assert detail(built.result(dry_run=False))["self_identity_incomplete"] == 1
 
 
 async def test_the_owner_is_asked_before_the_work_runs(rig: Rig) -> None:

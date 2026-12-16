@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Final, Literal
 
 from app.auth.errors import (
+    SELF_IDENTITY_INCOMPLETE_REASON,
     SELF_PROTECTED_REASON,
     PermissionDenied,
     ProductError,
@@ -197,6 +198,9 @@ class SwarmPass:
         if standing != "writable":
             record_unwritable(tally, explicit=host.explicit, name=member.name)
             return
+        if host.self_identity.swarm_unknown(host.environment_id):
+            tally.skip(SELF_IDENTITY_INCOMPLETE_REASON)
+            return
         if host.self_identity.protects_service(host.environment_id, member.service.id):
             tally.skip(SELF_PROTECTED_REASON)
             return
@@ -244,6 +248,9 @@ class SwarmPass:
         )
         if len(keys) != len(services) or not await permitted(context, key, *keys):
             host.unpermitted()
+            return
+        if host.self_identity.swarm_unknown(environment_id):
+            tally.skip(SELF_IDENTITY_INCOMPLETE_REASON)
             return
         if any(host.self_identity.protects_service(environment_id, s.id) for s in services):
             tally.skip(SELF_PROTECTED_REASON)
@@ -1090,9 +1097,7 @@ async def preview_swarm(
             ):
                 return TargetPreview((), 0)
             try:
-                namespace = await read_namespace(
-                    client, environment_id, poke, canonical_stack_key(row.name)
-                )
+                namespace = await read_namespace(client, environment_id, poke, row.name)
             except ObjectTooLarge:
                 return TargetPreview((row.name,), 0)
             count = 0

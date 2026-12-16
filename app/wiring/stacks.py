@@ -30,7 +30,7 @@ from app.services.stack_deploy import StackValidator
 from app.services.stack_git import StackGitService
 from app.services.stack_host_read import StackHostReader
 from app.services.stack_jobs import JobResult as StackJobResult
-from app.services.stack_jobs import StackJobKind, StackJobRegistry, StackProgress
+from app.services.stack_jobs import StackJobKind, StackJobRegistry, StackProgress, StackReview
 from app.services.stack_logs import StackLogService
 from app.services.stack_queries import StackQueryService
 from app.services.stacks import StackService
@@ -349,6 +349,7 @@ def start_stack_job(
     work: StackWork,
     *,
     stack_kind: StackKind = "compose",
+    review: StackReview | None = None,
 ) -> str:
     """Start a stack operation in the background and return the job id; TooManyStackJobs.
 
@@ -369,5 +370,5 @@ def start_stack_job(
             return await work(services, progress)
 
     return engine.stack_jobs.start(
-        kind, principal, environment_id, stack, run, stack_kind=stack_kind
+        kind, principal, environment_id, stack, run, stack_kind=stack_kind, review=review
     )

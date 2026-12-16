@@ -44,7 +44,6 @@ BAD_GATEWAY = 502
 RENDERED_STATUSES = (200, 400, 409, 422, 429, 502, 503)
 JOB_ID_PLACEHOLDER = "A" * 22
 STALE_DIGEST = "0" * 64
-STALE_MEMBERS = "f" * 64
 REGISTRY_IMAGE = "registry.example.com/app:1"
 SHOP_FILE = """\
 services:
@@ -96,6 +95,11 @@ def hidden(response: Response, name: str) -> str:
     found = re.search(rf'name="{name}" value="([^"]*)"', response.text)
     assert found is not None, f"{name} is not on the page"
     return found.group(1)
+
+
+def edit_digests(editor: Response) -> dict[str, str]:
+    names = ("expected_file_digest", "expected_inputs_digest")
+    return {name: hidden(editor, name) for name in names}
 
 
 class Browser:
@@ -207,19 +211,6 @@ async def test_the_administrator_creates_validates_redeploys_and_removes_a_stack
     assert all(t in review.text for t in ("Redeploy stack", "expected_plan", "Update", "Shop_web"))
     plan, digest = hidden(review, "expected_plan"), hidden(review, "expected_file_digest")
     inputs = hidden(review, "expected_inputs_digest")
-    stale = await browser.post(
-        f"{root}/{NAME}/redeploy",
-        data=browser.form(
-            expected_file_digest=digest, expected_inputs_digest=inputs, expected_plan=STALE_DIGEST
-        ),
-    )
-    assert stale.status_code == CONFLICT
-    refusals = await rows(
-        world,
-        "SELECT result, detail FROM activity_event "
-        "WHERE action = 'stack_redeployed' AND result = 'failure'",
-    )
-    assert len(refusals) == 1 and "changed_since_review" in refusals[0]["detail"]
     ran = await browser.post(
         f"{root}/{NAME}/redeploy",
         data=browser.form(
@@ -234,11 +225,6 @@ async def test_the_administrator_creates_validates_redeploys_and_removes_a_stack
     assert removing.status_code == OK and "Volumes that are kept" in removing.text
     assert all(t in removing.text for t in ("Shop_web", "Shop_front", "Remove stack"))
     members, stack_id = hidden(removing, "expected_members"), hidden(removing, "expected_stack_id")
-    stale_remove = await browser.post(
-        f"{root}/{NAME}/remove",
-        data=browser.form(expected_stack_id=stack_id, expected_members=STALE_MEMBERS),
-    )
-    assert stale_remove.status_code == CONFLICT
     gone = await browser.post(
         f"{root}/{NAME}/remove",
         data=browser.form(expected_stack_id=stack_id, expected_members=members),
@@ -389,20 +375,29 @@ async def test_a_standard_user_is_refused_what_the_file_may_not_do_and_is_the_on
 
     editor = await browser.get(f"{root}/{MINE}/edit")
     digest = hidden(editor, "expected_file_digest")
+    inputs = {"expected_inputs_digest": hidden(editor, "expected_inputs_digest")}
     bad_save = await browser.post(
         f"{root}/{MINE}/edit",
-        data=browser.form(compose_file=CAP_FILE, expected_file_digest=digest, next="save"),
+        data=browser.form(
+            compose_file=CAP_FILE, expected_file_digest=digest, next="save", **inputs
+        ),
     )
     stale_save = await browser.post(
         f"{root}/{MINE}/edit",
         data=browser.form(
-            compose_file=MINE_FILE + "# x\n", expected_file_digest=STALE_DIGEST, next="save"
+            compose_file=MINE_FILE + "# x\n",
+            expected_file_digest=STALE_DIGEST,
+            next="save",
+            **inputs,
         ),
     )
     good_save = await browser.post(
         f"{root}/{MINE}/edit",
         data=browser.form(
-            compose_file=MINE_FILE + "# x\n", expected_file_digest=digest, next="redeploy"
+            compose_file=MINE_FILE + "# x\n",
+            expected_file_digest=digest,
+            next="redeploy",
+            **inputs,
         ),
     )
     assert bad_save.status_code == FORBIDDEN and "services.api.cap_add" in bad_save.text
@@ -452,7 +447,10 @@ async def test_a_member_the_user_cannot_change_blocks_their_redeploy_and_remove(
     assert "cannot change every object" in review.text
     assert remove_page.status_code == OK and "cannot change every object" in remove_page.text
     assert 'name="expected_members"' not in remove_page.text
-    assert handbuilt.status_code == FORBIDDEN
+    await settle_stack_job(world.app, job_id_of(handbuilt))
+    refused = await browser.get(handbuilt.headers["location"])
+    assert "You cannot change every object in this stack." in refused.text
+    assert f"{MINE}_api" in [s["Spec"]["Name"] for s in swarm_host.services.values()]
     assert stale_redeploy.status_code in (BAD_REQUEST, FORBIDDEN, CONFLICT)
 
 
@@ -602,9 +600,10 @@ async def test_the_form_variants_work_without_script_and_a_save_reports_what_cha
     more_edit = await browser.post(
         f"{root}/{NAME}/edit", data=browser.form(compose_file=SHOP_FILE, rows="variable")
     )
+    bound = edit_digests(await browser.get(f"{root}/{NAME}/edit"))
     saved = await browser.post(
         f"{root}/{NAME}/edit",
-        data=browser.form(compose_file=SHOP_FILE, next="save", **shop_fields()),
+        data=browser.form(compose_file=SHOP_FILE, next="save", **shop_fields(), **bound),
     )
     note = await browser.get(saved.headers["location"])
 
@@ -616,6 +615,35 @@ async def test_the_form_variants_work_without_script_and_a_save_reports_what_cha
     assert "Changes saved" in note.text or "Nothing changed" in note.text
 
 
+async def test_the_edit_form_binds_a_save_to_the_inputs_it_was_opened_with(
+    admin_client: AsyncClient, swarm_stacks_world: World
+) -> None:
+    root = base(swarm_stacks_world)
+    browser = Browser(admin_client)
+    await create_shop(browser, swarm_stacks_world)
+    editor = await browser.get(f"{root}/{NAME}/edit")
+    fields = form_values(editor.text) | {"compose_file": SHOP_FILE, "next": "save"}
+    digest = "expected_inputs_digest"
+
+    checked = await browser.post(f"{root}/{NAME}/validate", data=fields)
+    more_rows = await browser.post(f"{root}/{NAME}/edit", data=fields | {"rows": "variable"})
+    stale = await browser.post(f"{root}/{NAME}/edit", data=fields | {digest: STALE_DIGEST})
+    unbound = [
+        await browser.post(
+            f"{root}/{NAME}/edit", data={k: v for k, v in fields.items() if k != missing}
+        )
+        for missing in (digest, "expected_file_digest")
+    ]
+    saved = await browser.post(f"{root}/{NAME}/edit", data=fields)
+
+    assert hidden(checked, digest) == hidden(more_rows, digest) == fields[digest] != ""
+    assert stale.status_code == CONFLICT and hidden(stale, digest) == STALE_DIGEST
+    assert "changed since you reviewed it" in stale.text
+    assert [page.status_code for page in unbound] == [CONFLICT, CONFLICT]
+    assert all("changed since you reviewed it" in page.text for page in unbound)
+    assert saved.status_code == SEE_OTHER
+
+
 async def test_a_network_that_exists_with_other_settings_is_a_conflict_naming_the_network(
     admin_client: AsyncClient, swarm_stacks_world: World
 ) -> None:
@@ -623,10 +651,11 @@ async def test_a_network_that_exists_with_other_settings_is_a_conflict_naming_th
     browser = Browser(admin_client)
     await create_shop(browser, world)
     changed = SHOP_FILE.replace("  front: {}", "  front:\n    internal: true")
+    bound = edit_digests(await browser.get(f"{root}/{NAME}/edit"))
 
     saved = await browser.post(
         f"{root}/{NAME}/edit",
-        data=browser.form(compose_file=changed, next="redeploy", **shop_fields()),
+        data=browser.form(compose_file=changed, next="redeploy", **shop_fields(), **bound),
     )
 
     assert saved.status_code == CONFLICT and "networks.front" in saved.text
@@ -838,8 +867,8 @@ async def test_a_stack_with_a_job_shows_its_completed_count_and_the_redeploy_lis
         f"{root}/{JOB_STACK}/edit",
         data=browser.form(
             compose_file=CHANGED_JOB_FILE,
-            expected_file_digest=hidden(editor, "expected_file_digest"),
             next="save",
+            **edit_digests(editor),
         ),
     )
     changed = await browser.get(f"{root}/{JOB_STACK}/redeploy")

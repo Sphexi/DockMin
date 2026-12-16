@@ -206,6 +206,10 @@ async def test_the_editor_shows_a_stored_secret_as_set_and_keeps_it_when_left_em
         assert form_values(page.text)[digest] == fields[digest] != ""
     stale = await seen.post(f"{base}/{NAME}/edit", data=edited | {digest: "0" * 64})
     assert "changed since you reviewed it" in stale.text
+    unbound = await seen.post(
+        f"{base}/{NAME}/edit", data={k: v for k, v in edited.items() if k != digest}
+    )
+    assert "changed since you reviewed it" in unbound.text
     saved = await seen.post(f"{base}/{NAME}/edit", data=edited)
     after_save = await seen.get(location(saved))
     variables = await seen.get(f"{base}/{NAME}", params={"tab": "variables"})

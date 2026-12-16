@@ -28,19 +28,35 @@ Administrators only. Every other role is refused on every instance page.
 | 1. Read `/proc` | `/proc/self/mountinfo` first: the container id that the mounts of `/etc/hostname`, `/etc/hosts` and `/etc/resolv.conf` agree on. Failing that, `/proc/self/cgroup`: the single 64-digit id its paths name |
 | 2. No id | The process is not containerised. Nothing is protected and dockmin cannot restart itself |
 | 3. Ask every environment | Each environment is asked about that id. An environment is a home of dockmin when its Engine reports a container with exactly that id and the container's host name is the process's host name |
-| 4. Swarm environments | A Swarm environment whose Engine does not hold the container is asked for its running tasks. A task with exactly that container id stands in for it and supplies the Swarm service and node. The host name is not compared |
+| 4. Swarm environments | A Swarm environment whose Engine does not hold the container is asked for its running tasks. The task with exactly that container id supplies the Swarm service and node ([Task search](#task-search)) |
 | 5. Record | For each home: the container's name, the named volumes it mounts, its Compose project, its Swarm service, its Swarm node and the host paths it mounts |
 
 | When | Look |
 |---|---|
 | Start | Before the scheduler starts. Logged as `self_identity_resolved` with `source`, `verified_environments`, `restartable` and `unreadable_environments` |
-| An environment is created, deleted or tested, or its connection is changed | A new look is requested |
+| An environment is created, deleted or tested | A new look is requested |
+| An environment's connection is changed | What was read of it is dropped at once, and a new look is requested |
+| A status refresh finds that a host became, or is no longer, a Swarm manager | A new look is requested |
+| A status refresh finds that a host answers again, and it has not been read | A new look is requested, at most once a minute for each environment |
 
 - An environment that cannot be read while looking keeps its earlier result when there was one. With none, it is listed on the Instance page, and dockmin looks again after 5 s, doubling the wait up to 5 minutes, until every environment has answered.
-- Until then the protection of volumes, Compose projects, Swarm services and nodes may be incomplete there. The protection of the container's id is not.
+- An environment never read at its present address counts every Swarm service, Swarm stack and node there as protected ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)), and the mounts of dockmin's container there as unknown. The protection of volumes and Compose projects may be incomplete. The protection of the container's id is not.
+- A Swarm manager read once stays known while it does not answer at the same address, or while the environments cannot be listed. The mounts count as unknown until it answers.
+- A Swarm environment whose manager does not answer for its tasks counts as not read, unless the host holding the container says it is no Swarm task.
 - The restart is sent through the first home reached over the local Docker socket. A home over TLS is never used.
 
 What is protected: [Containers](Usage-Containers#dockmins-own-container), [Volumes](Usage-Volumes#dockmins-volumes), [Stacks](Usage-Stacks), [Swarm](Usage-Swarm), [Security](Reference-Security#dockmins-own-container).
+
+### Task search
+
+| Case | Asked |
+|---|---|
+| The host holding the container says it is no Swarm task | Nothing. No manager runs it |
+| That host names the container's task | That one task, from the next look |
+| Neither | The running tasks in one list. When it exceeds 16 MiB or takes over 20 s, one list for each node. When a node's list does, one for each service on that node |
+
+- The look at start takes at most 8 s for each environment. A search it cuts short is repeated in the background with up to 5 minutes. A requested look interrupts it.
+- A task that is assigned, starting or running and has reported no container leaves the environment not read. Only such tasks of the first complete search count, for 120 s: dockmin's container already runs, so its task is among them and reports soon.
 
 ## Restart dockmin
 

@@ -99,6 +99,7 @@ dockmin's own container, its Compose project or Swarm namespace with every membe
 |---|---|
 | `Some containers or services could not be read, so an image in use may be missing.` | A container's configured image or the Swarm services could not be read |
 | `The Swarm services, configs and secrets of this host could not be read, so they are not listed.` | Those lists could not be read |
+| `dockmin cannot yet tell which Swarm service of this host it runs as, so the Swarm services and the members of Swarm stacks are not listed. Run this review again shortly.` | [dockmin's own service is unknown](Usage-Swarm-Services#while-dockmins-own-service-is-unknown). Its Swarm stacks are listed and cannot be adopted |
 
 ## Ownership
 

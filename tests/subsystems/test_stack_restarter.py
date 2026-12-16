@@ -11,6 +11,7 @@ import pytest
 from app.auth.errors import ValidationFailed
 from app.config import Settings
 from app.db.repositories.resource_control import canonical_stack_key
+from app.self_identity import SelfIdentity
 from app.services.access import ResourceKey
 from app.services.activity import ActivityRecorder, UserActor
 from app.services.object_locks import LockHolder, ObjectKey
@@ -22,7 +23,7 @@ from tests.automation_support import STACK_RESTARTER, Subject, counts, detail_of
 from tests.docker_engine.fake_engine import Refuse, json_reply
 from tests.docker_engine.swarm_engine import plain_spec
 from tests.environment_passes import passed
-from tests.self_support import Held, home_identity
+from tests.self_support import INCOMPLETE_IDENTITIES, Held, home_identity
 from tests.stack_support import Rig, project_box, read_records, seed_stack_row
 from tests.swarm_stack_support import StackDaemon, namespaced_service, seed_swarm_stack
 
@@ -916,6 +917,26 @@ async def test_a_swarm_stack_holding_dockmins_service_is_skipped_as_self_protect
     assert update_calls(subject) == [] and subject.subsystem_events() == []
 
 
+@pytest.mark.parametrize(
+    "identity", INCOMPLETE_IDENTITIES.values(), ids=INCOMPLETE_IDENTITIES.keys()
+)
+@pytest.mark.parametrize("selector", [service("shop_web"), stack(SWARM_STACK)])
+async def test_no_swarm_target_is_restarted_while_dockmins_own_service_is_unknown(
+    swarm_stack_rig: Rig, settings: Settings, selector: dict[str, Any], identity: SelfIdentity
+) -> None:
+    subject = Subject(
+        swarm_stack_rig, settings, lambda deps: StackRestarter(deps, self_identity=Held(identity))
+    )
+    await seed_swarm_shop(subject)
+    _, job = await subject.rule(selector)
+
+    result = await subject.run(job)
+
+    assert (result.outcome, result.attempted) == ("success", 0)
+    assert counts(result)["self_identity_incomplete"] == 1
+    assert update_calls(subject) == [] and subject.subsystem_events() == []
+
+
 async def test_a_swarm_stack_member_a_user_just_acted_on_suppresses_the_run(
     swarm_restarter: Subject,
 ) -> None:
@@ -1110,7 +1131,7 @@ async def test_a_run_over_three_compose_stacks_lists_the_host_once(
     assert host_lists(restarter) - before == 1
 
 
-async def test_a_run_over_three_swarm_stacks_reads_the_namespaces_once(
+async def test_a_run_over_three_swarm_stacks_reads_the_services_once_and_no_config(
     swarm_restarter: Subject,
 ) -> None:
     for name in ("app-one", "app-two", "app-three"):
@@ -1123,7 +1144,7 @@ async def test_a_run_over_three_swarm_stacks_reads_the_namespaces_once(
 
     after = [host_lists(swarm_restarter, path) for path in ("/services", "/configs")]
     assert counts(result)["would_restart_count"] == 3
-    assert [new - old for new, old in zip(after, before, strict=True)] == [1, 1]
+    assert [new - old for new, old in zip(after, before, strict=True)] == [1, 0]
 
 
 def joining_late(restarter: Subject, monkeypatch: pytest.MonkeyPatch, *, acted_on: bool) -> None:

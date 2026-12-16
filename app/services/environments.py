@@ -7,6 +7,7 @@ import stat
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Final, Literal, get_args
 
@@ -411,8 +412,10 @@ class EnvironmentService:
         history: HistoryDetacher,
         after_delete: Callable[[], Awaitable[object]] | None = None,
         connections_changed: Callable[[], None] | None = None,
+        connection_replaced: Callable[[int], None] | None = None,
     ) -> None:
         self._connections_changed = connections_changed
+        self._connection_replaced = connection_replaced
         self._db = db
         self._environments = environments
         self._dashboard = dashboard
@@ -693,6 +696,7 @@ class EnvironmentService:
                     await self._environments.rename(environment_id, name)
                     audit.detail.update(previous_name=current.name, name=name)
                 if connection_changed and record is not None:
+                    self._announce_replacement(environment_id)
                     await self._environments.replace_connection(
                         environment_id,
                         connection_kind=parsed.kind,
@@ -1023,6 +1027,15 @@ class EnvironmentService:
             if not removed:
                 raise ValidationFailed({"grantee": "That grant does not exist."})
             current_audit().detail.update(grantee_type=grantee.kind, grantee=grantee.name)
+
+    def _announce_replacement(self, environment_id: int) -> None:
+        """Announce the new connection before the open transaction commits, and again as it does.
+
+        A reader that lists the environments in between still finds the old connection.
+        """
+        if self._connection_replaced is not None:
+            self._connection_replaced(environment_id)
+            self._db.on_this_commit(partial(self._connection_replaced, environment_id))
 
     def _announce_connection_change(self) -> None:
         if self._connections_changed is not None:

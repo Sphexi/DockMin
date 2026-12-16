@@ -47,6 +47,7 @@ _REASONS: Final[Mapping[str, str]] = {
     "conflict": "its state did not allow it",
     "verification_failed": "the new container did not pass its checks",
     "shutting_down": "dockmin was shutting down",
+    "self_identity_incomplete": "dockmin could not yet tell whether it was its own",
 }
 
 _VERIFY_FAILURES: Final[Mapping[str, str]] = {

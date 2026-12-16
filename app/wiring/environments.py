@@ -60,6 +60,7 @@ def build_environment_services(
     authoriser: Authoriser,
     activity: ActivityRecorder,
     connections_changed: Callable[[], None] | None = None,
+    connection_replaced: Callable[[int], None] | None = None,
 ) -> EnvironmentServices:
     """Wire the environment services for one request around the request's authoriser."""
     clock = runtime.clock
@@ -91,6 +92,7 @@ def build_environment_services(
         stale_after=engine.stale_after,
         history=build_history_detacher(db, clock, engine),
         connections_changed=connections_changed,
+        connection_replaced=connection_replaced,
         after_delete=(
             None
             if engine.compose is None
@@ -132,6 +134,29 @@ def connections_changed_of(state: AppRuntime) -> Callable[[], None]:
     return changed
 
 
+def environment_recovered_of(state: AppRuntime) -> Callable[[int], None]:
+    """Return a callback that has an environment that answers again read, if it is still unread."""
+
+    def recovered(environment_id: int) -> None:
+        resolver = state.self_identity_resolver
+        if resolver is not None:
+            resolver.recovered(environment_id)
+
+    return recovered
+
+
+def connection_replaced_of(state: AppRuntime) -> Callable[[int], None]:
+    """Return a callback that drops what was read of an environment, then resolves again."""
+
+    def replaced(environment_id: int) -> None:
+        resolver = state.self_identity_resolver
+        if resolver is not None:
+            resolver.forget(environment_id)
+            resolver.request()
+
+    return replaced
+
+
 def environment_deletion_host(state: AppRuntime) -> DeletionHost:
     """Return where environment deletions run."""
     engine = state.require_engine()
@@ -146,6 +171,7 @@ def environment_deletion_host(state: AppRuntime) -> DeletionHost:
                 own.access.authoriser,
                 own.activity,
                 connections_changed_of(state),
+                connection_replaced_of(state),
             )
             yield services.environments
 

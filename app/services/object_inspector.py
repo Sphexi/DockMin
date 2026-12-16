@@ -171,7 +171,11 @@ class HostClients:
 
 
 class EngineObjectInspector:
-    """Reads container, volume, network and Swarm object documents, remembered per request."""
+    """Reads container, volume, network and Swarm object documents, remembered per request.
+
+    A read looks the host's client up in the database. A read given its `client` uses no database,
+    so several such reads may run at once.
+    """
 
     def __init__(self, hosts: HostClients, *, poke: Callable[[int], None] | None = None) -> None:
         self._hosts = hosts
@@ -261,7 +265,13 @@ class EngineObjectInspector:
         self._volumes[key] = inspected
         return inspected
 
-    async def network(self, environment_id: EnvironmentPass, network_id: str) -> Network:
+    async def network(
+        self,
+        environment_id: EnvironmentPass,
+        network_id: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> Network:
         """Return the network with this full id, from this request's memo after the first call.
 
         ResourceNotFound when the id is not 64 hex digits or 25 base-36 characters, the Engine has
@@ -274,14 +284,20 @@ class EngineObjectInspector:
         held = self._networks.get(key)
         if held is not None:
             return held
-        client = await self._hosts.client(environment_id)
+        client = client or await self._hosts.client(environment_id)
         inspected = await _read_object(client.networks.inspect(network_id))
         if inspected.id != network_id:
             raise ResourceNotFound("not found")
         self._networks[key] = inspected
         return inspected
 
-    async def network_named(self, environment_id: EnvironmentPass, name: str) -> Network:
+    async def network_named(
+        self,
+        environment_id: EnvironmentPass,
+        name: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> Network:
         """Return the network called `name`; the result is also remembered under its id.
 
         ResourceNotFound when the name is not a valid network name, no single network has it,
@@ -293,8 +309,8 @@ class EngineObjectInspector:
         key = (environment_id, name)
         known = self._network_ids.get(key)
         if known is not None:
-            return await self.network(environment_id, known)
-        client = await self._hosts.client(environment_id)
+            return await self.network(environment_id, known, client=client)
+        client = client or await self._hosts.client(environment_id)
         inspected = await _read_object(client.networks.inspect(name), ambiguous_is_absent=True)
         if inspected.name != name or NETWORK_ID.fullmatch(inspected.id) is None:
             raise ResourceNotFound("not found")
@@ -346,7 +362,13 @@ class EngineObjectInspector:
         self._service_documents[key] = document
         return document
 
-    async def config(self, environment_id: EnvironmentPass, config_id: str) -> ConfigDocument:
+    async def config(
+        self,
+        environment_id: EnvironmentPass,
+        config_id: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> ConfigDocument:
         """Return the config with this id and its data, from this request's memo.
 
         ResourceNotFound when the id is not 25 base-36 characters, the Engine has no such config,
@@ -359,7 +381,7 @@ class EngineObjectInspector:
         held = self._configs.get(key)
         if held is not None:
             return held
-        client = await self._hosts.client(environment_id)
+        client = client or await self._hosts.client(environment_id)
         document = await _read_object(
             client.swarm_configs.inspect(config_id), swarm=(environment_id, self._poke)
         )
@@ -368,7 +390,13 @@ class EngineObjectInspector:
         self._configs[key] = document
         return document
 
-    async def secret(self, environment_id: EnvironmentPass, secret_id: str) -> SwarmSecret:
+    async def secret(
+        self,
+        environment_id: EnvironmentPass,
+        secret_id: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> SwarmSecret:
         """Return the secret with this id; it never carries a value.
 
         Same refusals as `config`.
@@ -379,7 +407,7 @@ class EngineObjectInspector:
         held = self._secrets.get(key)
         if held is not None:
             return held
-        client = await self._hosts.client(environment_id)
+        client = client or await self._hosts.client(environment_id)
         inspected = await _read_object(
             client.swarm_secrets.inspect(secret_id), swarm=(environment_id, self._poke)
         )
@@ -388,7 +416,13 @@ class EngineObjectInspector:
         self._secrets[key] = inspected
         return inspected
 
-    async def config_named(self, environment_id: EnvironmentPass, name: str) -> ConfigDocument:
+    async def config_named(
+        self,
+        environment_id: EnvironmentPass,
+        name: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> ConfigDocument:
         """Return the config called `name`; the result is also remembered under its id.
 
         ResourceNotFound when the name is not a valid config name, no single config has it, the
@@ -400,8 +434,8 @@ class EngineObjectInspector:
         key = (environment_id, name)
         known = self._config_ids.get(key)
         if known is not None:
-            return await self.config(environment_id, known)
-        client = await self._hosts.client(environment_id)
+            return await self.config(environment_id, known, client=client)
+        client = client or await self._hosts.client(environment_id)
         document = await _read_object(
             client.swarm_configs.inspect(name),
             ambiguous_is_absent=True,
@@ -413,7 +447,13 @@ class EngineObjectInspector:
         self._config_ids[key] = document.config.id
         return document
 
-    async def secret_named(self, environment_id: EnvironmentPass, name: str) -> SwarmSecret:
+    async def secret_named(
+        self,
+        environment_id: EnvironmentPass,
+        name: str,
+        *,
+        client: EngineClient | None = None,
+    ) -> SwarmSecret:
         """Return the secret called `name`; the result is also remembered under its id.
 
         Same refusals as `config_named`.
@@ -423,8 +463,8 @@ class EngineObjectInspector:
         key = (environment_id, name)
         known = self._secret_ids.get(key)
         if known is not None:
-            return await self.secret(environment_id, known)
-        client = await self._hosts.client(environment_id)
+            return await self.secret(environment_id, known, client=client)
+        client = client or await self._hosts.client(environment_id)
         inspected = await _read_object(
             client.swarm_secrets.inspect(name),
             ambiguous_is_absent=True,

@@ -94,6 +94,7 @@ class ReasonCode(StrEnum):
     RUNNING = "running"
     SECRET_IN_CONFIG = "secret_in_config"
     SECRETS_UNREADABLE = "secrets_unreadable"
+    SELF_IDENTITY_INCOMPLETE = "self_identity_incomplete"
     SELF_PROTECTED = "self_protected"
     SERVICE_NAME_INVALID = "service_name_invalid"
     SUBSYSTEM_DISABLED = "subsystem_disabled"

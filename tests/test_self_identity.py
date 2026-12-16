@@ -29,6 +29,7 @@ REMOTE = EnvironmentRef(2, "tcp_tls")
 SWARM_REMOTE = EnvironmentRef(3, "tcp_tls", is_swarm=True)
 SERVICE_ID = "s" * 25
 NODE_ID = "n" * 25
+TASK_ID = "t" * 25
 HOST_FILES = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
 FIRST_RETRY_SECONDS = 5.0
 RETRY_CEILING_SECONDS = 300.0
@@ -167,6 +168,10 @@ class TestProtection:
             swarm_service={1: SERVICE_ID},
             swarm_node={1: NODE_ID},
             restartable_via=1,
+            read={
+                1: EnvironmentRef(1, "unix_socket", is_swarm=True),
+                2: EnvironmentRef(2, "tcp_tls", is_swarm=True),
+            },
         )
 
     def test_the_container_id_is_protected_in_every_environment(
@@ -240,6 +245,8 @@ class ScriptedProbe:
         self.refs = list(refs)
         self.answers: dict[int, ContainerFacts | Exception | None] = {}
         self.listing_error: Exception | None = None
+        self.tasks: dict[int, ContainerFacts | Exception | asyncio.Event | None] = {}
+        self.searches: list[tuple[int, str | None]] = []
 
     async def environments(self) -> Sequence[EnvironmentRef]:
         if self.listing_error is not None:
@@ -248,6 +255,18 @@ class ScriptedProbe:
 
     async def inspect(self, ref: EnvironmentRef, container_id: str) -> ContainerFacts | None:
         answer = self.answers.get(ref.environment_id)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def find_task(
+        self, ref: EnvironmentRef, container_id: str, task_id: str | None
+    ) -> ContainerFacts | None:
+        self.searches.append((ref.environment_id, task_id))
+        answer = self.tasks.get(ref.environment_id)
+        if isinstance(answer, asyncio.Event):
+            await answer.wait()
+            return None
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -282,6 +301,7 @@ def facts(
     swarm_service_id: str | None = None,
     swarm_node_id: str | None = None,
     mount_sources: frozenset[str] = frozenset(),
+    swarm_task_id: str | None = None,
 ) -> ContainerFacts:
     return ContainerFacts(
         container_id,
@@ -292,6 +312,7 @@ def facts(
         swarm_service_id,
         swarm_node_id,
         mount_sources,
+        swarm_task_id=swarm_task_id,
     )
 
 
@@ -310,6 +331,12 @@ async def until(condition: Callable[[], bool]) -> None:
     raise AssertionError("the condition never held")
 
 
+async def idle() -> None:
+    """Let every task that is ready run until it waits."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
 class BrokenProc:
     """A /proc reader that fails until it is repaired."""
 
@@ -326,7 +353,14 @@ class BrokenProc:
 
 
 class Harness:
-    def __init__(self, probe: ScriptedProbe, sleeper: Sleeper) -> None:
+    def __init__(
+        self,
+        probe: ScriptedProbe,
+        sleeper: Sleeper,
+        *,
+        timeout: float = 8.0,
+        now: Callable[[], float] = lambda: 0.0,
+    ) -> None:
         self.probe = probe
         self.sleeper = sleeper
         self.published: list[SelfIdentity] = []
@@ -335,7 +369,9 @@ class Harness:
             publish=self.published.append,
             read=reader(container_mounts(CONTAINER)),
             hostname=lambda: HOSTNAME,
+            timeout=timeout,
             sleep=sleeper,
+            now=now,
         )
 
     async def settled(self, sleeps: int) -> None:
@@ -521,6 +557,20 @@ class TestUnreadableEnvironments:
         assert identity.restartable_via == 1
         assert not identity.incomplete
 
+    async def test_a_home_that_becomes_unreadable_still_tells_its_own_service_from_another(
+        self, harness: Harness, probe: ScriptedProbe
+    ) -> None:
+        probe.refs = [replace(LOCAL, is_swarm=True)]
+        probe.answers = {1: facts(swarm_service_id=SERVICE_ID, swarm_node_id=NODE_ID)}
+        await harness.resolver.resolve()
+        probe.answers = {1: OSError("down")}
+
+        identity = await harness.resolver.resolve()
+
+        assert not identity.swarm_unknown(1)
+        assert identity.protects_service(1, SERVICE_ID)
+        assert not identity.protects_service(1, "another-service")
+
     async def test_a_failed_listing_keeps_the_earlier_homes_and_marks_the_listing_failed(
         self, harness: Harness, probe: ScriptedProbe
     ) -> None:
@@ -544,6 +594,239 @@ class TestUnreadableEnvironments:
         assert identity.container_id == CONTAINER
         assert identity.verified == ()
         assert identity.listing_failed
+
+
+class TestSwarmRecord:
+    @pytest.fixture
+    def probe(self) -> ScriptedProbe:
+        return ScriptedProbe([SWARM_REMOTE])
+
+    @staticmethod
+    def stop_answering(probe: ScriptedProbe) -> None:
+        probe.answers = {3: OSError("down")}
+
+    @staticmethod
+    def stop_listing(probe: ScriptedProbe) -> None:
+        probe.listing_error = OSError("database locked")
+
+    @pytest.mark.parametrize("fail", [stop_answering, stop_listing])
+    async def test_a_manager_read_before_stays_known_through_a_failure_at_the_same_address(
+        self, harness: Harness, probe: ScriptedProbe, fail: Callable[[ScriptedProbe], None]
+    ) -> None:
+        await harness.resolver.resolve()
+        fail(probe)
+
+        identity = await harness.resolver.resolve()
+
+        assert not identity.swarm_unknown(3)
+        assert identity.mounts_unknown(3)
+        assert identity.incomplete
+
+    @pytest.mark.parametrize(
+        "moved",
+        [
+            replace(SWARM_REMOTE, address="tcp://elsewhere:2376"),
+            replace(SWARM_REMOTE, connection_kind="unix_socket"),
+        ],
+        ids=["address", "kind"],
+    )
+    @pytest.mark.parametrize("answer", [None, facts(swarm_service_id=SERVICE_ID)])
+    async def test_a_manager_that_fails_at_a_new_address_is_unknown_and_asked_again(
+        self,
+        harness: Harness,
+        probe: ScriptedProbe,
+        moved: EnvironmentRef,
+        answer: ContainerFacts | None,
+    ) -> None:
+        probe.answers = {3: answer}
+        await harness.resolver.resolve()
+        probe.refs = [moved]
+        self.stop_answering(probe)
+
+        identity = await harness.resolver.resolve()
+
+        assert identity.swarm_unknown(3)
+        assert identity.unreadable == (3,)
+
+    async def test_an_environment_that_became_a_manager_is_unknown_until_read_as_one(
+        self, harness: Harness, probe: ScriptedProbe
+    ) -> None:
+        probe.refs = [replace(SWARM_REMOTE, is_swarm=False)]
+        probe.answers = {3: facts()}
+        before = await harness.resolver.resolve()
+        probe.refs = [SWARM_REMOTE]
+        self.stop_answering(probe)
+        failed = await harness.resolver.resolve()
+        probe.answers = {3: facts()}
+
+        after = await harness.resolver.resolve()
+
+        assert before.swarm_unknown(3)
+        assert failed.swarm_unknown(3) and failed.incomplete
+        assert not after.swarm_unknown(3)
+
+    async def test_a_replaced_connection_is_unknown_at_once_and_known_after_the_next_look(
+        self, harness: Harness
+    ) -> None:
+        await harness.resolver.resolve()
+
+        harness.resolver.forget(3)
+        forgotten = harness.published[-1]
+        after = await harness.resolver.resolve()
+
+        assert forgotten.swarm_unknown(3) and forgotten.mounts_unknown(3)
+        assert not after.swarm_unknown(3)
+
+    async def test_a_look_in_flight_when_the_connection_is_replaced_does_not_restore_the_record(
+        self, harness: Harness, probe: ScriptedProbe, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def replaced_meanwhile(
+            ref: EnvironmentRef, container_id: str
+        ) -> ContainerFacts | None:
+            harness.resolver.forget(ref.environment_id)
+            return None
+
+        monkeypatch.setattr(probe, "inspect", replaced_meanwhile)
+
+        identity = await harness.resolver.resolve()
+
+        assert identity.swarm_unknown(3)
+        assert identity.incomplete
+
+    async def test_an_environment_added_after_the_last_look_is_unknown(
+        self, harness: Harness
+    ) -> None:
+        identity = await harness.resolver.resolve()
+
+        assert identity.swarm_unknown(4)
+        assert identity.mounts_unknown(4)
+
+
+class TestTaskSearch:
+    @pytest.fixture
+    def probe(self) -> ScriptedProbe:
+        return ScriptedProbe([LOCAL, SWARM_REMOTE])
+
+    async def test_a_container_its_host_knows_as_no_task_settles_a_manager_that_cannot_answer(
+        self, harness: Harness, probe: ScriptedProbe
+    ) -> None:
+        probe.answers = {1: facts(swarm_task_id="")}
+        probe.tasks = {3: OSError("tasks unreadable")}
+
+        identity = await harness.resolver.resolve()
+
+        assert not identity.swarm_unknown(3)
+        assert not identity.is_home(3) and not identity.incomplete
+
+    async def test_a_manager_that_did_not_answer_for_the_container_itself_stays_unknown(
+        self, harness: Harness, probe: ScriptedProbe
+    ) -> None:
+        probe.answers = {1: facts(swarm_task_id=""), 3: OSError("down")}
+
+        identity = await harness.resolver.resolve()
+
+        assert identity.swarm_unknown(3) and identity.unreadable == (3,)
+
+    async def test_the_task_its_host_names_is_what_a_manager_is_asked_about_at_the_next_look(
+        self, harness: Harness, probe: ScriptedProbe
+    ) -> None:
+        own = facts(swarm_service_id=SERVICE_ID, swarm_node_id=NODE_ID, swarm_task_id=TASK_ID)
+        probe.answers = {1: own}
+        probe.tasks = {3: OSError("tasks unreadable")}
+        first = await harness.resolver.resolve()
+        probe.tasks = {3: replace(own, hostname=None, swarm_task_id=None)}
+
+        second = await harness.resolver.resolve()
+
+        assert first.swarm_unknown(3)
+        assert probe.searches == [(3, None), (3, TASK_ID)]
+        assert second.protects_service(3, SERVICE_ID) and second.protects_node(3, NODE_ID)
+        assert not second.swarm_unknown(3)
+
+    async def test_a_search_cut_short_at_start_is_finished_by_the_background_retry(
+        self, probe: ScriptedProbe, sleeper: Sleeper
+    ) -> None:
+        answered = asyncio.Event()
+        harness = Harness(probe, sleeper, timeout=0)
+        probe.refs = [SWARM_REMOTE]
+        probe.tasks = {3: answered}
+        started = await harness.resolver.resolve()
+
+        harness.resolver.watch()
+        await until(lambda: len(harness.published) == 2 and len(probe.searches) == 3)
+        answered.set()
+        await harness.settled(sleeps=1)
+
+        assert started.swarm_unknown(3)
+        assert sleeper.delays == [FIRST_RETRY_SECONDS]
+        assert not harness.resolver.current.swarm_unknown(3)
+
+    async def test_a_request_abandons_a_long_search_and_looks_again_at_once(
+        self, probe: ScriptedProbe, sleeper: Sleeper
+    ) -> None:
+        harness = Harness(probe, sleeper, timeout=0)
+        probe.refs = [SWARM_REMOTE]
+        probe.tasks = {3: asyncio.Event()}
+        harness.resolver.request()
+        await until(lambda: len(probe.searches) == 2)
+        probe.refs = []
+
+        harness.resolver.request()
+        await harness.settled(sleeps=0)
+
+        assert sleeper.delays == []
+        assert harness.resolver.current.read == {}
+
+
+class TestRecovery:
+    async def test_an_unread_environment_that_answers_again_is_read_without_waiting_out_the_retry(
+        self, probe: ScriptedProbe
+    ) -> None:
+        sleeper = Sleeper(block=True)
+        harness = Harness(probe, sleeper)
+        probe.refs = [SWARM_REMOTE]
+        probe.answers = {3: OSError("down")}
+        harness.resolver.request()
+        await sleeper.entered.wait()
+        probe.answers = {}
+
+        harness.resolver.recovered(3)
+        await harness.settled(sleeps=1)
+
+        assert not harness.resolver.current.swarm_unknown(3)
+
+    async def test_an_environment_already_read_is_not_read_again_when_it_recovers(
+        self, harness: Harness
+    ) -> None:
+        await harness.resolver.resolve()
+
+        harness.resolver.recovered(1)
+
+        assert other_tasks() == []
+
+    async def test_a_host_that_comes_and_goes_asks_for_one_look_a_minute(
+        self, probe: ScriptedProbe
+    ) -> None:
+        clock = [0.0]
+        sleeper = Sleeper(block=True)
+        harness = Harness(probe, sleeper, now=lambda: clock[0])
+        probe.answers = {2: OSError("down")}
+        await harness.resolver.resolve()
+        harness.resolver.recovered(2)
+        await until(lambda: len(sleeper.delays) == 1)
+        looks = len(harness.published)
+
+        clock[0] = 59.0
+        harness.resolver.recovered(2)
+        await idle()
+        within = len(harness.published)
+        clock[0] = 60.0
+        harness.resolver.recovered(2)
+        await until(lambda: len(sleeper.delays) == 2)
+
+        assert within == looks
+        assert len(harness.published) == looks + 1
+        await harness.resolver.aclose()
 
 
 class TestBackgroundRetry:
@@ -654,6 +937,11 @@ class TestBackgroundRetry:
 
 
 HOME = HomeEnvironment(1, "unix_socket", "dockmin")
+READ = {
+    1: EnvironmentRef(1, "unix_socket", is_swarm=True),
+    2: EnvironmentRef(2, "tcp_tls", is_swarm=True),
+}
+AS_STANDALONE = {1: EnvironmentRef(1, "unix_socket")}
 
 
 @pytest.mark.parametrize(
@@ -662,12 +950,18 @@ HOME = HomeEnvironment(1, "unix_socket", "dockmin")
         (SelfIdentity(), 1, False),
         (SelfIdentity(container_id=CONTAINER, listing_failed=True), 1, True),
         (SelfIdentity(container_id=CONTAINER, unreadable=(1,)), 1, True),
-        (SelfIdentity(container_id=CONTAINER, unreadable=(1,)), 2, False),
-        (SelfIdentity(container_id=CONTAINER, verified=(HOME,)), 1, True),
-        (SelfIdentity(container_id=CONTAINER, verified=(HOME,)), 2, False),
+        (SelfIdentity(container_id=CONTAINER, unreadable=(1,), read=READ), 1, True),
+        (SelfIdentity(container_id=CONTAINER, listing_failed=True, read=READ), 2, True),
+        (SelfIdentity(container_id=CONTAINER, unreadable=(1,), read=READ), 2, False),
+        (SelfIdentity(container_id=CONTAINER, verified=(HOME,), read=READ), 1, True),
+        (SelfIdentity(container_id=CONTAINER, verified=(HOME,), read=READ), 2, False),
+        (SelfIdentity(container_id=CONTAINER), 2, True),
         (
             SelfIdentity(
-                container_id=CONTAINER, verified=(HOME,), mount_sources={1: frozenset({"/srv"})}
+                container_id=CONTAINER,
+                verified=(HOME,),
+                mount_sources={1: frozenset({"/srv"})},
+                read=READ,
             ),
             1,
             False,
@@ -680,6 +974,50 @@ def test_the_mounts_are_unknown_only_where_the_identity_cannot_say_what_the_cont
     assert identity.mounts_unknown(environment_id) is unknown
 
 
+@pytest.mark.parametrize(
+    ("identity", "environment_id", "unknown"),
+    [
+        pytest.param(SelfIdentity(), 1, False, id="not-containerised"),
+        pytest.param(SelfIdentity(container_id=CONTAINER), 1, True, id="never-read"),
+        pytest.param(
+            SelfIdentity(container_id=CONTAINER, read=AS_STANDALONE), 1, True, id="not-as-a-manager"
+        ),
+        pytest.param(SelfIdentity(container_id=CONTAINER, read=READ), 1, False, id="read"),
+        pytest.param(
+            SelfIdentity(container_id=CONTAINER, read=READ, unreadable=(1,)),
+            1,
+            False,
+            id="read-earlier-and-silent-since",
+        ),
+        pytest.param(
+            SelfIdentity(container_id=CONTAINER, read=READ, listing_failed=True),
+            1,
+            False,
+            id="read-earlier-and-not-listed-since",
+        ),
+        pytest.param(
+            SelfIdentity(container_id=CONTAINER, read=READ, swarm_node={1: NODE_ID}),
+            1,
+            True,
+            id="task-without-a-service",
+        ),
+        pytest.param(
+            SelfIdentity(container_id=CONTAINER, read=READ, swarm_service={1: SERVICE_ID}),
+            1,
+            True,
+            id="task-without-a-node",
+        ),
+    ],
+)
+def test_every_swarm_target_is_protected_exactly_while_the_own_service_and_node_are_unknown(
+    identity: SelfIdentity, environment_id: int, unknown: bool
+) -> None:
+    assert identity.swarm_unknown(environment_id) is unknown
+    assert identity.protects_service(environment_id, "another-service") is unknown
+    assert identity.protects_node(environment_id, "another-node") is unknown
+    assert not identity.protects_stack(environment_id, "another-project")
+
+
 DATA_SOURCE = "/srv/dockmin-data"
 
 
@@ -688,6 +1026,7 @@ def data_identity() -> SelfIdentity:
         container_id=CONTAINER,
         verified=(HOME,),
         mount_sources={1: frozenset({DATA_SOURCE, "/srv//other/./mount"})},
+        read=READ,
     )
 
 

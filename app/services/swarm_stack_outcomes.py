@@ -13,7 +13,6 @@ from app.services.access import (
     is_canonical_id,
 )
 from app.services.object_locks import ObjectKey
-from app.services.swarm_common import PinnedImage
 from app.services.swarm_stack_plan import (
     PlanLine,
 )
@@ -24,7 +23,6 @@ __all__ = [
     "force_update_counter",
     "in_use",
     "member_keys",
-    "rebinds_credential_set",
     "resource_type",
 ]
 
@@ -83,14 +81,6 @@ def counts_of(removed: Sequence[str]) -> dict[str, int]:
         f"{kind}s": sum(1 for item in removed if item.startswith(f"{kind}:"))
         for kind in ("service", "network", "config", "secret")
     }
-
-
-def rebinds_credential_set(pinned: PinnedImage | None) -> bool:
-    """Report whether the caller chose a credential set other than the one the image is bound to."""
-    if pinned is None or pinned.credentials.source != "choice":
-        return False
-    seen = pinned.credentials.seen
-    return pinned.credentials.credential_set_id != (None if seen is None else seen.set_id)
 
 
 def resource_type(kind: str) -> ResourceType | None:

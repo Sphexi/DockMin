@@ -333,7 +333,8 @@ class TestConfirmations:
 
         assert review.expected_file_digest == row.compose_file_digest
         assert review.expected_plan == plan.digest
-        assert [line.name for line in review.services_update] == ["Shop_api", "Shop_web"]
+        assert [line.name for line in review.services_unchanged] == ["Shop_api", "Shop_web"]
+        assert review.services_update == ()
 
     async def test_the_remove_confirmation_names_every_member_and_matches_the_plan_digest(
         self, swarm_stack_rig: Rig, stack_daemon: StackDaemon

@@ -294,9 +294,9 @@ class SwarmEngine(ContainerEngine):
         if head == "nodes":
             return self._nodes(method, parts, query, body)
         if head == "configs":
-            return self._objects(self.configs, method, parts, body, config=True)
+            return self._objects(self.configs, method, parts, query, body, config=True)
         if head == "secrets":
-            return self._objects(self.secrets, method, parts, body, config=False)
+            return self._objects(self.secrets, method, parts, query, body, config=False)
         return await super()._reply(scope, body)
 
     def _resolve(self, table: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
@@ -344,14 +344,8 @@ class SwarmEngine(ContainerEngine):
             found = list(self.services.values())
             for prefix in json.loads(query.get("filters", "{}")).get("id", []):
                 found = [s for s in found if s["ID"].startswith(prefix)]
-            for label in json.loads(query.get("filters", "{}")).get("label", []):
-                key, _, value = label.partition("=")
-                found = [
-                    s
-                    for s in found
-                    if key in s["Spec"].get("Labels", {})
-                    and (not value or s["Spec"]["Labels"][key] == value)
-                ]
+            wanted = json.loads(query.get("filters", "{}")).get("label", [])
+            found = [s for s in found if _carries(s["Spec"].get("Labels"), wanted)]
             return json_reply([self._view(s, query.get("status") == "true") for s in found])
         if method == "POST" and parts[1:] == ["create"]:
             return self._service_create(body, headers)
@@ -505,13 +499,16 @@ class SwarmEngine(ContainerEngine):
         table: dict[str, dict[str, Any]],
         method: str,
         parts: list[str],
+        query: dict[str, str],
         body: bytes,
         *,
         config: bool,
     ) -> Reply:
         collection = "configs" if config else "secrets"
         if len(parts) == 1 and method == "GET":
-            return json_reply([self._shown(o, config) for o in table.values()])
+            wanted = json.loads(query.get("filters", "{}")).get("label", [])
+            found_all = [o for o in table.values() if _carries(o["Spec"].get("Labels"), wanted)]
+            return json_reply([self._shown(o, config) for o in found_all])
         if parts[1:] == ["create"]:
             spec = json.loads(body)
             self.create_bodies.append((collection, spec))
@@ -549,6 +546,15 @@ class SwarmEngine(ContainerEngine):
         if not config and not self.secret_data_visible:
             shown["Spec"].pop("Data", None)
         return shown
+
+
+def _carries(labels: dict[str, str] | None, wanted: list[str]) -> bool:
+    """Match every `key` or `key=value` filter as the Engine does, case-sensitively."""
+    held = labels or {}
+    return all(
+        key in held and (not separator or held[key] == value)
+        for key, separator, value in (label.partition("=") for label in wanted)
+    )
 
 
 def _object(

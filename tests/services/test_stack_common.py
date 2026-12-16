@@ -1,6 +1,7 @@
 """Tests for app/services/stack_common.py: concurrent task groups and the labelled-name reads."""
 
 import asyncio
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,10 +11,11 @@ from app.docker_engine.errors import EngineError, EnvironmentUnreachable, Respon
 from app.services.containers import ContainerListTooLarge
 from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
 from app.services.object_inspector import EnvironmentUnavailable
-from app.services.stack_common import concurrent, read_labelled_names
+from app.services.stack_common import concurrent, read_labelled_names, settled_in_order
 
 ENVIRONMENT = 1
 DEADLINE_SECONDS = 5
+SETTLE_PASSES = 10
 PROJECT_LABEL = "com.docker.compose.project"
 NAMESPACE_LABEL = "com.docker.stack.namespace"
 SOURCE_LABEL = "com.example.stack"
@@ -271,3 +273,98 @@ async def test_one_failing_read_fails_the_whole_answer_and_cancels_the_others(
             )
 
     assert type(raised.value) is expected
+
+
+class Replies:
+    """Reads that answer only when a test releases them, and how many waited at once."""
+
+    def __init__(self, count: int) -> None:
+        self.released = [asyncio.Event() for _ in range(count)]
+        self.waiting: set[int] = set()
+        self.most = 0
+        self.cancelled: list[int] = []
+        self.failing: dict[int, Exception] = {}
+
+    async def read(self, number: int) -> int:
+        self.waiting.add(number)
+        self.most = max(self.most, len(self.waiting))
+        try:
+            await self.released[number].wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(number)
+            raise
+        finally:
+            self.waiting.discard(number)
+        if number in self.failing:
+            raise self.failing[number]
+        return number
+
+    def reads(self) -> list[Any]:
+        return [partial(self.read, number) for number in range(len(self.released))]
+
+    async def settle(self) -> None:
+        """Let every task that can run do so."""
+        for _ in range(SETTLE_PASSES):
+            await asyncio.sleep(0)
+
+
+async def test_settled_reads_keep_their_order_and_the_limit_when_replies_come_in_reverse() -> None:
+    replies = Replies(5)
+    running = asyncio.ensure_future(settled_in_order(replies.reads(), limit=3))
+    await replies.settle()
+    first_batch = sorted(replies.waiting)
+
+    for event in reversed(replies.released):
+        event.set()
+        await replies.settle()
+    tasks = await asyncio.wait_for(running, DEADLINE_SECONDS)
+
+    assert first_batch == [0, 1, 2] and replies.most == 3
+    assert [task.result() for task in tasks] == [0, 1, 2, 3, 4]
+
+
+async def test_a_failed_read_cancels_the_later_ones_and_the_earliest_failure_is_met_first() -> None:
+    replies = Replies(4)
+    replies.failing = {0: Boom(), 1: Other()}
+    running = asyncio.ensure_future(settled_in_order(replies.reads(), limit=4))
+    await replies.settle()
+
+    replies.released[1].set()
+    await replies.settle()
+    cancelled_by_the_second, ended = list(replies.cancelled), running.done()
+    replies.released[0].set()
+    tasks = await asyncio.wait_for(running, DEADLINE_SECONDS)
+
+    assert cancelled_by_the_second == [2, 3] and not ended
+    assert all(task.done() for task in tasks)
+    with pytest.raises(Boom):
+        tasks[0].result()
+
+
+async def test_cancelling_the_caller_ends_every_read_before_the_cancellation_is_raised() -> None:
+    replies = Replies(3)
+    running = asyncio.ensure_future(settled_in_order(replies.reads(), limit=2))
+    await replies.settle()
+
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(running, DEADLINE_SECONDS)
+
+    assert sorted(replies.cancelled) == [0, 1] and replies.waiting == set()
+
+
+async def test_a_full_gate_does_not_take_the_places_of_reads_behind_another_gate() -> None:
+    replies = Replies(4)
+    slow, quick = asyncio.Semaphore(1), asyncio.Semaphore(1)
+    running = asyncio.ensure_future(
+        settled_in_order(replies.reads(), limit=2, gates=[slow, slow, slow, quick])
+    )
+    await replies.settle()
+    waiting = sorted(replies.waiting)
+
+    for event in replies.released:
+        event.set()
+    tasks = await asyncio.wait_for(running, DEADLINE_SECONDS)
+
+    assert waiting == [0, 3]
+    assert [task.result() for task in tasks] == [0, 1, 2, 3]

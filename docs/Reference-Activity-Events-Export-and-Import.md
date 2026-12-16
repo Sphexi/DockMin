@@ -164,7 +164,7 @@ Target type `stack`, the stack's name as stored as the target id (cut to 255 cha
 | `helpers_removed` | `true` when every helper container created was removed, and when none was created |
 
 - On a failed `stack_export_started`, `stack_kind` and `format_version` are present once the stack was found, and the counts once the archive's manifest was built.
-- `stack_export_started` reasons: `self_protected`, `invalid_passphrase`, `export_busy`, `object_busy`, `changed_since_review`, `volume_not_offered`, `too_many_volumes`, `plugin_driver`, `helper_image_missing`, `volume_gone`, `secrets_unreadable`, `too_large`.
+- `stack_export_started` reasons: `self_protected`, `self_identity_incomplete` (Swarm stacks), `invalid_passphrase`, `export_busy`, `object_busy`, `changed_since_review`, `volume_not_offered`, `too_many_volumes`, `plugin_driver`, `helper_image_missing`, `volume_gone`, `secrets_unreadable`, `too_large`.
 - `stack_exported` reasons: `interrupted` (the client left or the request was cancelled), `malformed_stream`, `unreadable`, `helper_refused`, `unreachable`, `not_found`, `conflict`, `outcome_unknown`, `engine_error`.
 - No row is written for a name that is not a stack name, or for a stack that does not exist, is not managed or is of the other kind. A request refused by the page's own checks writes no row.
 - A row holds no variable name or value, no file name or content, no volume name, no path and no passphrase.

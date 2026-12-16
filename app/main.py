@@ -209,6 +209,7 @@ from app.web.templating import (
     render_partial,
 )
 from app.wiring.containers import recreate_host
+from app.wiring.environments import connections_changed_of, environment_recovered_of
 from app.wiring.instance import build_self_probe, finish_updates
 
 logger = get_logger(__name__)
@@ -326,6 +327,8 @@ async def start_runtime(app: FastAPI, *, during: StartPhase = "startup") -> None
         clock=state.auth.clock,
         compose=compose,
         instance_name=settings.instance_name,
+        type_changed=connections_changed_of(state),
+        became_reachable=environment_recovered_of(state),
     )
     state.engine = engine
     state.environment_change_hook = engine.refresher.poke

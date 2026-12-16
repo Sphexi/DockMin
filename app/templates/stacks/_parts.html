@@ -165,6 +165,19 @@
 {% endfor %}
 {% endmacro %}
 
+{% macro job_problems(outcome) %}
+{% if outcome.problems %}
+<ul aria-label="Why it was refused">
+  {% for problem in outcome.problems %}
+  <li>{% if problem.path %}<span class="mono cell-wrap">{{ problem.path }}</span>: {% endif %}{{ problem.message }}</li>
+  {% endfor %}
+</ul>
+{% if outcome.more_problems %}
+<p class="field__help">and {{ outcome.more_problems }} more {{ "problem" if outcome.more_problems == 1 else "problems" }} not listed.</p>
+{% endif %}
+{% endif %}
+{% endmacro %}
+
 {# Also rendered as each stream event, so it reads only the job and route names. #}
 {% macro stack_job_progress(job) %}
 {% set state = choice(job.state, ["running", "succeeded", "failed", "cancelled"]) %}
@@ -309,6 +322,7 @@
     </div>
     {% endif %}
     {% elif not outcome.ok %}
+    {{ job_problems(outcome) }}
     {% if outcome.reason == "outcome_unknown" %}
     <p>Check the stack's containers before trying again. The host may have changed.</p>
     {% endif %}

@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from app.config import Settings
+from app.self_identity import SelfIdentity
 from app.subsystems.container_health_checker import ContainerHealthChecker
 from app.subsystems.container_updater import ContainerUpdater
 from app.subsystems.stack_restarter import StackRestarter
@@ -14,13 +15,17 @@ from app.subsystems.webhook_receiver import WebhookReceiver
 from tests.access_support import ENV_A
 from tests.automation_support import Subject, cid, counts
 from tests.provisioning_support import OLD
-from tests.self_support import Held, home_identity
+from tests.self_support import INCOMPLETE_IDENTITIES, Held, home_identity
 from tests.stack_support import Rig as StackRig
 from tests.stack_support import project_box, read_records, seed_stack_row
 from tests.swarm_updater_support import SERVICE, STACK, UPDATE, Built, Shop
 from tests.updater_support import SHOP, World, container, member, stack_selector
 
 SELF_PROTECTED = "self_protected"
+IDENTITY_INCOMPLETE = "self_identity_incomplete"
+incomplete = pytest.mark.parametrize(
+    "identity", INCOMPLETE_IDENTITIES.values(), ids=INCOMPLETE_IDENTITIES.keys()
+)
 EVERYTHING = {"kind": "environment"}
 SHOP_NAME = "shop"
 DB_BOX, WEB_BOX = 1, 2
@@ -206,6 +211,60 @@ class TestContainerUpdater:
         assert counts(result)[SELF_PROTECTED] == 1
         assert shop.sent() == sent
         assert shop.subject.subsystem_events() == []
+
+    @incomplete
+    async def test_a_swarm_service_is_left_alone_while_dockmins_own_is_unknown(
+        self, swarm_web: Built, identity: SelfIdentity
+    ) -> None:
+        with_identity(swarm_web.subject, swarm_web.rig, Held(identity))
+        _, job = await swarm_web.subject.rule(SERVICE, UPDATE)
+
+        result = await swarm_web.subject.run(job)
+
+        assert (result.outcome, result.attempted) == ("success", 0)
+        assert counts(result)[IDENTITY_INCOMPLETE] == 1
+        assert SELF_PROTECTED not in counts(result)
+        assert swarm_web.host.mutating() == []
+
+    @incomplete
+    async def test_a_swarm_stack_is_left_alone_while_dockmins_own_is_unknown(
+        self, swarm_shop: Shop, identity: SelfIdentity
+    ) -> None:
+        shop = swarm_shop
+        shop.move()
+        with_identity(shop.subject, shop.rig, Held(identity))
+        sent = shop.sent()
+        _, job = await shop.subject.rule(STACK, UPDATE)
+
+        result = await shop.subject.run(job)
+
+        assert (result.outcome, result.attempted) == ("success", 0)
+        assert counts(result)[IDENTITY_INCOMPLETE] == 1
+        assert shop.sent() == sent
+
+    async def test_another_swarm_service_is_updated_once_dockmins_own_is_known(
+        self, swarm_web: Built
+    ) -> None:
+        with_identity(swarm_web.subject, swarm_web.rig, Held(home_identity(swarm_service="o" * 25)))
+        before = swarm_web.image()
+        _, job = await swarm_web.subject.rule(SERVICE, UPDATE)
+
+        result = await swarm_web.subject.run(job)
+
+        assert (result.outcome, result.attempted) == ("success", 1)
+        assert swarm_web.image() != before
+
+    @incomplete
+    async def test_a_compose_stack_is_updated_while_dockmins_own_swarm_service_is_unknown(
+        self, shop: World, identity: SelfIdentity
+    ) -> None:
+        with_identity(shop.subject, shop.rig, Held(identity))
+        _, job = await shop.rule(stack_selector())
+
+        result = await shop.run(job)
+
+        assert (result.outcome, result.attempted) == ("success", 1)
+        assert IDENTITY_INCOMPLETE not in counts(result)
 
 
 class TestWebhookReceiver:

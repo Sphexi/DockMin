@@ -2,7 +2,8 @@
 
 from collections.abc import AsyncGenerator
 from dataclasses import replace
-from typing import Annotated, Final
+from functools import partial
+from typing import Annotated, Final, Literal
 
 from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -13,10 +14,9 @@ from app.auth.principal import Principal
 from app.runtime import runtime_of
 from app.services.object_locks import StreamSlot, TooManyStreams
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
-from app.services.stack_jobs import StackJobRegistry, TooManyStackJobs
+from app.services.stack_jobs import StackJobRegistry, StackReview, TooManyStackJobs
 from app.services.stack_views import ValidationReport
 from app.services.swarm_stack_actions import RefusableOperation
-from app.services.swarm_stack_plan import UNWRITABLE_MEMBERS
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
@@ -161,6 +161,30 @@ async def _busy_refusal(
     return failure_of(await _refused(stacks, actor, environment_id, namespace, operation, busy))
 
 
+async def _refuse_run(
+    request: Request,
+    environments: Environments,
+    actor: Principal,
+    environment_id: int,
+    stack: str,
+    operation: Literal["redeploy", "remove"],
+    review_href: str,
+    failure: Failure,
+) -> Response:
+    """Answer a confirmed operation that did not start, with the way back to its review."""
+    environment = (await environments.environments.get(actor, environment_id)).summary
+    return problem_page(
+        request,
+        heading=f"{operation.capitalize()} stack",
+        failure=failure,
+        back_href=_detail_path(request, environment_id, stack),
+        back_label="Back to the stack",
+        review_href=review_href,
+        environment_name=environment.name,
+        region=None,
+    )
+
+
 def _form_context(
     request: Request,
     kind: FormKind,
@@ -169,6 +193,7 @@ def _form_context(
     *,
     namespace: str = "",
     expected_digest: str = "",
+    expected_inputs_digest: str | None = None,
 ) -> dict[str, object]:
     """Return the links and labels of a form page; the caller adds the environment."""
     list_href = _list_path(request, environment_id)
@@ -201,6 +226,7 @@ def _form_context(
         "file_cap": FILE_CAP,
         "stack_name": namespace,
         "expected_digest": expected_digest,
+        "expected_inputs_digest": expected_inputs_digest,
         "catalogue": CATALOGUE,
         **links,
     }
@@ -676,6 +702,8 @@ async def _edit_page(
     state: FormState,
     expected_digest: str,
     status_code: int = 200,
+    *,
+    inputs_digest: str | None,
 ) -> Response:
     return page_response(
         request,
@@ -688,6 +716,7 @@ async def _edit_page(
                 state,
                 namespace=namespace,
                 expected_digest=expected_digest,
+                expected_inputs_digest=inputs_digest,
             ),
             "environment_name": environment_name,
             "compose": _compose(stacks),
@@ -722,6 +751,7 @@ async def edit_form(
         edit.environment_name,
         state,
         edit.compose_file_digest,
+        inputs_digest=edit.inputs_digest,
     )
 
 
@@ -762,8 +792,9 @@ async def validate_existing(
         edit.stack.name,
         edit.environment_name,
         state,
-        form.get("expected_file_digest") or edit.compose_file_digest,
+        form.get("expected_file_digest"),
         problem.status if problem else 200,
+        inputs_digest=form.scalars.get("expected_inputs_digest"),
     )
 
 
@@ -783,7 +814,8 @@ async def save_stack(
     form = await read_stack_form(request)
     name = edit.stack.name
     stored = rows_from_stored(edit.variables)
-    posted_digest = form.get("expected_file_digest") or edit.compose_file_digest
+    posted_digest = form.get("expected_file_digest")
+    posted_inputs = form.scalars.get("expected_inputs_digest")
     if form.adding_rows():
         return await _edit_page(
             request,
@@ -793,6 +825,7 @@ async def save_stack(
             edit.environment_name,
             state_from(form, name=name, stored_rows=stored),
             posted_digest,
+            inputs_digest=posted_inputs,
         )
     try:
         updated = await stacks.swarm_actions.update(
@@ -801,7 +834,8 @@ async def save_stack(
             name,
             compose_text=form.text(),
             variables=form.variable_inputs(),
-            expected_file_digest=form.get("expected_file_digest") or None,
+            expected_file_digest=posted_digest,
+            expected_inputs_digest=form.bound_inputs(),
         )
     except SWARM_ERRORS as error:
         problem = await located(problem_of(error, stacks, actor), form.display_text())
@@ -814,6 +848,7 @@ async def save_stack(
             state_from(form, problem=problem, name=name, stored_rows=stored),
             posted_digest,
             problem.status,
+            inputs_digest=posted_inputs,
         )
     if form.get("next") == "redeploy":
         return redirect(request, _redeploy_path(request, environment_id, name, orphans=False))
@@ -991,86 +1026,45 @@ async def redeploy_review(
 async def redeploy_run(
     namespace: Namespace,
     request: Request,
-    swarm: Swarm,
     stacks: Stacks,
     environments: Environments,
     actor: CurrentUser,
     environment_id: PathId,
 ) -> Response:
-    """Redeploy exactly the reviewed plan as a job."""
+    """Start the redeploy of exactly the reviewed plan; the job compares the plan with the host."""
     form = await read_stack_form(request)
-    expected_plan = form.get("expected_plan")
+    row = await stacks.swarm_planner.require_stack(actor, environment_id, namespace, "write")
+    name = row.name
     orphans = form.flag("remove_orphans")
-    detail_href = _detail_path(request, environment_id, namespace)
-    review = _redeploy_path(request, environment_id, namespace, orphans=orphans)
-
-    def refuse(failure: Failure, environment_name: str = "") -> Response:
-        return problem_page(
-            request,
-            heading="Redeploy stack",
-            failure=failure,
-            back_href=detail_href,
-            back_label="Back to the stack",
-            review_href=review,
-            environment_name=environment_name,
-            region=None,
-        )
-
+    refuse = partial(
+        _refuse_run,
+        request,
+        environments,
+        actor,
+        environment_id,
+        name,
+        "redeploy",
+        _redeploy_path(request, environment_id, name, orphans=orphans),
+    )
     try:
         choices = form.choices()
-        confirmation = await swarm.stacks.redeploy_confirmation(
-            actor,
-            environment_id,
-            namespace,
-            remove_orphans=orphans,
-            choices=choices,
-            check_collisions=True,
-        )
-    except UNAVAILABLE as unavailable:
-        return unavailable_page(
-            request, "Redeploy stack", unavailable, detail_href, "Back to the stack", region=None
-        )
-    except SWARM_ERRORS as error:
-        problem = problem_of(error, stacks, actor)
-        if isinstance(error, StackRejected) and error.reason in CREDENTIAL_REASONS:
-            return await _blocked_page(
-                request,
-                stacks,
-                environments,
-                actor,
-                environment_id,
-                namespace,
-                form,
-                problem,
-                status_code=problem.status,
-            )
-        if isinstance(error, ValidationFailed) and not isinstance(error, StackRejected):
-            return refuse(failure_of(problem))
-        recorded = await _refused(stacks, actor, environment_id, namespace, "redeploy", error)
-        return await _blocked_page(
-            request,
-            stacks,
-            environments,
-            actor,
-            environment_id,
-            namespace,
-            form,
-            recorded,
-            status_code=recorded.status,
-        )
-    name = confirmation.stack
+    except ValidationFailed as error:
+        return await refuse(failure_of(problem_of(error, stacks, actor)))
+    file_digest = form.get("expected_file_digest")
+    inputs_digest = form.scalars.get("expected_inputs_digest")
+    plan_digest = form.get("expected_plan")
     if (
-        form.get("expected_file_digest") != confirmation.expected_file_digest
-        or form.get("expected_inputs_digest") != confirmation.expected_inputs_digest
-        or expected_plan != confirmation.expected_plan
+        not plan_digest
+        or file_digest != row.compose_file_digest
+        or inputs_digest != (row.inputs_digest or "")
     ):
-        stale = await _refused(
-            stacks, actor, environment_id, name, "redeploy", ChangedSinceReview()
+        stale = ChangedSinceReview()
+        return await refuse(
+            failure_of(await _refused(stacks, actor, environment_id, name, "redeploy", stale))
         )
-        return refuse(failure_of(stale), confirmation.environment_name)
     busy = await _busy_refusal(stacks, actor, environment_id, name, "redeploy")
     if busy is not None:
-        return refuse(busy, confirmation.environment_name)
+        return await refuse(busy)
     try:
         job_id = start_stack_job(
             runtime_of(request),
@@ -1082,21 +1076,19 @@ async def redeploy_run(
                 actor,
                 environment_id,
                 name,
-                expected_file_digest=confirmation.expected_file_digest,
-                expected_inputs_digest=confirmation.expected_inputs_digest,
-                expected_plan=confirmation.expected_plan,
+                expected_file_digest=file_digest,
+                expected_inputs_digest=inputs_digest,
+                expected_plan=plan_digest,
                 remove_orphans=orphans,
                 sink=progress,
                 choices=choices,
                 check_collisions=True,
             ),
             stack_kind="swarm",
+            review=StackReview(remove_orphans=orphans, credential_choices=bool(choices)),
         )
     except TooManyStackJobs as busy_jobs:
-        return refuse(
-            Failure(429, "Too many operations are running", str(busy_jobs)),
-            confirmation.environment_name,
-        )
+        return await refuse(Failure(429, "Too many operations are running", str(busy_jobs)))
     return redirect(request, _job_path(request, environment_id, job_id))
 
 
@@ -1147,54 +1139,34 @@ async def remove_confirm(
 async def remove_run(
     namespace: Namespace,
     request: Request,
-    swarm: Swarm,
     stacks: Stacks,
+    environments: Environments,
     actor: CurrentUser,
     environment_id: PathId,
 ) -> Response:
-    """Remove exactly the reviewed members as a job."""
+    """Start the removal of exactly the reviewed members; the job compares them with the host."""
     form = await read_stack_form(request)
-    expected_members = form.get("expected_members")
-    detail_href = _detail_path(request, environment_id, namespace)
-    review = _stack_route(request, "stack_remove", environment_id, namespace)
-
-    def refuse(failure: Failure, environment_name: str = "") -> Response:
-        return problem_page(
-            request,
-            heading="Remove stack",
-            failure=failure,
-            back_href=detail_href,
-            back_label="Back to the stack",
-            review_href=review,
-            environment_name=environment_name,
-            region=None,
-        )
-
-    try:
-        confirmation = await swarm.stacks.remove_confirmation(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
-        return unavailable_page(
-            request, "Remove stack", unavailable, detail_href, "Back to the stack", region=None
-        )
-    except SWARM_ERRORS as error:
-        return refuse(failure_of(problem_of(error, stacks, actor)))
-    name = confirmation.stack
-    environment_name = confirmation.environment_name
-    if (
-        form.get("expected_stack_id") != str(confirmation.stack_id)
-        or expected_members != confirmation.expected_members
-    ):
-        stale = await _refused(stacks, actor, environment_id, name, "remove", ChangedSinceReview())
-        return refuse(failure_of(stale), environment_name)
-    if confirmation.unwritable_members:
-        blocked = StackRejected({"stack": UNWRITABLE_MEMBERS}, "restricted")
-        await _refused(stacks, actor, environment_id, name, "remove", blocked)
-        return refuse(
-            Failure(403, "You cannot change every object", MEMBERS_REFUSED), environment_name
+    row = await stacks.swarm_planner.require_stack(actor, environment_id, namespace, "write")
+    name = row.name
+    refuse = partial(
+        _refuse_run,
+        request,
+        environments,
+        actor,
+        environment_id,
+        name,
+        "remove",
+        _stack_route(request, "stack_remove", environment_id, name),
+    )
+    members = form.get("expected_members")
+    if not members or form.get("expected_stack_id") != str(row.id):
+        stale = ChangedSinceReview()
+        return await refuse(
+            failure_of(await _refused(stacks, actor, environment_id, name, "remove", stale))
         )
     busy = await _busy_refusal(stacks, actor, environment_id, name, "remove")
     if busy is not None:
-        return refuse(busy, environment_name)
+        return await refuse(busy)
     try:
         job_id = start_stack_job(
             runtime_of(request),
@@ -1206,16 +1178,15 @@ async def remove_run(
                 actor,
                 environment_id,
                 name,
-                stack_id=confirmation.stack_id,
-                expected_members=confirmation.expected_members,
+                stack_id=row.id,
+                expected_members=members,
                 sink=progress,
             ),
             stack_kind="swarm",
+            review=StackReview(),
         )
     except TooManyStackJobs as busy_jobs:
-        return refuse(
-            Failure(429, "Too many operations are running", str(busy_jobs)), environment_name
-        )
+        return await refuse(Failure(429, "Too many operations are running", str(busy_jobs)))
     return redirect(request, _job_path(request, environment_id, job_id))
 
 

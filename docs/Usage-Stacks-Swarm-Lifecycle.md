@@ -19,6 +19,7 @@ The form takes the fields of [Create a stack](Usage-Stacks-Compose-File#create-a
 
 - A failed deployment leaves the stack stored. Its status is `error` when anything on the cluster was changed, and unchanged otherwise. Edit the stack and redeploy it.
 - When no job slot is free after step 1, the stack exists and was not deployed. The page says so and links to the stack; redeploy it from its page.
+- Step 1 settles the credentials. The first deployment looks the digests up.
 - The first deployment shows no confirmation and only creates. If the plan at that moment contains anything to remove, it is refused.
 
 ## Save
@@ -34,7 +35,7 @@ The form takes the fields of [Create a stack](Usage-Stacks-Compose-File#create-a
 |---|---|
 | Needs | Write access to the stack; as a standard user, write access to every member |
 | Buttons | `Check the file`, `Save changes`, `Save and review redeploy` |
-| Stale form | A stored file that differs from the one the form was opened on is refused and nothing is changed. Reopen the editor |
+| Stale form | Refused when the file, variables or companion files changed since it was opened, or when the request does not say which it was opened with: `This stack changed since you reviewed it; nothing was changed.` Reopen the editor |
 | Variables | The submitted rows are the whole set, as in [Variables](Usage-Stacks-Variables-and-Files#variables) |
 | Files | Not part of the form. The stored files are kept and the new text is checked with them |
 | Recorded | `stack_updated`. Nothing is recorded when nothing changed |
@@ -48,7 +49,7 @@ A redeploy applies the stored file and variables. The first deployment (after cr
 2. Read `Images that change` and the credentials. When a choice is needed, the page offers the sets and `Review the redeploy`.
 3. Choose `Redeploy stack`. The progress page lists each object with its status and the result `Redeployed {name}.`
 4. To remove services the file no longer declares, open `Review removing them as well` first.
-5. When the stack, its inputs or the cluster changed since the confirmation was shown, nothing is changed. Reopen the confirmation.
+5. When the stack, its inputs or the cluster changed since the confirmation was shown, nothing is changed. See [Refusals after the confirmation](#refusals-after-the-confirmation).
 6. After a failure the page lists `Failed on` the object ([Partial failure](#partial-failure)).
 
 The sequence of a deploy or redeploy:
@@ -56,7 +57,7 @@ The sequence of a deploy or redeploy:
 | Step | Detail |
 |---|---|
 | 1 | The stack lock is taken. A redeploy requires the stored file and the stack's inputs to equal those the confirmation showed |
-| 2 | The plan is computed from the file, the variables and the cluster. The locks of the existing services, configs and secrets it touches are taken and the plan is computed again. A redeploy requires it to equal the confirmed plan |
+| 2 | Compose resolves the file once. The plan is computed, the existing members it touches are locked, and it is computed again from a new read of the cluster. A redeploy requires it to equal the confirmed plan |
 | 3 | Networks the plan creates |
 | 4 | Configs, then secrets, the plan creates |
 | 5 | Services: a missing service is created. An existing service is read again under its lock and updated with the file's whole definition. A service that already holds the specification is not sent, is reported `Unchanged` and keeps its previous configuration |
@@ -65,8 +66,8 @@ The sequence of a deploy or redeploy:
 | 8 | Networks no longer declared that no staying service uses |
 | 9 | The stack's objects are read again and one transaction records the stack's state, the deployed file and resolved digests, the image bindings, the Compose version and the stack's member objects |
 
-- A redeploy sets every service to the file's definition. Changes made to the service on its own page are undone.
-- A service already holds the specification when it equals the file's definition, image included, once the Engine's own defaults (`Isolation: default`, `Runtime: container`) are set aside and a network written by name in one and by id in the other counts as equal. The force-update counter is kept as the service holds it.
+- A redeploy sets every service to the file's definition. Changes made elsewhere before the review are undone. One made after the review refuses the redeploy; one made after step 2 stops it at that service.
+- A service already holds the specification when it equals the file's definition, image included, once the [Engine's own defaults](#drift-of-a-service) are set aside and a network written by name in one and by id in the other counts as equal. The force-update counter is kept as the service holds it.
 - Only services that differ are sent, so the others keep their previous configuration, which the service page's `Roll back` uses.
 - Swarm replaces a service's running tasks where its task definition changed, rolling according to the service's update configuration. Convergence continues after the job ends; the stack page shows running and desired counts read from the cluster when it loads.
 - A change between `replicated`, `global`, `replicated-job` and `global-job` mode is refused before anything changes: `A service cannot change between {old} and {new} mode. Remove it from the file, redeploy with orphan removal, then add it again.`
@@ -88,12 +89,14 @@ Result of a deploy or redeploy:
 |---|---|
 | Networks | To create; to remove |
 | Configs, secrets | To create; to remove; kept (with the reason `used by a service that stays`) |
-| Services | To create; to update (`Swarm replaces a service's running tasks where its task definition changed`); to remove; kept because the file no longer declares them |
+| Services | To create; to update (`Swarm replaces a service's running tasks where its task definition changed`); `Unchanged`, which the job does not send; to remove; kept because the file no longer declares them |
 | Jobs that run again | Each job service the redeploy sends because its definition or image changed. Absent when none runs again |
 | Remove services no longer in the file | Chosen with `Review removing them as well`, and back with `Review keeping them instead`. Default: the services keep running |
 | Images that change | Per service: `Service`, `Now`, `After`; `not pinned to a digest` where the lookup failed |
 | Unpinned references | Listed |
 | Credentials | Per reference under `Registry credentials`: the set it is bound to. When a choice is needed the page offers the sets and `Review the redeploy` |
+| Bound to | The stored file and inputs, the objects and images listed, and what each service of the file holds |
+| Out of date | A service changed on the cluster after the review, or a restart of dockmin, refuses the redeploy: `This stack changed since you reviewed it; nothing was changed.` |
 | Changed since the last deploy | Shown by the rule of [Statuses](Usage-Stacks#statuses) |
 | Adopted stack, first redeploy | Headed `First redeploy of an adopted stack`, with the notice below the table |
 | Buttons | `Redeploy stack`, `Edit the file first`, `Cancel` |
@@ -101,6 +104,18 @@ Result of a deploy or redeploy:
 
 - Notice for an adopted stack: `This stack was created outside dockmin. Its first redeploy replaces the running tasks of every service, and configs and secrets that the Docker command line named are replaced by the names below and removed afterwards.`
 - The confirmation is bound to the stored file, the stack's inputs, the plan and the orphan choice. The plan covers the sorted object actions, the image each service will run (including its digest) and the resolved configuration with secret values masked. A change to the file, a variable, a secret token, an image digest or the cluster changes it.
+
+## Refusals after the confirmation
+
+| Decided | Redeploy | Remove |
+|---|---|---|
+| Before the job starts | Write access; the stored file and inputs; a busy stack; a free job slot | Write access; the stack itself; a busy stack; a free job slot |
+| By the job | The plan; a credential choice still needed; a port collision; restricted options; members the user cannot change; dockmin's own service; Compose not ready; a host that cannot be read | The members; the user's access to them; dockmin's own service; a host that cannot be read |
+
+- A refusal by the job is shown on the progress page with `Nothing was sent to the cluster.` and the button `Review the redeploy again` or `Review the removal again`.
+- The page names each place in the file or image that caused the refusal ([Operation progress](Usage-Stacks-Deploy#operation-progress)).
+- The review keeps the orphan choice and shows the credential picker when a choice is needed. Credential choices are not kept after a failure.
+- Each refusal records one failure row.
 
 ## Partial failure
 
@@ -154,7 +169,10 @@ Each refusal is decided inside the locks and before anything is sent to the clus
 | Item | Rule |
 |---|---|
 | Compared | The running specification of each service the redeploy would update, with the specification the stored file would send |
-| Set aside | The image digest, when the running image is the digest-pinned form of the file's own reference; the force-update counter; `Isolation: default` and `Runtime: container`; a network written by name in one and by id in the other |
+| Set aside | The image digest, when the running image is the digest-pinned form of the file's own reference; the force-update counter; the Engine's own defaults; a network written by name in one and by id in the other |
+| Engine defaults | Equal to being left out: `Isolation: default`; `Runtime: container`; endpoint mode `vip`; unset fields of a privileges block |
+| Restart policy defaults | Condition `any`, delay 5s, unlimited attempts |
+| Update and rollback defaults | Parallelism 1, failure action `pause`, monitor 5s, failure ratio 0, order `stop-first` |
 | Drift | Every other difference: replicas changed by a scale, a setting edited on the service page, a different image reference, a running image that is unpinned, an image id or not an image reference, a specification that could not be read |
 
 - A scale or an edit made on a member service's own page leaves the stack's automated redeploys refused until the stack is redeployed by hand or its file is edited.
@@ -236,7 +254,7 @@ Create's deployment, redeploy and remove run as jobs. The `stack_created` and `s
 | Objects | One entry per object (`Network`, `Config`, `Secret`, `Service`, `Image`) with its latest status (`Working`, `Done`, `Error`) and text |
 | Text | `Creating`, `Created`, `Updating`, `Updated`, `Removing`, `Removed`, `Kept`, `Failed`, `Refused`; for an image `Resolved` or `Unpinned` |
 | Docker's text | Never shown |
-| After the end | The message, the lists of the deploy result, the object the operation failed on, and links to the stack and the list |
+| After the end | The message, the lists of the deploy result, the object the operation failed on, and links to the stack and the list. |
 
 One operation runs on a stack at a time. A second is refused at once.
 

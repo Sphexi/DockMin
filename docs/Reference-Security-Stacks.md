@@ -136,14 +136,14 @@ Compose output:
 
 | Disclosure | To whom | How |
 |---|---|---|
-| Whether a string equals or contains the value of a secret variable | Users who may write the stack | The refusal of a config or readable service field that holds a secret variable's value. A user who can change a stack's file or variables can try candidate strings there |
+| Whether a string equals or contains the value of a secret variable | Users who may write the stack | The refusal of a config, readable service field or object setting that holds a secret variable's value. A user who can change a stack's file or variables can try candidate strings there |
 | That a name is in use on the host, and for a pre-existing object its kind and name | Users who may create stacks | The refusal for a name in use or a pre-existing object. Docker names are host-wide, so the refusal can name an object the user cannot see. Compose stacks and volume creates answer the same way |
 | A secret variable's value, or a value from a secret environment file, in a service's environment | Anyone with access to the host's Engine API | The value is part of the service's configuration. dockmin shows environment values to no standard user and redacts names that look like secrets for administrators |
 | The Compose file, the values of plain variables and the content of plain files | Everyone who can read the stack | Shown on the stack's pages. Credentials belong in secret variables or secret files |
 
 Secrets and configs:
 
-- A string of a config, or of any service specification field other than environment values, that contains the value of a secret variable, the content of a secret file or one of its lines of 8 characters or more, or a value of a secret environment file, is refused, because every reader of configs or services would see it. Put such values in a secret.
+- A string of a config, of a service specification field other than environment values, or of a setting of a network, config or secret, that contains the value of a secret variable or the whole content of a secret file is refused, because every reader of the object would see it. Put such values in a secret. A Swarm stack's file that refers to a secret variable in such a place is refused at any length ([Secret values](Usage-Stacks-Swarm-Compose-File-Resources#secret-values)). A value shorter than 8 characters that the file holds as plain text is not searched for.
 - A secret value is decrypted for one operation, held in memory from the variable to the Engine call, and dropped. It is in no activity row, log line, progress page, plan digest or exception.
 - A secret's name carries a random token, not a digest of the value.
 

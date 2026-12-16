@@ -356,6 +356,7 @@ async def test_the_edit_page_of_a_repository_stack_posts_no_file_and_detach_make
         data=csrf_form(
             admin_client,
             expected_file_digest=_hidden(edit, "expected_file_digest"),
+            expected_inputs_digest=_hidden(edit, "expected_inputs_digest"),
             next="save",
             **{
                 "variable-0-name": "GREETING",

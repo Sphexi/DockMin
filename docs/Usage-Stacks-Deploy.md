@@ -76,7 +76,7 @@ Save stores a new file and variables without deploying. It runs the [checks](Usa
 |---|---|
 | Needs | Write access |
 | Git-backed stack | The Compose file is read-only. Save stores variables only ([Read-only](Usage-Stacks-Git#read-only-while-git-backed)) |
-| Changed since the form opened | A stored file that differs from the one the edit form opened with refuses the save: `This stack changed since you reviewed it; nothing was changed.` |
+| Changed since the form opened | A stored file, variables or companion files that differ from those the form opened with refuse the save, as does a form without those values: `This stack changed since you reviewed it; nothing was changed.` |
 | Host | Unchanged |
 
 ## Start and stop
@@ -213,6 +213,7 @@ The deployment that follows create, redeploy, start, stop, restart, remove and t
 | Visible to | The user who started the job, and administrators |
 | Retention | Finished jobs for 15 minutes, at most 64. Jobs are held in memory and are lost on restart; the job page is then not found |
 | Running jobs | 2 per user and 4 per instance. JSON operations count against the same limits while they run. Compose and Swarm stack jobs share them |
+| Refusal | `The operation was refused because of {n} problems.`, then each Compose path or image and its reason, at most 50. A refusal of the whole stack shows its reason alone |
 | Cancel | None. The operation runs to its end if the page is closed |
 | Shutdown | Running jobs are cancelled and record an interrupted result |
 

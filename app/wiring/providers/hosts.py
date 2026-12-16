@@ -34,6 +34,7 @@ from app.wiring.environments import (
     EnvironmentServices,
     build_environment_overview,
     build_environment_services,
+    connection_replaced_of,
     connections_changed_of,
 )
 from app.wiring.images import (
@@ -78,6 +79,7 @@ async def get_environment_services(parts: Parts) -> EnvironmentServices:
         parts.access.authoriser,
         parts.activity,
         connections_changed_of(parts.state),
+        connection_replaced_of(parts.state),
     )
 
 

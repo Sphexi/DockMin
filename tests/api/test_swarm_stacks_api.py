@@ -228,7 +228,7 @@ async def test_an_administrator_reads_plans_and_redeploys_a_stack_bound_to_its_p
     assert SECRET_SENTINEL not in detail.text + listed.text
     assert set(planned) == PLAN_KEYS and planned["jobs_rerun"] == []
     assert planned_writes == []
-    assert {"action": "update", "kind": "service", "name": "Shop_web"} in planned["lines"]
+    assert {"action": "unchanged", "kind": "service", "name": "Shop_web"} in planned["lines"]
     assert ran.status_code == OK and set(ran.json()) == OUTCOME_KEYS
     assert ran.json()["name"] == NAME and ran.json()["failed_object"] is None
     assert ran.json()["interrupted"] is False and ran.json()["operation"] == "redeploy"
@@ -250,14 +250,15 @@ async def test_a_stack_with_a_job_reports_its_completed_count_and_a_plan_lists_a
     )
     await settle_stack_job(world.app, job_id_of(created))
     editor = await admin_client.get(f"{root}/edit")
-    digest = editor.text.split('name="expected_file_digest" value="')[1].split('"')[0]
+    bound = {
+        name: editor.text.split(f'name="{name}" value="')[1].split('"')[0]
+        for name in ("expected_file_digest", "expected_inputs_digest")
+    }
     detail = (await admin_api.get(f"{base(world)}/{JOB_STACK}")).json()
     unchanged = await plan_of(admin_api, base(world), JOB_STACK)
     await admin_client.post(
         f"{root}/edit",
-        data=csrf_form(
-            admin_client, compose_file=CHANGED_JOB_FILE, expected_file_digest=digest, next="save"
-        ),
+        data=csrf_form(admin_client, compose_file=CHANGED_JOB_FILE, next="save", **bound),
     )
     changed = await plan_of(admin_api, base(world), JOB_STACK)
 

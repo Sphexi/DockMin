@@ -3,12 +3,17 @@
 import asyncio
 import copy
 import hashlib
-from collections.abc import Callable, Collection, Mapping, Sequence
+import hmac
+import json
+import os
+from collections import defaultdict
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
+from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.compose_cli.errors import (
     ComposeBusy,
@@ -29,6 +34,7 @@ from app.docker_engine.errors import EngineError, ResponseTooLarge
 from app.docker_engine.errors import NotFound as EngineNotFound
 from app.docker_engine.models import (
     ConfigDocument,
+    Network,
     ServiceDocument,
     SwarmConfig,
     SwarmSecret,
@@ -62,7 +68,7 @@ from app.services.pull_credentials import (
 from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.service_restrictions import find_restricted_service
 from app.services.stack_collisions import CollisionChecker
-from app.services.stack_common import stronger_reason
+from app.services.stack_common import settled_in_order, stronger_reason
 from app.services.stack_deploy import (
     CONFIG_SLOT_WAIT_SECONDS,
     PreexistingObjects,
@@ -100,9 +106,10 @@ from app.services.swarm_common import (
     SECRET_UNAVAILABLE,
     PinnedImage,
     manager_node_id,
-    pin_image,
+    pin_settled,
     resolve_file,
     resolve_network,
+    settle_image,
     split_service_image,
     volume_reach,
 )
@@ -155,6 +162,7 @@ from app.services.swarm_stacks import (
     members_digest,
     read_namespace,
     read_namespace_volumes,
+    read_whole_namespace,
 )
 
 __all__ = [
@@ -166,6 +174,7 @@ __all__ = [
     "PlanKind",
     "PlanLine",
     "PlannedService",
+    "ResolvedStack",
     "StackCredentialsRefused",
     "SwarmDeployPlan",
     "SwarmRemovePlan",
@@ -174,7 +183,8 @@ __all__ = [
     "drifted_services",
     "network_ids",
     "plan_digest",
-    "rerunning_jobs",
+    "rebinds_credential_set",
+    "sends_service",
     "spec_differs",
 ]
 
@@ -188,8 +198,13 @@ SWARM_AUTOMATION_REFUSALS: Final = frozenset(
     {"pending_changes", "would_remove", "would_create", "drifted", "unresolved"}
 )
 
+# One plan's reads of the host, and its digest lookups at one registry, that run at once.
+HOST_READS: Final = 8
+REGISTRY_LOOKUPS: Final = 4
+
+type Pinning = Literal["none", "credentials", "digests"]
 type CredentialRefusal = Literal["credential_mismatch", "credential_unavailable"]
-type PlanAction = Literal["create", "update", "remove", "keep"]
+type PlanAction = Literal["create", "update", "unchanged", "remove", "keep"]
 type PlanKind = Literal["network", "config", "secret", "service"]
 type Level = Literal["read", "write"]
 
@@ -217,7 +232,10 @@ class StackCredentialsRefused(StackRejected):
 
 @dataclass(frozen=True, slots=True)
 class PlanLine:
-    """One object the plan acts on, or deliberately leaves; `detail` is a fixed phrase."""
+    """One object the plan acts on, or deliberately leaves; `detail` is a fixed phrase.
+
+    `unchanged` is a service that already holds what the file says, so nothing is sent for it.
+    """
 
     action: PlanAction
     kind: PlanKind
@@ -264,6 +282,21 @@ class ImageMove:
 
 
 @dataclass(frozen=True, slots=True)
+class ResolvedStack:
+    """A stack's file as Compose resolved it and its translation; nothing read from the host.
+
+    `findings` are the file's own restricted uses, which a planning pass copies before it adds
+    what it finds on the host.
+    """
+
+    loaded: _Loaded = field(repr=False)
+    project: ResolvedProject = field(repr=False)
+    delivery: _Delivery = field(repr=False)
+    findings: tuple[StackFinding, ...]
+    translation: Translation = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class SwarmDeployPlan:
     """What a deploy or redeploy would do, bound to the digest a confirmation carries.
 
@@ -272,10 +305,12 @@ class SwarmDeployPlan:
     (kind, name) -> (id, name) of every config and secret that exists now, stack-owned or
     external, and `external_networks` the name -> id of every external network. `pinned` maps
     each image reference as written to its credentials and digest, None for an image id.
-    `warnings` are the collision check's, empty unless it was asked for.
+    `warnings` are the collision check's, empty unless it was asked for. `resolved` is what a
+    second plan of the same stored file can be made from.
     """
 
     stack_name: str
+    resolved: ResolvedStack = field(repr=False)
     translation: Translation = field(repr=False)
     lines: tuple[PlanLine, ...]
     digest: str
@@ -320,6 +355,25 @@ def plan_digest(lines: Sequence[PlanLine], extras: Sequence[str] = ()) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# Held by the process alone: a plain hash of a specification would let a reader test guesses at
+# the environment values in it.
+_HELD_KEY: Final = os.urandom(32)
+
+
+def _held_lines(plan: SwarmDeployPlan) -> list[str]:
+    """Return a line for each existing service of the file that binds the spec it holds now."""
+    ids = network_ids(plan)
+    lines: list[str] = []
+    for planned in plan.services:
+        if planned.current_spec is not None:
+            held = json.dumps(
+                _comparable(planned.current_spec, ids), sort_keys=True, separators=(",", ":")
+            )
+            mac = hmac.new(_HELD_KEY, held.encode("utf-8"), hashlib.sha256).hexdigest()
+            lines.append(f"held service {planned.item.name} {mac}")
+    return lines
+
+
 def bound_spec(
     plan: SwarmDeployPlan,
     planned: PlannedService,
@@ -357,53 +411,61 @@ def network_ids(plan: SwarmDeployPlan) -> dict[str, str]:
     }
 
 
-_ENGINE_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
-    "RestartPolicy": {"Condition": "any", "Delay": 5_000_000_000, "MaxAttempts": 0},
-    "UpdateConfig": {
-        "Parallelism": 1,
-        "FailureAction": "pause",
-        "Monitor": 5_000_000_000,
-        "MaxFailureRatio": 0,
-        "Order": "stop-first",
+_ROLLOUT_DEFAULTS: Final[dict[str, Any]] = {
+    "Parallelism": 1,
+    "FailureAction": "pause",
+    "Monitor": 5_000_000_000,
+    "MaxFailureRatio": 0,
+    "Order": "stop-first",
+}
+_PRIVILEGES: Final = ("TaskTemplate", "ContainerSpec", "Privileges")
+# Keyed by block path; a block must come before the blocks that enclose it.
+_ENGINE_DEFAULTS: Final[dict[tuple[str, ...], dict[str, Any]]] = {
+    ("TaskTemplate", "RestartPolicy"): {
+        "Condition": "any",
+        "Delay": 5_000_000_000,
+        "MaxAttempts": 0,
     },
-    "RollbackConfig": {
-        "Parallelism": 1,
-        "FailureAction": "pause",
-        "Monitor": 5_000_000_000,
-        "MaxFailureRatio": 0,
-        "Order": "stop-first",
-    },
+    _PRIVILEGES: {"CredentialSpec": None, "SELinuxContext": None, "NoNewPrivileges": False},
+    ("TaskTemplate", "ContainerSpec"): {"Isolation": "default"},
+    ("TaskTemplate",): {"Runtime": "container", "ForceUpdate": 0},
+    ("UpdateConfig",): _ROLLOUT_DEFAULTS,
+    ("RollbackConfig",): _ROLLOUT_DEFAULTS,
+    ("EndpointSpec",): {"Mode": "vip"},
 }
 
 
 def _without_engine_defaults(
-    parent: dict[str, Any], section: str, defaults: Mapping[str, Any]
+    spec: dict[str, Any], path: tuple[str, ...], defaults: Mapping[str, Any]
 ) -> None:
-    block = parent.get(section)
+    parent: Any = spec
+    for part in path[:-1]:
+        parent = parent.get(part)
+        if not isinstance(parent, dict):
+            return
+    block = parent.get(path[-1])
     if not isinstance(block, dict):
         return
     for key, default in defaults.items():
-        if key in block and block[key] == default and type(block[key]) is type(default):
+        # False == 0 in Python; a float ratio of 0.0 is the integer 0 in the Engine's JSON.
+        if (
+            key in block
+            and block[key] == default
+            and isinstance(block[key], bool) is isinstance(default, bool)
+        ):
             del block[key]
-    if not block:
-        del parent[section]
+    # The Engine adds no privileges block, so an empty one was sent by someone else.
+    if not block and path != _PRIVILEGES:
+        del parent[path[-1]]
 
 
 def _comparable(spec: Mapping[str, Any], networks: Mapping[str, str]) -> dict[str, Any]:
     """Copy a service spec with the values the Engine fills in or rewrites made equal."""
     copied = copy.deepcopy(dict(spec))
-    for section in ("UpdateConfig", "RollbackConfig"):
-        _without_engine_defaults(copied, section, _ENGINE_DEFAULTS[section])
+    for path, defaults in _ENGINE_DEFAULTS.items():
+        _without_engine_defaults(copied, path, defaults)
     task = copied.get("TaskTemplate")
-    if not isinstance(task, dict):
-        return copied
-    _without_engine_defaults(task, "RestartPolicy", _ENGINE_DEFAULTS["RestartPolicy"])
-    if task.get("Runtime") == "container":
-        del task["Runtime"]
-    container = task.get("ContainerSpec")
-    if isinstance(container, dict) and container.get("Isolation") == "default":
-        del container["Isolation"]
-    attachments = task.get("Networks")
+    attachments = task.get("Networks") if isinstance(task, dict) else None
     if isinstance(attachments, list):
         for entry in attachments:
             if isinstance(entry, dict) and isinstance(entry.get("Target"), str):
@@ -416,10 +478,10 @@ def spec_differs(
 ) -> bool:
     """Report whether two service specs differ once the Engine's own defaults are set aside.
 
-    The Engine stores `Isolation: default` and `Runtime: container` unasked, fills the
-    `_ENGINE_DEFAULTS` keys of a restart, update or rollback configuration the file leaves out,
-    and stores a network attachment by id where the file names it; `networks` maps names to ids.
-    Every other difference counts.
+    The Engine fills in the `_ENGINE_DEFAULTS` the file leaves out, so a missing key or block
+    equals one that holds only defaults, except an empty privileges block. It stores a network
+    attachment by id where the file names it; `networks` maps names to ids. Every other
+    difference counts.
     """
     return _comparable(sent, networks) != _comparable(held, networks)
 
@@ -440,6 +502,42 @@ def _same_reference(running: str, written: str) -> bool:
         return False
 
 
+def rebinds_credential_set(pinned: PinnedImage | None) -> bool:
+    """Report whether the caller chose a credential set other than the one the image is bound to."""
+    if pinned is None or pinned.credentials.source != "choice":
+        return False
+    seen = pinned.credentials.seen
+    return pinned.credentials.credential_set_id != (None if seen is None else seen.set_id)
+
+
+def sends_service(
+    plan: SwarmDeployPlan, planned: PlannedService, spec: Mapping[str, Any], held: Mapping[str, Any]
+) -> bool:
+    """Report whether a redeploy sends `spec` to a service that holds `held`."""
+    return rebinds_credential_set(plan.pinned.get(planned.reference)) or spec_differs(
+        spec, held, network_ids(plan)
+    )
+
+
+def _would_send(
+    plan: SwarmDeployPlan, planned: PlannedService, *, image: str | None = None
+) -> bool:
+    """Report whether the plan sends an existing service, with `image` in place of its own.
+
+    A service whose spec was not read, or cannot be built before the sequence creates what it
+    names, is sent.
+    """
+    if planned.current_spec is None:
+        return True
+    try:
+        sent = bound_spec(plan, planned)
+    except LookupError:
+        return True
+    if image is not None:
+        sent["TaskTemplate"]["ContainerSpec"]["Image"] = image
+    return sends_service(plan, planned, sent, planned.current_spec)
+
+
 def drifted_services(plan: SwarmDeployPlan) -> tuple[str, ...]:
     """Name the services to update whose running spec differs from the plan's, bar the image.
 
@@ -448,61 +546,38 @@ def drifted_services(plan: SwarmDeployPlan) -> tuple[str, ...]:
     form of the file's own reference counts as drift. A service whose spec cannot be built or
     was not read counts as drifted.
     """
-    ids = network_ids(plan)
     found: list[str] = []
     for planned in plan.services:
         if planned.action != "update":
             continue
-        held = planned.current_spec
-        if held is None:
-            found.append(planned.item.name)
-            continue
-        try:
-            sent = bound_spec(plan, planned, force_update=planned.force_update)
-        except LookupError:
-            found.append(planned.item.name)
-            continue
         current = planned.current_image
-        if current is not None and current != planned.image:
-            if not _same_reference(current, planned.reference):
-                found.append(planned.item.name)
-                continue
-            sent["TaskTemplate"]["ContainerSpec"]["Image"] = current
-        if spec_differs(sent, held, ids):
+        moved = current if current != planned.image else None
+        if (moved is not None and not _same_reference(moved, planned.reference)) or _would_send(
+            plan, planned, image=moved
+        ):
             found.append(planned.item.name)
     return tuple(found)
 
 
-def rerunning_jobs(plan: SwarmDeployPlan) -> tuple[str, ...]:
-    """Name the job services a redeploy would send, in plan order.
-
-    An unchanged job is not sent, so it does not run again; a job whose spec differs, whose
-    spec cannot be built yet, or whose image is bound to another credential set is sent.
-    """
-    ids = network_ids(plan)
-    found: list[str] = []
-    for planned in plan.services:
-        if planned.action != "update" or mode_type(planned.item.spec.get("Mode")) not in JOB_MODES:
-            continue
-        held = planned.current_spec
-        if held is None or _rebinds_set(plan.pinned.get(planned.reference)):
-            found.append(planned.item.name)
-            continue
-        try:
-            sent = bound_spec(plan, planned, force_update=planned.force_update)
-        except LookupError:
-            found.append(planned.item.name)
-            continue
-        if spec_differs(sent, held, ids):
-            found.append(planned.item.name)
-    return tuple(found)
-
-
-def _rebinds_set(pinned: PinnedImage | None) -> bool:
-    if pinned is None or pinned.credentials.source != "choice":
-        return False
-    seen = pinned.credentials.seen
-    return pinned.credentials.credential_set_id != (None if seen is None else seen.set_id)
+def _settled_plan(plan: SwarmDeployPlan, bound: Sequence[str]) -> SwarmDeployPlan:
+    """Return the plan with each service that would not be sent marked, and its digest."""
+    sent = {p.item.name: _would_send(plan, p) for p in plan.services if p.action == "update"}
+    lines = tuple(
+        replace(line, action="unchanged")
+        if line.kind == "service" and line.action == "update" and not sent[line.name]
+        else line
+        for line in plan.lines
+    )
+    return replace(
+        plan,
+        lines=lines,
+        digest=plan_digest(lines, [*bound, *_held_lines(plan)]),
+        jobs_rerun=tuple(
+            p.item.name
+            for p in plan.services
+            if sent.get(p.item.name) and mode_type(p.item.spec.get("Mode")) in JOB_MODES
+        ),
+    )
 
 
 async def _owner_access(
@@ -615,7 +690,7 @@ class SwarmStackPlanner:
         existing: bool = False,
         adopt: bool = False,
         choices: Mapping[str, CredentialChoice] | None = None,
-        resolve_images: bool = False,
+        settle_credentials: bool = False,
         check_collisions: bool = False,
         files: Sequence[CompanionFile] | None = None,
     ) -> ValidationReport:
@@ -633,7 +708,7 @@ class SwarmStackPlanner:
                 existing=existing,
                 adopt=adopt,
                 choices=choices,
-                resolve_images=resolve_images,
+                settle_credentials=settle_credentials,
                 check_collisions=check_collisions,
                 files=files,
             )
@@ -650,7 +725,7 @@ class SwarmStackPlanner:
         existing: bool = False,
         adopt: bool = False,
         choices: Mapping[str, CredentialChoice] | None = None,
-        resolve_images: bool = False,
+        settle_credentials: bool = False,
         check_collisions: bool = False,
         files: Sequence[CompanionFile] | None = None,
     ) -> SwarmDeployPlan:
@@ -659,11 +734,12 @@ class SwarmStackPlanner:
         `existing` validates a change to the stack called `name`, which needs write and every
         member writable. `adopt` validates a file for the namespace called `name`, which only an
         administrator may do and which must exist. Otherwise the caller needs create and the name
-        must be free across stacks, Compose projects and namespaces. With `resolve_images` the
-        credentials and digests are settled too, so a choice still needed is raised. With
-        `check_collisions` published ports are compared with the host: a port another service
-        holds is refused, the rest are warnings on the report. `files` is the candidate companion
-        file set; without it a stack's stored files are used and a new stack has none.
+        must be free across stacks, Compose projects and namespaces. With `settle_credentials`
+        each image's credentials are chosen and authorised too, so a choice still needed is
+        raised; no registry is asked for a digest. With `check_collisions` published ports are
+        compared with the host: a port another service holds is refused, the rest are warnings on
+        the report. `files` is the candidate companion file set; without it a stack's stored files
+        are used and a new stack has none.
         StackRejected carries the fields, findings and Compose's scrubbed stderr.
         """
         environment_id = await require_swarm(self._authoriser, self._hosts, actor, environment_id)
@@ -699,12 +775,13 @@ class SwarmStackPlanner:
         )
         return await self._plan(
             actor,
-            loaded,
+            await self._resolve(actor, loaded),
             remove_orphans=False,
             choices=choices,
-            resolve_images=resolve_images,
+            pinning="credentials" if settle_credentials else "none",
             documents=False,
             check_collisions=check_collisions,
+            adopt=adopt,
         )
 
     async def deploy_plan(
@@ -717,13 +794,15 @@ class SwarmStackPlanner:
         choices: Mapping[str, CredentialChoice] | None = None,
         resolve_images: bool = True,
         check_collisions: bool = False,
+        resolved: ResolvedStack | None = None,
     ) -> SwarmDeployPlan:
         """Plan a deploy or redeploy of the stored file and variables against the host now.
 
         The caller needs write on the stack and, as a standard user, on every member. With
         `resolve_images` false no credential is resolved and nothing is pinned. With
         `check_collisions` the plan refuses a published port another service holds, and carries
-        the warnings.
+        the warnings. `resolved`, from an earlier plan of this same row made under a lock still
+        held, saves resolving the file again; access and the host are always read anew.
         """
         if isinstance(actor, Principal):
             await require_swarm(self._authoriser, self._hosts, actor, environment_id)
@@ -734,23 +813,38 @@ class SwarmStackPlanner:
             raise ResourceNotFound("not found")
         environment_id = await self._require_stack_access(actor, environment_id, stack, "write")
         client = await self._hosts.client(environment_id)
-        values = await self._queries.variable_set(stack, None)
-        loaded = await self._load(
-            environment_id,
-            environment,
-            client,
-            stack,
-            stack.name,
-            stack.compose_file,
-            values,
-            submitted=False,
-        )
+        if resolved is None:
+            values = await self._queries.variable_set(stack, None)
+            loaded = await self._load(
+                environment_id,
+                environment,
+                client,
+                stack,
+                stack.name,
+                stack.compose_file,
+                values,
+                submitted=False,
+            )
+            resolved = await self._resolve(actor, loaded)
+        elif resolved.loaded.stack != stack:
+            raise ValueError("a resolved file is used only for the row it was resolved from")
+        else:
+            _everyone(resolved.project, actor, resolved.delivery)
+            resolved = replace(
+                resolved,
+                loaded=replace(
+                    resolved.loaded,
+                    environment_id=environment_id,
+                    environment=environment,
+                    client=client,
+                ),
+            )
         return await self._plan(
             actor,
-            loaded,
+            resolved,
             remove_orphans=remove_orphans,
             choices=choices,
-            resolve_images=resolve_images,
+            pinning="digests" if resolve_images else "none",
             documents=True,
             check_collisions=check_collisions,
         )
@@ -771,7 +865,7 @@ class SwarmStackPlanner:
             )
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(stack.name)
-        members = await read_namespace(client, environment_id, self._poke, key)
+        members = await read_whole_namespace(client, environment_id, self._poke, key)
         await self._require_writable(actor, environment_id, members)
         volumes = await read_namespace_volumes(client, key)
         return SwarmRemovePlan(
@@ -788,9 +882,7 @@ class SwarmStackPlanner:
         if actor.is_administrator:
             return
         client = await self._hosts.client(environment_id)
-        members = await read_namespace(
-            client, environment_id, self._poke, canonical_stack_key(stack.name)
-        )
+        members = await read_namespace(client, environment_id, self._poke, stack.name)
         await self._require_writable(actor, environment_id, members)
 
     async def credential_pickers(
@@ -825,7 +917,7 @@ class SwarmStackPlanner:
         if key in projects:
             raise StackNameInUse
         if members is None:
-            members = await read_namespace(client, environment_id, self._poke, key)
+            members = await read_whole_namespace(client, environment_id, self._poke, key)
         spellings = members.spellings
         if not spellings:
             raise StackRejected(
@@ -901,45 +993,56 @@ class SwarmStackPlanner:
             file_tokens,
         )
 
-    async def _plan(
-        self,
-        actor: Acting,
-        loaded: _Loaded,
-        *,
-        remove_orphans: bool,
-        choices: Mapping[str, CredentialChoice] | None,
-        resolve_images: bool,
-        documents: bool,
-        check_collisions: bool = False,
-    ) -> SwarmDeployPlan:
-        environment_id, client, stack = loaded.environment_id, loaded.client, loaded.stack
+    async def _resolve(self, actor: Acting, loaded: _Loaded) -> ResolvedStack:
+        """Run Compose over the file once and translate the result; the host is not read."""
         project, directory, delivery = await self._config(loaded)
         _everyone(project, actor, delivery)
         scanned = await asyncio.to_thread(scan, project, default_runtime=None, kind="swarm")
-        checks = _Checks(findings=list(scanned.findings))
         translation = _translation(
             actor,
             loaded,
             project,
             directory,
             delivery,
-            checks,
-            client,
+            _Checks(findings=list(scanned.findings)),
+            loaded.client,
             self._queries.server_paths(),
         )
         _secret_in_output(translation, loaded.values.secrets | delivery.whole_files)
+        return ResolvedStack(loaded, project, delivery, tuple(scanned.findings), translation)
+
+    async def _plan(
+        self,
+        actor: Acting,
+        resolved: ResolvedStack,
+        *,
+        remove_orphans: bool,
+        choices: Mapping[str, CredentialChoice] | None,
+        pinning: Pinning,
+        documents: bool,
+        check_collisions: bool = False,
+        adopt: bool = False,
+    ) -> SwarmDeployPlan:
+        loaded, translation, delivery = resolved.loaded, resolved.translation, resolved.delivery
+        environment_id, client, stack = loaded.environment_id, loaded.client, loaded.stack
+        checks = _Checks(findings=list(resolved.findings))
         key = canonical_stack_key(loaded.name)
+        if adopt:
+            members = await read_whole_namespace(client, environment_id, self._poke, key)
+        else:
+            members = await read_namespace(client, environment_id, self._poke, loaded.name)
         cluster = await self._cluster(
             environment_id,
             client,
             translation,
-            key,
-            stack,
-            documents=documents or not is_administrator(actor),
+            members,
+            documents=stack is not None and (documents or not is_administrator(actor)),
         )
         if stack is not None:
             await self._require_writable(actor, environment_id, cluster.members)
-        files, networks = await self._externals(actor, environment_id, translation, cluster, checks)
+        files, networks = await self._externals(
+            actor, environment_id, client, translation, cluster, checks
+        )
         manager, nodes = await self._pinned_nodes(
             actor, environment_id, client, translation, cluster, checks
         )
@@ -958,12 +1061,11 @@ class SwarmStackPlanner:
             if check_collisions
             else ()
         )
-        pins = await self._pins(actor, environment_id, client, translation, choices, resolve_images)
+        pins = await self._pins(actor, environment_id, client, translation, choices, pinning)
         return await asyncio.to_thread(
             self._assemble,
-            loaded=loaded,
-            project=hide_keys(project, delivery.secret_keys),
-            translation=translation,
+            resolved=resolved,
+            project=hide_keys(resolved.project, delivery.secret_keys),
             cluster=cluster,
             pins=pins,
             files=files,
@@ -995,7 +1097,13 @@ class SwarmStackPlanner:
     async def _config(self, loaded: _Loaded) -> tuple[ResolvedProject, Path, _Delivery]:
         cli = await self._queries.ready()
         try:
-            uses = await asyncio.to_thread(precheck, loaded.text, kind="swarm", files=loaded.files)
+            uses = await asyncio.to_thread(
+                precheck,
+                loaded.text,
+                kind="swarm",
+                files=loaded.files,
+                secret_names={n for n in loaded.secret_names if loaded.values.values.get(n)},
+            )
         except ComposeDocumentRejected as rejected:
             raise StackRejected(rejected.fields, rejected.reason, lines=rejected.lines) from None
         target = await build_target(loaded.environment, self._tls)
@@ -1053,31 +1161,58 @@ class SwarmStackPlanner:
         environment_id: int,
         client: EngineClient,
         translation: Translation,
-        key: str,
-        stack: StoredStack | None,
+        members: NamespaceMembers,
         *,
         documents: bool,
     ) -> _Cluster:
-        members = await read_namespace(client, environment_id, self._poke, key)
+        if not documents:
+            return _Cluster(members, {})
+        own = {service.spec.name: service.id for service in members.services}
+        wanted = [(item.name, own[item.name]) for item in translation.services if item.name in own]
+        reads = await settled_in_order(
+            [partial(self._document, client, environment_id, held) for _, held in wanted],
+            limit=HOST_READS,
+        )
         found: dict[str, ServiceDocument] = {}
-        if stack is not None and documents:
-            own = {service.spec.name: service for service in members.services}
-            for item in translation.services:
-                service = own.get(item.name)
-                if service is None:
-                    continue
-                document = await swarm_read(
-                    client.swarm_services.document(service.id), environment_id, self._poke
-                )
-                if document.id != service.id:
-                    raise ResourceNotFound("not found")
-                found[item.name] = document
+        for (name, service_id), read in zip(wanted, reads, strict=True):
+            document = read.result()
+            if document.id != service_id:
+                raise ResourceNotFound("not found")
+            found[name] = document
         return _Cluster(members, found)
+
+    async def _document(
+        self, client: EngineClient, environment_id: int, service_id: str
+    ) -> ServiceDocument:
+        return await swarm_read(
+            client.swarm_services.document(service_id), environment_id, self._poke
+        )
+
+    async def _external_network(
+        self, client: EngineClient, environment_id: EnvironmentPass, name: str
+    ) -> Network | None:
+        try:
+            return await resolve_network(self._inspector, environment_id, name, client=client)
+        except (ResourceNotFound, ObjectTooLarge):
+            return None
+
+    async def _external_file(
+        self,
+        client: EngineClient,
+        environment_id: EnvironmentPass,
+        kind: Literal["config", "secret"],
+        name: str,
+    ) -> tuple[str, str] | None:
+        try:
+            return await resolve_file(self._inspector, environment_id, kind, name, client=client)
+        except (ResourceNotFound, ObjectTooLarge):
+            return None
 
     async def _externals(
         self,
         actor: Acting,
         environment_id: EnvironmentPass,
+        client: EngineClient,
         translation: Translation,
         cluster: _Cluster,
         checks: _Checks,
@@ -1085,13 +1220,18 @@ class SwarmStackPlanner:
         files: dict[tuple[str, str], tuple[str, str]] = {}
         networks: dict[str, str] = {}
         administrator = is_administrator(actor)
+        names = dict.fromkeys(item.name for item in translation.networks if item.external)
+        network_reads = await settled_in_order(
+            [partial(self._external_network, client, environment_id, name) for name in names],
+            limit=HOST_READS,
+        )
+        found_networks = dict(zip(names, network_reads, strict=True))
         for item in translation.networks:
             if not item.external:
                 continue
             path = f"networks.{item.key}"
-            try:
-                network = await resolve_network(self._inspector, environment_id, item.name)
-            except (ResourceNotFound, ObjectTooLarge):
+            network = found_networks[item.name].result()
+            if network is None:
                 checks.errors.setdefault(path, NETWORK_UNAVAILABLE)
                 continue
             if network.scope != "swarm" and network.driver != "host":
@@ -1111,18 +1251,27 @@ class SwarmStackPlanner:
             if network.driver == "host":
                 checks.findings.append(StackFinding("network_host", path))
             networks[item.name] = network.id
+        wanted = dict.fromkeys(
+            (file.kind, file.name) for file in translation.files if file.external
+        )
+        file_reads = await settled_in_order(
+            [
+                partial(self._external_file, client, environment_id, kind, name)
+                for kind, name in wanted
+            ],
+            limit=HOST_READS,
+        )
+        found_files = dict(zip(wanted, file_reads, strict=True))
         for file in translation.files:
             if not file.external:
                 continue
             path = f"{file.kind}s.{file.key}"
             unavailable = CONFIG_UNAVAILABLE if file.kind == "config" else SECRET_UNAVAILABLE
-            try:
-                object_id, object_name = await resolve_file(
-                    self._inspector, environment_id, file.kind, file.name
-                )
-            except (ResourceNotFound, ObjectTooLarge):
+            held = found_files[(file.kind, file.name)].result()
+            if held is None:
                 checks.errors.setdefault(path, unavailable)
                 continue
+            object_id, object_name = held
             users = _file_users(translation, file)
             added = any(
                 not _holds_file(cluster, user.name, file.kind, object_id, object_name)
@@ -1281,41 +1430,71 @@ class SwarmStackPlanner:
         own_networks = {n.name for n in members.networks}
         configs = {c.name: c for c in members.configs}
         secrets = {s.name for s in members.secrets}
-        foreign: list[str] = []
+        wanted: list[tuple[str, Callable[[], Coroutine[Any, Any, bool]]]] = []
         for service in translation.services:
-            if service.name not in own_services and await self._service_exists(
-                client, environment_id, service.name
-            ):
-                foreign.append(f"Service {service.name}")
+            if service.name not in own_services:
+                read = partial(self._service_exists, client, environment_id, service.name)
+                wanted.append((f"Service {service.name}", read))
         for network in translation.networks:
-            if network.external or network.name in own_networks:
-                continue
-            if await self._network_exists(client, environment_id, network.name):
-                foreign.append(f"Network {network.name}")
+            if not network.external and network.name not in own_networks:
+                read = partial(self._network_exists, client, environment_id, network.name)
+                wanted.append((f"Network {network.name}", read))
         for file in translation.files:
             if file.external:
                 continue
             if file.kind == "config":
                 held = configs.get(file.name)
                 if held is None:
-                    if await self._config_exists(client, environment_id, file.name):
-                        foreign.append(f"Config {file.name}")
-                elif not await self._config_matches(client, environment_id, held.id, file):
-                    foreign.append(f"Config {file.name}")
-            elif file.name not in secrets and await self._secret_exists(
-                client, environment_id, file.name
-            ):
-                foreign.append(f"Secret {file.name}")
+                    read = partial(self._config_exists, client, environment_id, file.name)
+                    wanted.append((f"Config {file.name}", read))
+                else:
+                    differs = partial(self._config_differs, client, environment_id, held.id, file)
+                    wanted.append((f"Config {file.name}", differs))
+            elif file.name not in secrets:
+                read = partial(self._secret_exists, client, environment_id, file.name)
+                wanted.append((f"Secret {file.name}", read))
+        reads = await settled_in_order([read for _, read in wanted], limit=HOST_READS)
+        foreign = [name for (name, _), read in zip(wanted, reads, strict=True) if read.result()]
+        foreign += await self._foreign_volumes(environment_id, client, translation, key, nodes)
+        if foreign:
+            raise PreexistingObjects(sorted(dict.fromkeys(foreign)))
+
+    async def _foreign_volumes(
+        self,
+        environment_id: EnvironmentPass,
+        client: EngineClient,
+        translation: Translation,
+        key: str,
+        nodes: Mapping[str, EnvironmentPass],
+    ) -> list[str]:
+        """Name the stack's volumes that exist and are another's, on the nodes it is pinned to."""
+        wanted: dict[tuple[EnvironmentPass, str], EngineClient] = {}
+        unreachable: ProductError | None = None
         for use in translation.volumes:
             if use.external or not use.source:
                 continue
             node = nodes.get(use.service)
-            on_node = environment_id if node is None else node
-            holder = client if node is None else await self._hosts.client(on_node)
-            if await self._volume_foreign(holder, on_node, use.source, key):
-                foreign.append(f"Volume {use.source}")
-        if foreign:
-            raise PreexistingObjects(sorted(dict.fromkeys(foreign)))
+            try:
+                holder = client if node is None else await self._hosts.client(node)
+            except ProductError as error:
+                # Raised only after the volumes before this one, whose own failure comes first.
+                unreachable = error
+                break
+            wanted[(environment_id if node is None else node, use.source)] = holder
+        reads = await settled_in_order(
+            [partial(self._volume, holder, name) for (_, name), holder in wanted.items()],
+            limit=HOST_READS,
+        )
+        foreign: list[str] = []
+        for (on_node, name), read in zip(wanted, reads, strict=True):
+            volume = read.result()
+            if volume is None:
+                continue
+            if isinstance(volume, str) or await self._volume_foreign(volume, on_node, key):
+                foreign.append(f"Volume {name}")
+        if unreachable is not None:
+            raise unreachable
+        return foreign
 
     async def _service_exists(self, client: EngineClient, environment_id: int, name: str) -> bool:
         try:
@@ -1337,18 +1516,18 @@ class SwarmStackPlanner:
             return True
         return found.config.name == name
 
-    async def _config_matches(
+    async def _config_differs(
         self, client: EngineClient, environment_id: int, config_id: str, file: FileItem
     ) -> bool:
         if file.data is None:
-            return False
+            return True
         try:
             document: ConfigDocument = await swarm_read(
                 client.swarm_configs.inspect(config_id), environment_id, self._poke
             )
         except (ResourceNotFound, SwarmListTooLarge):
-            return False
-        return document.config.id == config_id and document.data == file.data.reveal()
+            return True
+        return document.config.id != config_id or document.data != file.data.reveal()
 
     async def _secret_exists(self, client: EngineClient, environment_id: int, name: str) -> bool:
         try:
@@ -1372,19 +1551,20 @@ class SwarmStackPlanner:
             raise unavailable_from(error) from None
         return found.name == name
 
-    async def _volume_foreign(
-        self, client: EngineClient, environment_id: int, name: str, key: str
-    ) -> bool:
+    async def _volume(
+        self, client: EngineClient, name: str
+    ) -> Volume | Literal["unreadable"] | None:
         try:
-            volume: Volume = await client.volumes.inspect(name)
+            volume = await client.volumes.inspect(name)
         except EngineNotFound:
-            return False
+            return None
         except ResponseTooLarge:
-            return True
+            return "unreadable"
         except EngineError as error:
             raise unavailable_from(error) from None
-        if volume.name != name:
-            return False
+        return volume if volume.name == name else None
+
+    async def _volume_foreign(self, volume: Volume, environment_id: int, key: str) -> bool:
         carried = volume.labels.get(SWARM_NAMESPACE_LABEL)
         if self._imported is not None and self._imported.holds(environment_id, key, volume.name):
             own = self._imported.accepts(environment_id, key, volume.name, volume.created_at)
@@ -1401,9 +1581,9 @@ class SwarmStackPlanner:
         client: EngineClient,
         translation: Translation,
         choices: Mapping[str, CredentialChoice] | None,
-        resolve_images: bool,
+        pinning: Pinning,
     ) -> dict[str, PinnedImage | None]:
-        if not resolve_images:
+        if pinning == "none":
             return {}
         pins: dict[str, PinnedImage | None] = {}
         problems: dict[str, str] = {}
@@ -1418,9 +1598,8 @@ class SwarmStackPlanner:
                     reason = stronger_reason(reason, "invalid")
                     continue
             try:
-                pins[reference] = await pin_image(
+                pins[reference] = await settle_image(
                     self._credentials,
-                    client,
                     actor,
                     environment_id,
                     reference,
@@ -1445,14 +1624,26 @@ class SwarmStackPlanner:
             raise StackCredentialsRefused(problems, reason, refused)
         if problems:
             raise StackRejected(problems, reason)
+        if pinning == "credentials":
+            return pins
+        gates: defaultdict[str, asyncio.Semaphore] = defaultdict(
+            lambda: asyncio.Semaphore(REGISTRY_LOOKUPS)
+        )
+        wanted = {name: pin for name, pin in pins.items() if pin is not None and not pin.pinned}
+        lookups = await settled_in_order(
+            [partial(pin_settled, client, environment_id, pin) for pin in wanted.values()],
+            limit=HOST_READS,
+            gates=[gates[pin.reference.registry_address] for pin in wanted.values()],
+        )
+        for reference, lookup in zip(wanted, lookups, strict=True):
+            pins[reference] = lookup.result()
         return pins
 
     def _assemble(
         self,
         *,
-        loaded: _Loaded,
+        resolved: ResolvedStack,
         project: ResolvedProject,
-        translation: Translation,
         cluster: _Cluster,
         pins: Mapping[str, PinnedImage | None],
         files: Mapping[tuple[str, str], tuple[str, str]],
@@ -1464,6 +1655,7 @@ class SwarmStackPlanner:
         secrets: frozenset[str],
     ) -> SwarmDeployPlan:
         members = cluster.members
+        loaded, translation = resolved.loaded, resolved.translation
         stack = loaded.stack
         name = loaded.name
         prefix = f"{canonical_stack_key(name)}_"
@@ -1586,20 +1778,21 @@ class SwarmStackPlanner:
             reference for reference, pin in pins.items() if pin is not None and not pin.pinned
         )
         restricted = refused_stack_options(checks.findings) if is_administrator(actor) else ()
-        resolved = resolved_digest(project, secrets)
+        values_digest = resolved_digest(project, secrets)
         bound = [
             *(f"image service {entry.item.name} {entry.image}" for entry in planned),
-            f"resolved {resolved}",
+            f"resolved {values_digest}",
         ]
         plan = SwarmDeployPlan(
             stack_name=name,
+            resolved=resolved,
             translation=translation,
             lines=tuple(lines),
-            digest=plan_digest(lines, bound),
+            digest="",
             pinned=dict(pins),
             restricted=restricted,
             compose_digest=file_digest(loaded.text),
-            resolved_digest=resolved,
+            resolved_digest=values_digest,
             remove_orphans=remove_orphans,
             services=tuple(planned),
             files={**_own_files(members), **files},
@@ -1612,7 +1805,7 @@ class SwarmStackPlanner:
             members=members.count,
             warnings=warnings,
         )
-        return replace(plan, jobs_rerun=rerunning_jobs(plan))
+        return _settled_plan(plan, bound)
 
 
 def _member_lines(members: NamespaceMembers) -> tuple[PlanLine, ...]:

@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from jinja2 import pass_context
 from jinja2.runtime import Context
 
-from app import netpolicy
+from app import netpolicy, self_identity
 from app.config import ENV_PREFIX, SECRET_KEY_VAR, TLS_SELF_SIGNED_VAR, Settings, load_settings
 from app.db import engine as db_engine
 from app.db.engine import Database, connect
@@ -404,6 +404,10 @@ async def serving_app(app: FastAPI, settings: Settings, template: Path) -> Async
     shutil.copyfile(template, settings.db_path)
     # Startup registers the key forms with the process-wide scrubber; later tests start clean.
     held = DEFAULT_SCRUBBER._secret_values
+    patches = pytest.MonkeyPatch()
+    # The application must not take a container the tests themselves run in for its own.
+    patches.setattr(self_identity, "MOUNTINFO_FILE", settings.data_dir / "no-mountinfo")
+    patches.setattr(self_identity, "CGROUP_FILE", settings.data_dir / "no-cgroup")
     try:
         async with app.router.lifespan_context(app):
             # The scheduler's catch-up refresh starts with the lifespan; let it finish before a
@@ -411,6 +415,7 @@ async def serving_app(app: FastAPI, settings: Settings, template: Path) -> Async
             await app.state.runtime.scheduler.scheduler.idle()
             yield app
     finally:
+        patches.undo()
         DEFAULT_SCRUBBER._secret_values = held
 
 

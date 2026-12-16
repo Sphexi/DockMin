@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from app.self_identity import HomeEnvironment, SelfIdentity
+from app.self_identity import EnvironmentRef, HomeEnvironment, SelfIdentity
 from app.services.instance import RestartDispatcher
 from tests.access_support import container_id
 from tests.docker_engine.container_engine import ContainerEngine
@@ -35,6 +35,10 @@ def identity_of(
         volumes={world.local_id: frozenset(volumes), world.remote_id: frozenset(volumes)},
         restartable_via=world.local_id if restartable else None,
         unreadable=tuple(unreadable),
+        read={
+            world.local_id: EnvironmentRef(world.local_id, "unix_socket"),
+            world.remote_id: EnvironmentRef(world.remote_id, "tcp_tls"),
+        },
     )
 
 

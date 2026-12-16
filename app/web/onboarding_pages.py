@@ -39,6 +39,10 @@ EXTRA_REASONS: Final = {
     "name_in_use": "A Compose stack of this name is managed.",
     "busy": "Another action on it is in progress.",
     "unreadable": "The files could not be read.",
+    "own_service_unknown": (
+        "dockmin cannot yet tell whether this stack contains the service it runs as. "
+        "Run this review again shortly."
+    ),
 }
 OUTCOMES: Final = {
     "ambiguous": "More than one set can read this image. Choose one.",

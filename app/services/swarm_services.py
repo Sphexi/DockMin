@@ -11,9 +11,9 @@ import anyio
 from pydantic import SecretStr
 
 from app.auth.errors import (
-    SELF_PROTECTED_REASON,
     ProductError,
     ResourceNotFound,
+    SelfIdentityIncomplete,
     SelfProtected,
     ValidationFailed,
 )
@@ -832,9 +832,12 @@ class SwarmServiceActions(SwarmServiceBase):
         except (EnvironmentUnavailable, ObjectTooLarge):
             audit.refuse()
             raise
-        if self._self_identity().protects_service(environment_id, service_id):
-            audit.reason = SELF_PROTECTED_REASON
-            raise SelfProtected.service()
+        identity = self._self_identity()
+        if identity.protects_service(environment_id, service_id):
+            unknown = identity.swarm_unknown(environment_id)
+            refusal = SelfIdentityIncomplete if unknown else SelfProtected
+            audit.reason = refusal.reason
+            raise refusal.service()
         return checked, await audited_client(self._hosts, checked)
 
     async def _fresh(self, environment_id: EnvironmentPass, service_id: str) -> Any:

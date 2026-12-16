@@ -113,7 +113,7 @@ Both stage names apply to a local socket and a remote host. The two API version 
 
 | Message | Cause | Fix |
 |---|---|---|
-| The Instance page lists environments under the notice `Some environments could not be read, so the protection …` | When dockmin looked for its own container, those environments did not answer within 8 s, and none had been read before | Fix the environment ([Local socket](#local-socket), [Remote host over TLS](#remote-host-over-tls)). dockmin looks again after 5 s, then 10 s, doubling up to 5 minutes, until every environment has answered |
+| The Instance page lists environments under the notice `Some environments could not be read, so the protection …` | When dockmin looked for its own container, those environments did not answer within 8 s, and none had been read before | Fix the environment ([Local socket](#local-socket), [Remote host over TLS](#remote-host-over-tls)). dockmin looks again after 5 s, then 10 s, doubling up to 5 minutes, until every environment has answered. For a Swarm manager that answers and stays listed, see [Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown) |
 
 Creating, deleting or testing an environment, or changing its connection, looks again at once.
 

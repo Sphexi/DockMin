@@ -2,9 +2,10 @@
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncIterator, Coroutine, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final
 
 import yaml
@@ -43,6 +44,7 @@ __all__ = [
     "read_labelled_names",
     "read_labelled_networks",
     "read_labelled_volumes",
+    "settled_in_order",
     "stronger_reason",
     "swarm_namespaces_apply",
 ]
@@ -222,6 +224,42 @@ async def concurrent() -> AsyncIterator[_Group]:
     for task in group.tasks:
         if not task.cancelled() and (error := task.exception()) is not None:
             raise error from None
+
+
+async def settled_in_order[T](
+    reads: Sequence[Callable[[], Coroutine[Any, Any, T]]],
+    *,
+    limit: int,
+    gates: Sequence[asyncio.Semaphore] | None = None,
+) -> list[asyncio.Task[T]]:
+    """Run reads together, at most `limit` at once, and return their ended tasks in order.
+
+    A failed read cancels those after it and lets those before it end, so taking `result()` of
+    each in order raises what running them one after another would raise. `gates` holds one
+    semaphore per read, taken before a place under `limit`. No read outlives the call.
+    """
+    places = asyncio.Semaphore(limit)
+    held: Sequence[asyncio.Semaphore | None] = [None] * len(reads) if gates is None else gates
+
+    async def run(read: Callable[[], Coroutine[Any, Any, T]], gate: asyncio.Semaphore | None) -> T:
+        async with gate or nullcontext(), places:
+            return await read()
+
+    def cancel_later(ordinal: int, ended: asyncio.Task[T]) -> None:
+        if not ended.cancelled() and ended.exception() is not None:
+            for later in tasks[ordinal + 1 :]:
+                later.cancel()
+
+    tasks = [asyncio.ensure_future(run(read, gate)) for read, gate in zip(reads, held, strict=True)]
+    for ordinal, task in enumerate(tasks):
+        task.add_done_callback(partial(cancel_later, ordinal))
+    try:
+        if tasks:
+            await asyncio.wait(tasks)
+    except BaseException:
+        await _cancel_and_settle(tasks)
+        raise
+    return tasks
 
 
 def _folded(labelled: Sequence[ContainerSummary | Network | Volume], label: str) -> set[str]:

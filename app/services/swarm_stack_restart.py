@@ -9,7 +9,7 @@ from typing import Any, Final, Literal
 
 import anyio
 
-from app.auth.errors import SELF_PROTECTED_REASON, ProductError, ResourceNotFound, SelfProtected
+from app.auth.errors import ProductError, ResourceNotFound, SelfIdentityIncomplete, SelfProtected
 from app.db.engine import Database
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.clocked import Clock
@@ -19,7 +19,7 @@ from app.docker_engine.errors import EngineError, NotFound
 from app.docker_engine.models import SwarmService
 from app.scheduler.model import RunSkipped
 from app.self_identity import SelfIdentitySource, no_identity
-from app.services.access import canonical_stack_key, is_canonical_id
+from app.services.access import is_canonical_id
 from app.services.acting import Acting, AutomationAuthority
 from app.services.activity import (
     ActivityRecorder,
@@ -137,7 +137,8 @@ class SwarmStackRestart:
 
         TypeError for a caller that is not an automation run. A member set or version that
         differs from the plan is ChangedSinceReview before anything is sent; a service of the
-        stack that is dockmin's own is SelfProtected.
+        stack that is dockmin's own is SelfProtected, and any stack is SelfIdentityIncomplete
+        while that service is unknown.
         """
         audit = current_audit()
         if not isinstance(actor, AutomationAuthority):
@@ -168,9 +169,7 @@ class SwarmStackRestart:
             except (ObjectBusy, RunSkipped):
                 audit.refuse()
                 raise
-            await self._check_plan(
-                client, environment_id, row.name, canonical_stack_key(row.name), ordered
-            )
+            await self._check_plan(client, environment_id, row.name, ordered)
             sent: list[str] = []
             for member in ordered:
                 await self._send(actor, client, environment_id, row.name, member, sent)
@@ -193,17 +192,20 @@ class SwarmStackRestart:
         client: EngineClient,
         environment_id: int,
         name: str,
-        key: str,
         planned: Sequence[PlannedMember],
     ) -> None:
         audit = current_audit()
-        namespace = await audited_list_read(read_namespace(client, environment_id, self._poke, key))
+        namespace = await audited_list_read(
+            read_namespace(client, environment_id, self._poke, name)
+        )
         identity = self._self_identity()
         if identity.protects_stack(environment_id, name) or any(
             identity.protects_service(environment_id, service.id) for service in namespace.services
         ):
-            audit.reason = SELF_PROTECTED_REASON
-            raise SelfProtected.stack(name)
+            unknown = identity.swarm_unknown(environment_id)
+            refusal = SelfIdentityIncomplete if unknown else SelfProtected
+            audit.reason = refusal.reason
+            raise refusal.stack(name)
         kinds = {service.id: member_kind(service) for service in namespace.services}
         audit.detail.update(
             jobs_left=sum(kind == "job" for kind in kinds.values()),

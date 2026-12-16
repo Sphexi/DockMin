@@ -191,6 +191,7 @@ class OnboardingService:
             objects_beyond=found.beyond,
             images_complete=scan.complete,
             objects_complete=found.complete,
+            swarm_withheld=found.withheld,
         )
 
     async def resolve_ownership(
@@ -286,6 +287,7 @@ class OnboardingService:
         self, actor: Principal, environment_id: EnvironmentPass, environment_type: str | None
     ) -> tuple[tuple[StackTarget, ...], tuple[ProtectedObject, ...], int]:
         own = await self._objects.own_stack_keys(environment_id)
+        unknown = self._objects.swarm_unknown(environment_id)
         targets: list[StackTarget] = []
         protected: list[ProtectedObject] = []
         projects, dismissed = await self._stack_queries.undismissed_unmanaged(actor, environment_id)
@@ -315,6 +317,8 @@ class OnboardingService:
                     continue
                 if canonical_stack_key(row.name) in own:
                     protected.append(ProtectedObject("stack", row.name, row.name))
+                elif unknown:
+                    targets.append(StackTarget("swarm", row.name, reason="own_service_unknown"))
                 elif row.adoptable:
                     targets.append(
                         await self._read_one(

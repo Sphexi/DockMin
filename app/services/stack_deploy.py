@@ -93,6 +93,7 @@ from app.services.stack_restrictions import (
 
 __all__ = [
     "CONFIG_SLOT_WAIT_SECONDS",
+    "MIN_SECRET_TERM",
     "ChangedSinceReview",
     "ComposeNotReady",
     "FindingView",
@@ -424,7 +425,7 @@ def delivered_sources(uses: FileUses, files: Sequence[CompanionFile]) -> tuple[C
     return tuple(found.values())
 
 
-_MIN_LINE_TERM: Final = 8
+MIN_SECRET_TERM: Final = 8
 _ANONYMOUS: Final = re.compile(r"[0-9a-f]{64}")
 # Above this much secret text, its spellings are worked out in a worker thread.
 INLINE_SECRET_CHARS: Final = 4096
@@ -445,7 +446,7 @@ def file_secret_values(files: Sequence[CompanionFile], uses: FileUses) -> frozen
             continue
         values.update({item.content, item.content.strip()})
         for line in item.content.splitlines():
-            if len(line.strip()) >= _MIN_LINE_TERM:
+            if len(line.strip()) >= MIN_SECRET_TERM:
                 values.update({line, line.strip()})
             if item.name in read_as_env:
                 _, separator, value = line.partition("=")

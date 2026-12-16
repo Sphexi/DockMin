@@ -237,7 +237,10 @@ class SwarmStackRedeployRequest(BaseModel):
 class SwarmStackPlanLineModel(BaseModel):
     """One object the redeploy creates, updates, removes or leaves."""
 
-    action: str = Field(description="`create`, `update`, `remove` or `keep`.")
+    action: str = Field(
+        description="`create`, `update`, `unchanged`, `remove` or `keep`. "
+        "An `unchanged` service already holds what the file says and is not sent."
+    )
     kind: str = Field(description="`network`, `config`, `secret` or `service`.")
     name: str = Field(description="The object name.")
 
@@ -259,7 +262,10 @@ class SwarmStackPlanModel(BaseModel):
     expected_inputs_digest: str | None = Field(
         description="SHA-256 over the variables and files; null while none is recorded."
     )
-    expected_plan: str = Field(description="SHA-256 over the plan's lines.")
+    expected_plan: str = Field(
+        description="SHA-256 over the plan's lines and what each service holds now. A change to a "
+        "service, or a restart of the server, refuses a redeploy bound to it."
+    )
     remove_orphans: bool = Field(description="Whether the plan removes orphaned services.")
     lines: list[SwarmStackPlanLineModel] = Field(
         description="Every object the redeploy acts on, in the order it acts: networks, configs, "
@@ -378,6 +384,7 @@ def _plan(plan: SwarmRedeployConfirmation) -> SwarmStackPlanModel:
         *plan.secrets_create,
         *plan.services_create,
         *plan.services_update,
+        *plan.services_unchanged,
         *plan.services_remove,
         *plan.configs_remove,
         *plan.secrets_remove,
@@ -612,6 +619,7 @@ _REDEPLOY_RESPONSES: Final = _write_responses(
     *_PLAN_CONFLICTS,
     ReasonCode.CHANGED_SINCE_REVIEW,
     ReasonCode.OBJECT_BUSY,
+    ReasonCode.SELF_IDENTITY_INCOMPLETE,
     ReasonCode.SELF_PROTECTED,
     redeploy=True,
 )

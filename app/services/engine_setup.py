@@ -1,5 +1,6 @@
 """Start-up and shutdown of what the Docker Engine access needs: workdir, clients, refreshes."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -96,8 +97,14 @@ def build_engine_runtime(
     clock: Clock,
     compose: ComposeRuntime | None = None,
     instance_name: str = DEFAULT_INSTANCE_NAME,
+    type_changed: Callable[[], None] | None = None,
+    became_reachable: Callable[[int], None] | None = None,
 ) -> EngineRuntime:
-    """Assemble the Engine runtime; snapshot refreshes run only when asked for."""
+    """Assemble the Engine runtime; snapshot refreshes run only when asked for.
+
+    `type_changed` is called after a refresh stored another environment type, and
+    `became_reachable` after one stored that an environment answers again.
+    """
     registry = EngineClientRegistry()
     probes = ProbeCoordinator()
     service = EnvironmentSnapshotService(
@@ -107,6 +114,8 @@ def build_engine_runtime(
         probes=probes,
         clock=clock,
         compose_version=(lambda: None) if compose is None else (lambda: compose.version_text),
+        type_changed=(lambda: None) if type_changed is None else type_changed,
+        became_reachable=(lambda _: None) if became_reachable is None else became_reachable,
     )
     return EngineRuntime(
         registry=registry,

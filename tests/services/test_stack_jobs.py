@@ -18,7 +18,11 @@ from app.services.stack_deploy import (
 from app.services.stack_jobs import (
     MAX_JOBS_PER_PROCESS,
     MAX_JOBS_PER_USER,
+    MAX_PROBLEM_PATH,
+    MAX_PROBLEM_TEXT,
+    MAX_PROBLEMS,
     StackJobRegistry,
+    StackProblem,
     StackProgress,
     TooManyStackJobs,
 )
@@ -245,6 +249,56 @@ async def test_a_job_that_raises_fails_with_a_product_written_outcome(
     assert (view.outcome.ok, view.outcome.reason) == (False, reason)
     assert "secret-detail" not in view.outcome.message
     assert message is None or view.outcome.message == message
+
+
+async def test_a_refusal_that_names_places_in_the_file_lists_them_in_order_and_counts_them(
+    registry: StackJobRegistry,
+) -> None:
+    gone = "This config is not available."
+    fields = {"configs.b": gone, "configs.a": gone, "compose_file": "Too large."}
+    job_id = begin(registry, ADMIN, failing_with(StackRejected(fields, "invalid")))
+
+    await ended(registry, job_id)
+
+    outcome = registry.view(job_id, ADMIN).outcome
+    assert outcome is not None
+    assert outcome.message == "The operation was refused because of 3 problems."
+    assert outcome.problems == (
+        StackProblem("configs.b", gone),
+        StackProblem("configs.a", gone),
+        StackProblem(None, "Too large."),
+    )
+    assert outcome.more_problems == 0
+
+
+async def test_a_refusal_without_a_place_in_the_file_is_its_message_alone(
+    registry: StackJobRegistry,
+) -> None:
+    error = StackRejected({"stack": "You cannot change every object."}, "restricted")
+    job_id = begin(registry, ADMIN, failing_with(error))
+
+    await ended(registry, job_id)
+
+    outcome = registry.view(job_id, ADMIN).outcome
+    assert outcome is not None
+    assert (outcome.message, outcome.problems) == ("You cannot change every object.", ())
+
+
+async def test_the_listed_problems_of_a_refusal_are_bounded_in_number_and_length(
+    registry: StackJobRegistry,
+) -> None:
+    long = "x" * (MAX_PROBLEM_TEXT + 1)
+    fields = {f"configs.{number:03d}{long}": long for number in range(MAX_PROBLEMS + 2)}
+    job_id = begin(registry, ADMIN, failing_with(StackRejected(fields, "invalid")))
+
+    await ended(registry, job_id)
+
+    outcome = registry.view(job_id, ADMIN).outcome
+    assert outcome is not None
+    assert (len(outcome.problems), outcome.more_problems) == (MAX_PROBLEMS, 2)
+    first = outcome.problems[0]
+    assert first.path is not None and len(first.path) == MAX_PROBLEM_PATH
+    assert len(first.message) == MAX_PROBLEM_TEXT
 
 
 async def test_a_failed_compose_command_keeps_its_exit_code_stderr_and_progress(

@@ -14,6 +14,7 @@ from app.auth.errors import (
     SELF_PROTECTED_REASON,
     ProductError,
     ResourceNotFound,
+    SelfIdentityIncomplete,
     SelfProtected,
     ValidationFailed,
 )
@@ -59,6 +60,7 @@ from app.services.object_inspector import (
     unavailable_from,
 )
 from app.services.object_locks import LockHolder, ObjectKey, ObjectLockRegistry
+from app.services.service_restrictions import constraints_of, parse_constraint
 from app.services.swarm import (
     AVAILABILITIES,
     SETTLE_SECONDS,
@@ -295,6 +297,39 @@ def _reads(placement: dict[str, Any], wanted: set[str]) -> bool:
     return False
 
 
+def placement_broken(
+    constraints: Sequence[str],
+    *,
+    role: tuple[str, str] | None = None,
+    labels: tuple[Mapping[str, str], Mapping[str, str]] | None = None,
+) -> bool:
+    """Report whether a (before, after) change of a node's role or labels breaks a constraint.
+
+    Compares as Swarm does: a label key exactly, every other name and value without regard to
+    case, and a missing label as an empty value. A constraint that cannot be parsed counts as
+    broken.
+    """
+    for constraint in constraints:
+        parsed = parse_constraint(constraint)
+        if parsed is None:
+            return True
+        key, operator, value = parsed
+        name = key.casefold()
+        if role is not None and name == "node.role":
+            before, after = role
+        elif labels is not None and name.startswith(_LABEL_DESCRIPTOR_PREFIX):
+            label = key[len(_LABEL_DESCRIPTOR_PREFIX) :]
+            before, after = labels[0].get(label, ""), labels[1].get(label, "")
+        else:
+            continue
+        matched, matches = (
+            (text.casefold() == value.casefold()) is (operator == "==") for text in (before, after)
+        )
+        if matched and not matches:
+            return True
+    return False
+
+
 def stored_labels(document: NodeDocument) -> dict[str, str]:
     """Return the labels a node document carries."""
     raw = document.spec.get("Labels")
@@ -353,16 +388,19 @@ class NodeService:
         `expected_version` and `expected_availability` are what the confirmation showed; a node
         that no longer matches refuses the change. Docker reschedules the tasks of a drained
         node; nothing is removed here. ValidationFailed keyed `availability` for another value.
-        SelfProtected when asked to drain the node that runs the container dockmin runs in.
+        SelfProtected when asked to drain the node that runs the container dockmin runs in;
+        SelfIdentityIncomplete when asked to drain any node while that one is unknown.
         """
         audit = current_audit()
         environment_id = await self._admit(actor, environment_id, node_id)
         if availability not in AVAILABILITIES:
             audit.reason = "invalid"
             raise ValidationFailed({"availability": "Choose active, pause or drain."})
-        if availability == "drain" and self._self_identity().protects_node(environment_id, node_id):
-            audit.reason = SELF_PROTECTED_REASON
-            raise SelfProtected.node()
+        if availability == "drain":
+            self._refuse_unknown(environment_id)
+            if self._self_identity().protects_node(environment_id, node_id):
+                audit.reason = SELF_PROTECTED_REASON
+                raise SelfProtected.node()
         client = await audited_client(self._hosts, environment_id)
         holder = LockHolder(UserActor.of(actor), actor.username, "availability")
         async with hold_all(self._locks, [ObjectKey(environment_id, "node", node_id)], holder):
@@ -422,13 +460,16 @@ class NodeService:
         `expected_version` and `expected_role` are what the confirmation showed. Refused before
         any Engine write, with NodeChangeRefused carrying the reason: `last_manager`,
         `connected_manager` (the manager this environment connects through), `quorum_lost`
-        (fewer reachable managers than the new quorum) or `node_not_ready`.
+        (fewer reachable managers than the new quorum) or `node_not_ready`. SelfProtected when
+        the role breaks a placement constraint of the service dockmin runs as, on the node that
+        runs it; SelfIdentityIncomplete for every role change while that node is unknown.
         """
         audit = current_audit()
         environment_id = await self._admit(actor, environment_id, node_id)
         if role not in ROLES:
             audit.reason = "invalid"
             raise ValidationFailed({"role": "Choose manager or worker."})
+        self._refuse_unknown(environment_id)
         client = await audited_client(self._hosts, environment_id)
         holder = LockHolder(UserActor.of(actor), actor.username, "role")
         async with hold_all(self._locks, [ObjectKey(environment_id, "node", node_id)], holder):
@@ -477,6 +518,7 @@ class NodeService:
             if plan.refusal is not None:
                 audit.reason = plan.refusal
                 raise NodeChangeRefused(plan.refusal)
+            await self._refuse_eviction(client, environment_id, node_id, role=(before, role))
             body: dict[str, Any] = dict(document.spec)
             body["Role"] = role
             await self._send(
@@ -511,6 +553,8 @@ class NodeService:
         `expected_labels` is the digest the confirmation showed (`labels_digest` of the stored
         labels). ValidationFailed for a malformed or reserved label; NodeChangeRefused
         `labels_truncated` when the stored labels are too large to have been shown whole.
+        SelfProtected when the labels break a placement constraint of the service dockmin runs
+        as, on the node that runs it; SelfIdentityIncomplete while that node is unknown.
         """
         audit = current_audit()
         environment_id = await self._admit(actor, environment_id, node_id)
@@ -519,6 +563,7 @@ class NodeService:
         except ValidationFailed:
             audit.reason = "invalid"
             raise
+        self._refuse_unknown(environment_id)
         client = await audited_client(self._hosts, environment_id)
         holder = LockHolder(UserActor.of(actor), actor.username, "labels")
         async with hold_all(self._locks, [ObjectKey(environment_id, "node", node_id)], holder):
@@ -559,6 +604,7 @@ class NodeService:
             if not changes:
                 audit.unchanged()
                 return result
+            await self._refuse_eviction(client, environment_id, node_id, labels=(stored, labels))
             body: dict[str, Any] = dict(document.spec)
             body["Labels"] = labels
             await self._send(
@@ -590,11 +636,12 @@ class NodeService:
         """Remove a worker whose status is down from the swarm; administrators only.
 
         Never forced. NodeChangeRefused with `node_is_manager` or `node_not_down`; SelfProtected
-        for the node that runs the container dockmin runs in; NodeGone when the node is already
-        absent.
+        for the node that runs the container dockmin runs in; SelfIdentityIncomplete while that
+        node is unknown; NodeGone when the node is already absent.
         """
         audit = current_audit()
         environment_id = await self._admit(actor, environment_id, node_id)
+        self._refuse_unknown(environment_id)
         if self._self_identity().protects_node(environment_id, node_id):
             audit.reason = SELF_PROTECTED_REASON
             raise SelfProtected(SELF_NODE_REMOVAL)
@@ -636,6 +683,38 @@ class NodeService:
                 document.version,
             )
         return NodeRemoved(environment_id, node_id, hostname)
+
+    def _refuse_unknown(self, environment_id: int) -> None:
+        """Raise SelfIdentityIncomplete, recording it, while dockmin's own node is unknown."""
+        if self._self_identity().swarm_unknown(environment_id):
+            current_audit().reason = SelfIdentityIncomplete.reason
+            raise SelfIdentityIncomplete.node()
+
+    async def _refuse_eviction(
+        self,
+        client: EngineClient,
+        environment_id: int,
+        node_id: str,
+        *,
+        role: tuple[str, str] | None = None,
+        labels: tuple[Mapping[str, str], Mapping[str, str]] | None = None,
+    ) -> None:
+        """Raise SelfProtected when the change makes Swarm move dockmin's own task off the node."""
+        self._refuse_unknown(environment_id)
+        identity = self._self_identity()
+        own = identity.swarm_service.get(environment_id)
+        if own is None or not identity.protects_node(environment_id, node_id):
+            return
+        audit = current_audit()
+        try:
+            service = await client.swarm_services.inspect(own)
+        except EngineError as error:
+            audit.reason = SELF_PROTECTED_REASON
+            raise SelfProtected.node_unverified() from error
+        constraints = constraints_of({"TaskTemplate": service.spec.task_template})
+        if service.id != own or placement_broken(constraints, role=role, labels=labels):
+            audit.reason = SELF_PROTECTED_REASON
+            raise SelfProtected.node_placement()
 
     async def _admit(self, actor: Principal, environment_id: int, node_id: str) -> EnvironmentPass:
         checked = await require_swarm(self._authoriser, self._hosts, actor, environment_id)

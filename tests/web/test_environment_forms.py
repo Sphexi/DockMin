@@ -248,6 +248,50 @@ async def test_a_rename_with_a_group_and_tag_change_saves_without_reaching_the_h
     assert world.probes.calls == []
 
 
+class StubResolver:
+    """Records what it was told about environments and which looks it was asked for."""
+
+    def __init__(self) -> None:
+        self.told: list[object] = []
+
+    def forget(self, environment_id: int) -> None:
+        self.told.append(environment_id)
+
+    def request(self) -> None:
+        self.told.append("look")
+
+    async def aclose(self) -> None: ...
+
+
+async def test_only_a_changed_connection_drops_what_dockmin_read_of_the_host_about_itself(
+    admin_client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = StubResolver()
+    monkeypatch.setattr(world.app.state.runtime, "self_identity_resolver", resolver)
+    path = f"/environments/{world.remote_id}/edit"
+    form = {
+        "kind": "tcp_tls",
+        "host": "remote.example.test",
+        "port": "2376",
+        "reviewed_endpoint": REMOTE_ENDPOINT,
+    }
+    await admin_client.post(path, data=csrf_form(admin_client, name="renamed", **form))
+    after_rename = list(resolver.told)
+
+    moved = await admin_client.post(
+        path,
+        data=csrf_form(
+            admin_client,
+            name="renamed",
+            **{**form, "port": "2377", "reviewed_endpoint": "tcp://remote.example.test:2377"},
+        ),
+    )
+
+    assert moved.status_code == SEE_OTHER
+    assert after_rename == []
+    assert resolver.told == [world.remote_id, "look", world.remote_id, "look", "look"]
+
+
 async def test_granting_and_revoking_access_takes_effect_on_the_users_next_request(
     admin_client: AsyncClient, standard_client: AsyncClient, world: World
 ) -> None:

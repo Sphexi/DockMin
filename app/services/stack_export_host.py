@@ -51,7 +51,7 @@ async def read_project_host(
         ]
         volumes = [v for v in await labelled_volumes(client) if in_project(v.labels, key)]
     else:
-        members = await read_namespace(client, environment_id, None, key)
+        members = await read_namespace(client, environment_id, None, name)
         host.services = list(members.services)
         host.containers = [
             c

@@ -41,7 +41,7 @@ from app.services.stack_views import StackAdopted, ValidationReport, VariableSet
 from app.services.swarm_gate import require_swarm
 from app.services.swarm_stack_files import SwarmStackFiles, named_reasons, stack_key, target_name
 from app.services.swarm_stack_plan import SwarmStackPlanner
-from app.services.swarm_stacks import read_namespace
+from app.services.swarm_stacks import read_whole_namespace
 
 __all__ = ["SwarmStackAdopter"]
 
@@ -146,7 +146,7 @@ class SwarmStackAdopter(SwarmStackFiles):
                     adopt=True,
                     files=companions,
                 )
-                members = await read_namespace(
+                members = await read_whole_namespace(
                     client, environment_id, self._poke, canonical_stack_key(checked)
                 )
                 if prepared is not None and not prepared.matches_host(

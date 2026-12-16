@@ -18,7 +18,7 @@ Compose and Swarm stack pages share their form, validation and job parts. A Swar
 | Leftovers and dismissal: summary line, linked object lists, `Dismissed` state, `Dismiss` and `Restore` forms, the line that counts hidden entries | `stacks/_parts.html` (`leftover_summary`, `leftover_links`, `dismissal_state`, `dismiss_form`, `restore_form`, `dismissed_line`) | `stacks/_tables.html` (`unmanaged_section`), `swarm/stacks/list.html`, `swarm/stacks/_detail.html` |
 | Secret variable rows | `partials/stack_variable_row.html`, `partials/stack_variable_reveal_form.html`, `partials/stack_variable_revealed.html`; the no-script page `stacks/variable_reveal.html` | `stacks/_detail.html` and `swarm/stacks/_managed.html` (the Variables tab), `app/web/stack_variable_routes.py` |
 | Reveal and dismissal routes | `app/web/stack_variable_routes.py`, `app/web/stack_dismissal_routes.py` | Both kinds |
-| Job page | `stacks/job.html` with `stack_job_progress`; `swarm/stacks/job.html` with `swarm_job_progress` in `swarm/stacks/_job.html` | One per kind; each reads only the job and route names, because it is also rendered as each stream event |
+| Job page | `stacks/job.html` with `stack_job_progress`; `swarm/stacks/job.html` with `swarm_job_progress` in `swarm/stacks/_job.html` | One per kind; each reads only the job and route names, because it is also rendered as each stream event. `job_problems` in `stacks/_parts.html` lists a refusal's reasons for both |
 | Form reading, variable rows, problem mapping, credential offers, job stream frames | `app/web/stack_pages.py` | The Compose and Swarm stack routers |
 
 

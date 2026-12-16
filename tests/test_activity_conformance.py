@@ -75,6 +75,9 @@ NOT_AUDITED: Mapping[str, str] = {
         "recreates or restarts each container sharing a recreated container's network as its own "
         "audited operation, and writes a failed event for each it does not act on"
     ),
+    "app/self_identity.py:SelfIdentityResolver.forget": (
+        "drops an in-memory record of the environment; nothing is stored or sent"
+    ),
     "app/services/navigation.py:remember_navigation": ("display preference; grants nothing"),
     "app/services/history_detach.py:HistoryDetacher.detach": (
         "runs inside the audited deletion of an environment or a rule, whose row reports it"

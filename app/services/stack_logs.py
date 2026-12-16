@@ -1255,9 +1255,7 @@ class StackLogService:
         resolve: bool = True,
     ) -> _Plan:
         client = await self._hosts.client(environment_id)
-        found = await read_namespace(
-            client, environment_id, self._poke, canonical_stack_key(namespace)
-        )
+        found = await read_namespace(client, environment_id, self._poke, namespace)
         if not found.count:
             row = await self._rows.get_folded(environment_id, namespace)
             if row is None or row.kind != "swarm":

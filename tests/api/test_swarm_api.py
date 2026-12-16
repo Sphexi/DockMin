@@ -13,7 +13,7 @@ from tests.api.test_declared_error_bodies import DOCUMENT, declared_reasons
 from tests.auth_support import ADMIN_ID, ADMIN_USERNAME, Browsers, csrf_headers
 from tests.container_support import plant_control
 from tests.docker_engine.swarm_engine import MANAGER, SwarmEngine, plain_spec
-from tests.self_support import home_identity
+from tests.self_support import INCOMPLETE_IDENTITIES, home_identity
 from tests.web.conftest import swarm_host  # noqa: F401
 from tests.web.environment_support import World, bearer, issue_token
 
@@ -625,6 +625,8 @@ async def test_a_force_update_binds_the_version_and_refuses_the_busy_and_the_pro
         world.remote_id, swarm_service=cluster.web
     )
     protected = await admin_api.post(url, json={"expected_version": version})
+    world.app.state.runtime.self_identity = INCOMPLETE_IDENTITIES["environments-not-listed"]
+    undecided = await admin_api.post(url, json={"expected_version": version})
     world.app.state.runtime.self_identity = None
     writes_before = swarm_host.mutating()
     forced = await admin_api.post(url, json={"expected_version": version})
@@ -634,6 +636,8 @@ async def test_a_force_update_binds_the_version_and_refuses_the_busy_and_the_pro
     assert busy.status_code == CONFLICT and error_of(busy)["reason"] == "object_busy"
     assert set(error_of(busy)["holder"]) == {"action", "age_seconds", "holder", "held_by_you"}
     assert protected.status_code == CONFLICT and error_of(protected)["reason"] == "self_protected"
+    assert undecided.status_code == CONFLICT
+    assert error_of(undecided)["reason"] == "self_identity_incomplete"
     assert writes_before == []
     assert forced.json() == {"name": "web", "tasks_running": 2}
     assert swarm_host.mutating() == [f"POST /services/{cluster.web}/update"]
@@ -687,11 +691,13 @@ def test_the_declared_reasons_of_the_swarm_writes_are_the_ones_the_routes_return
         "changed_since_review",
         "not_replicated",
         "object_busy",
+        "self_identity_incomplete",
         "self_protected",
     }
     assert declared_reasons(force, CONFLICT) == {
         "changed_since_review",
         "object_busy",
+        "self_identity_incomplete",
         "self_protected",
     }
     assert declared_reasons(scale, BAD_GATEWAY) == {"engine_rejected"}

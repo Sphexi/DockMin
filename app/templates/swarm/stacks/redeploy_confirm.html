@@ -24,7 +24,7 @@
   {% if review.changed_since_deploy %}
   <p>{{ badge("Changed since the last deploy", "warn") }} The file, the variables or the files differ from the last deployment. A redeploy applies them.</p>
   {% endif %}
-  <p>Docker Compose resolves the file, and dockmin then makes the changes below on the cluster. Every service of the file is updated to the file's definition, which undoes changes made to it on its own page; Swarm replaces a service's running tasks where its task definition changed, rolling according to the service's update configuration. Objects the file still defines the same way are reused.</p>
+  <p>Docker Compose resolves the file, and dockmin then makes the changes below on the cluster. Each service marked Update below is set to the file's definition, which undoes changes made to it elsewhere; a service marked Unchanged is not sent. Swarm replaces a service's running tasks where its task definition changed, rolling according to the service's update configuration. Objects the file still defines the same way are reused.</p>
 
   {% if review.adopted_first_redeploy %}
   <div class="panel panel--notice" role="note">
@@ -38,7 +38,7 @@
   {{ plan_table("Networks", [("Create", review.networks_create, "ok"), ("Remove", review.networks_remove, "danger")]) }}
   {{ plan_table("Configs", [("Create", review.configs_create, "ok"), ("Remove", review.configs_remove, "danger"), ("Keep", review.objects_kept|selectattr("kind", "equalto", "config")|list, "neutral")]) }}
   {{ plan_table("Secrets", [("Create", review.secrets_create, "ok"), ("Remove", review.secrets_remove, "danger"), ("Keep", review.objects_kept|selectattr("kind", "equalto", "secret")|list, "neutral")]) }}
-  {{ plan_table("Services", [("Create", review.services_create, "ok"), ("Update", review.services_update, "info"), ("Remove", review.services_remove, "danger"), ("Keep", review.services_kept, "neutral")]) }}
+  {{ plan_table("Services", [("Create", review.services_create, "ok"), ("Update", review.services_update, "info"), ("Unchanged", review.services_unchanged, "neutral"), ("Remove", review.services_remove, "danger"), ("Keep", review.services_kept, "neutral")]) }}
   {% if review.jobs_rerun %}
   <div class="panel panel--notice" role="note" aria-labelledby="jobs-rerun-heading">
     <h3 id="jobs-rerun-heading">Jobs that run again</h3>

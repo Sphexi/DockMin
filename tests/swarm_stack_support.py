@@ -97,11 +97,36 @@ class StackDaemon(SwarmEngine):
         return sorted(s["Spec"]["Name"] for s in self.services.values())
 
 
+ENGINE_ROLLOUT = {"FailureAction": "pause", "MaxFailureRatio": 0, "Order": "stop-first"}
+
+
+def fill_engine_defaults(spec: dict[str, Any]) -> dict[str, Any]:
+    """Fill in the fields the Engine adds to each block that was sent; it adds no block."""
+    task = spec.setdefault("TaskTemplate", {})
+    container = task.setdefault("ContainerSpec", {})
+    for parent, name, defaults in (
+        (spec, "TaskTemplate", {"Runtime": "container", "ForceUpdate": 0}),
+        (task, "ContainerSpec", {"Isolation": "default"}),
+        (
+            container,
+            "Privileges",
+            {"CredentialSpec": None, "SELinuxContext": None, "NoNewPrivileges": False},
+        ),
+        (task, "RestartPolicy", {"MaxAttempts": 0}),
+        (spec, "UpdateConfig", ENGINE_ROLLOUT),
+        (spec, "RollbackConfig", ENGINE_ROLLOUT),
+        (spec, "EndpointSpec", {"Mode": "vip"}),
+    ):
+        if name in parent:
+            parent[name] = {**defaults, **parent[name]}
+    return spec
+
+
 class DefaultingDaemon(StackDaemon):
     """The fake manager as the real Engine answers: it fills in defaults the caller never sent.
 
-    `Isolation: default` and `Runtime: container` appear in every stored spec, and a network
-    attachment names the network by id where the file named it.
+    Every view is completed by `fill_engine_defaults`, and a network attachment names the
+    network by id where the file named it.
     """
 
     def _view(self, service: dict[str, Any], status: bool) -> dict[str, Any]:
@@ -112,9 +137,7 @@ class DefaultingDaemon(StackDaemon):
         return found
 
     def _complete(self, spec: dict[str, Any]) -> None:
-        template = spec.setdefault("TaskTemplate", {})
-        template.setdefault("Runtime", "container")
-        template.setdefault("ContainerSpec", {}).setdefault("Isolation", "default")
+        template = fill_engine_defaults(spec)["TaskTemplate"]
         by_name = {network["Name"]: network_id for network_id, network in self.networks.items()}
         for attachment in template.get("Networks", []):
             attachment["Target"] = by_name.get(attachment.get("Target"), attachment.get("Target"))

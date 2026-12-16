@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 from typing import Final, Literal
 
 from app.auth.errors import (
-    SELF_PROTECTED_REASON,
     PermissionDenied,
     ProductError,
     ResourceNotFound,
@@ -384,8 +383,8 @@ async def act_on(
         return _settle(tally, "suppressed", False, name, None)
     except RunFailed:
         raise
-    except SelfProtected:
-        status, reason = "skipped", SELF_PROTECTED_REASON
+    except SelfProtected as error:
+        status, reason = "skipped", error.reason
     except ProductError as error:
         status, reason = "failed", failure_reason(error)
     except Exception as error:

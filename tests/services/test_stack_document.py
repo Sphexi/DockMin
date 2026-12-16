@@ -1459,6 +1459,166 @@ class TestCompanionDocuments:
         assert (error.file, error.path) == ("base.yaml", "services.b.develop")
 
 
+SHORT_SECRET_PLACES = {
+    "image": ("    image: 'a:$PIN'\n", "services.web.image"),
+    "command": ("    command: [run, '${PIN}']\n", "services.web.command[1]"),
+    "listed label key": ("    labels: ['${PIN}=x']\n", "services.web.labels[0]"),
+    "label value": ("    labels: {a: '${PIN:?unset}'}\n", "services.web.labels.a"),
+    "nested default": ("    labels: {a: '${X:-b${PIN}}'}\n", "services.web.labels.a"),
+    "label named environment": (
+        "    labels: {environment: '${PIN}'}\n",
+        "services.web.labels.environment",
+    ),
+    "anchor": (
+        "    environment: &e {A: '${PIN}'}\n    labels: *e\n",
+        "services.web.labels.A",
+    ),
+    "config content": ("configs:\n  c: {content: 'pin=${PIN}'}\n", "configs.c.content"),
+    "volume option": (
+        "volumes:\n  v: {driver_opts: {o: 'password=${PIN}'}}\n",
+        "volumes.v.driver_opts.o",
+    ),
+    "volume merge key": (
+        "x-o: &o {o: '${PIN}'}\nvolumes:\n  v: {driver_opts: {<<: *o}}\n",
+        "volumes.v.driver_opts.o",
+    ),
+    "text beside an operator": ("    labels: {a: '${X:+${PIN}}'}\n", "services.web.labels.a"),
+    "unbraced name before a plus": ("    labels: {a: '$PIN+x'}\n", "services.web.labels.a"),
+    "port name": ("    ports: [{target: 80, name: '${PIN}'}]\n", "services.web.ports[0].name"),
+    "short port protocol": ("    ports: ['80:80/${PIN}']\n", "services.web.ports[0]"),
+    "user": ("    user: '${PIN}'\n", "services.web.user"),
+    "file owner": ("    configs: [{source: c, uid: '${PIN}'}]\n", "services.web.configs[0].uid"),
+    "generic resource kind": (
+        "    deploy: {resources: {reservations: {generic_resources: "
+        "[{discrete_resource_spec: {kind: '${PIN}', value: 1}}]}}}\n",
+        "services.web.deploy.resources.reservations.generic_resources[0]"
+        ".discrete_resource_spec.kind",
+    ),
+    "label named after a number": ("    labels: {tty: '${PIN}'}\n", "services.web.labels.tty"),
+    "anchor shared with a number": (
+        "    ulimits: &u {nofile: '${PIN}'}\n    labels: *u\n",
+        "services.web.labels.nofile",
+    ),
+    "external name": (
+        "networks:\n  n: {external: true, name: 'n-${PIN}'}\n",
+        "networks.n.name",
+    ),
+    "network label": ("networks:\n  n: {labels: {a: '${PIN}'}}\n", "networks.n.labels.a"),
+    "network listed label": ("networks:\n  n: {labels: ['a=${PIN}']}\n", "networks.n.labels[0]"),
+    "network option": ("networks:\n  n: {driver_opts: {o: '$PIN'}}\n", "networks.n.driver_opts.o"),
+    "network driver": ("networks:\n  n: {driver: '${PIN}'}\n", "networks.n.driver"),
+    "network address": (
+        "networks:\n  n: {ipam: {config: [{subnet: '${PIN}'}]}}\n",
+        "networks.n.ipam.config[0].subnet",
+    ),
+    "network whose external flag is a variable": (
+        "networks:\n  n: {external: '${OFF}', labels: {a: '${PIN}'}}\n",
+        "networks.n.labels.a",
+    ),
+    "config label": (
+        "configs:\n  c: {content: x, labels: {a: '${PIN}'}}\n",
+        "configs.c.labels.a",
+    ),
+    "config templating": (
+        "configs:\n  c: {content: x, template_driver: '${PIN}'}\n",
+        "configs.c.template_driver",
+    ),
+    "secret label": (
+        "secrets:\n  s: {environment: PIN, labels: {a: '${PIN}'}}\n",
+        "secrets.s.labels.a",
+    ),
+    "secret driver": ("secrets:\n  s: {driver: '${PIN}'}\n", "secrets.s.driver"),
+    "secret driver option": (
+        "secrets:\n  s: {driver: vault, driver_opts: {path: '${PIN}'}}\n",
+        "secrets.s.driver_opts.path",
+    ),
+}
+ALLOWED_SECRET_PLACES = {
+    "environment": "    environment: {A: '${PIN}'}\n",
+    "environment list": "    environment: ['A=${PIN}']\n",
+    "escaped": "    command: [echo, '$$PIN', '$${PIN}']\n",
+    "alternative text": "    command: [echo, '${PIN:+set}', '${PIN+set}']\n",
+    "label key": "    labels: {'${PIN}': x}\n",
+    "long port": "    ports: [{target: '${PIN}', published: '${PIN}'}]\n",
+    "short port": "    ports: ['${PIN}:80', '${PIN}:${PIN}/tcp', '${PIN}']\n",
+    "longer name": "    command: [echo, '${PINS}']\n",
+    "service extension": "    x-note: '${PIN}'\n",
+    "unreferenced extension": "x-note: {a: '${PIN}'}\n",
+    "secret source": "secrets:\n  s: {environment: PIN}\n",
+    "network flags": (
+        "networks:\n  n: {attachable: '${PIN}', internal: '${PIN}', enable_ipv6: '${PIN}'}\n"
+    ),
+    "external flag": "networks:\n  n: {external: '${PIN}'}\n",
+    "network label key": "networks:\n  n: {labels: {'${PIN}': x}}\n",
+    "network alternative text": "networks:\n  n: {labels: {a: '${PIN:+set}'}}\n",
+    "object extension": "networks:\n  n: {x-note: '${PIN}'}\n",
+    "external object labels": "networks:\n  n: {external: true, labels: {a: '${PIN}'}}\n",
+}
+
+
+class TestSecretVariableReferences:
+    @pytest.mark.parametrize(
+        ("text", "path"), SHORT_SECRET_PLACES.values(), ids=SHORT_SECRET_PLACES.keys()
+    )
+    def test_a_secret_variable_where_readers_see_its_value_is_refused_by_path(
+        self, text: str, path: str
+    ) -> None:
+        document = text if text.startswith("    image") else f"    image: x\n{text}"
+
+        error = rejection(
+            lambda: sd.precheck(
+                f"services:\n  web:\n{document}", kind="swarm", secret_names={"PIN"}
+            )
+        )
+
+        assert (error.reason, list(error.fields), error.path) == ("invalid", [path], path)
+        assert "the secret variable PIN." in error.fields[path]
+        assert error.lines[path] > 0
+
+    def test_a_refusal_names_each_secret_variable_once_up_to_a_limit(self) -> None:
+        names = [f"S{number}" for number in range(sd.MAX_NAMED_VARIABLES + 2)]
+        text = "".join(f"${{{name}}}" for name in [*names, names[0], "PLAIN"])
+
+        error = rejection(
+            lambda: sd.precheck(
+                WEB + f"    labels: {{a: '{text}'}}\n", kind="swarm", secret_names=set(names)
+            )
+        )
+
+        assert "the secret variable S0, S1, S2, S3, S4 and 2 more." in str(error)
+
+    @pytest.mark.parametrize(
+        "text", ALLOWED_SECRET_PLACES.values(), ids=ALLOWED_SECRET_PLACES.keys()
+    )
+    def test_a_use_no_reader_sees_is_accepted(self, text: str) -> None:
+        sd.precheck(WEB + text, kind="swarm", secret_names={"PIN"})
+
+    def test_a_compose_stack_is_not_held_to_the_rule(self) -> None:
+        sd.precheck(WEB + "    command: ['${PIN}']\n", secret_names={"PIN"})
+
+    def test_an_extended_companion_file_is_refused_naming_the_file_and_the_path(self) -> None:
+        base = companion("base.yaml", WEB + "    labels: {a: '${PIN}'}\n", row=1)
+        text = "services:\n  app:\n    extends: {file: base.yaml, service: web}\n"
+
+        error = rejection(
+            lambda: sd.precheck(text, kind="swarm", files=[base], secret_names={"PIN"})
+        )
+
+        assert (error.reason, error.file, error.path) == (
+            "invalid",
+            "base.yaml",
+            "services.web.labels.a",
+        )
+        [message] = error.fields.values()
+        assert message.startswith("base.yaml: `services.web.labels.a`: ")
+
+    @pytest.mark.parametrize("key", ["env_file", "label_file"])
+    def test_a_file_of_values_may_name_a_secret_variable(self, key: str) -> None:
+        values = companion("v.env", "A=${PIN}\n")
+
+        sd.precheck(WEB + f"    {key}: v.env\n", kind="swarm", files=[values], secret_names={"PIN"})
+
+
 class TestEnvironmentFileScan:
     @pytest.mark.parametrize(
         ("content", "line"),

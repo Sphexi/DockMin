@@ -2802,7 +2802,7 @@
             }
           },
           "409": {
-            "description": "A conflict: the object is busy, the service changed since it was read, or the service is the one dockmin runs as. Reasons: `changed_since_review`, `not_replicated`, `object_busy`, `self_protected`.",
+            "description": "A conflict: the object is busy, the service changed since it was read, or the service is, or cannot yet be told from, the one dockmin runs as. Reasons: `changed_since_review`, `not_replicated`, `object_busy`, `self_identity_incomplete`, `self_protected`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2961,7 +2961,7 @@
             }
           },
           "409": {
-            "description": "A conflict: the object is busy, the service changed since it was read, or the service is the one dockmin runs as. Reasons: `changed_since_review`, `object_busy`, `self_protected`.",
+            "description": "A conflict: the object is busy, the service changed since it was read, or the service is, or cannot yet be told from, the one dockmin runs as. Reasons: `changed_since_review`, `object_busy`, `self_identity_incomplete`, `self_protected`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4312,7 +4312,7 @@
             }
           },
           "409": {
-            "description": "A conflict: a credential choice is needed, an existing object differs from the file or a published port is held, or the stack changed since it was planned. Reasons: `changed_since_review`, `credential_choice_required`, `credential_unavailable`, `network_differs`, `object_busy`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`, `self_protected`.",
+            "description": "A conflict: a credential choice is needed, an existing object differs from the file or a published port is held, or the stack changed since it was planned. Reasons: `changed_since_review`, `credential_choice_required`, `credential_unavailable`, `network_differs`, `object_busy`, `port_in_use`, `preexisting_objects`, `secrets_unreadable`, `self_identity_incomplete`, `self_protected`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9622,6 +9622,7 @@
           "running",
           "secret_in_config",
           "secrets_unreadable",
+          "self_identity_incomplete",
           "self_protected",
           "service_name_invalid",
           "subsystem_disabled",
@@ -12451,7 +12452,7 @@
           "action": {
             "type": "string",
             "title": "Action",
-            "description": "`create`, `update`, `remove` or `keep`."
+            "description": "`create`, `update`, `unchanged`, `remove` or `keep`. An `unchanged` service already holds what the file says and is not sent."
           },
           "kind": {
             "type": "string",
@@ -12495,7 +12496,7 @@
           "expected_plan": {
             "type": "string",
             "title": "Expected Plan",
-            "description": "SHA-256 over the plan's lines."
+            "description": "SHA-256 over the plan's lines and what each service holds now. A change to a service, or a restart of the server, refuses a redeploy bound to it."
           },
           "remove_orphans": {
             "type": "boolean",

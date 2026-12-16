@@ -59,6 +59,7 @@ from app.services.object_locks import ObjectBusy, ObjectKey, ObjectLockRegistry
 from app.services.pull_credentials import CredentialChoice
 from app.services.stack_common import (
     changed_since_deploy,
+    concurrent,
     declared_service_keys,
     read_labelled_names,
     read_labelled_networks,
@@ -110,6 +111,7 @@ MAX_MEMBERS_SHOWN: Final = 500
 MAX_QUERY: Final = 128
 NAMESPACE_ROUTE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 _NAMESPACE_FILTER: Final = {"label": [SWARM_NAMESPACE_LABEL]}
+MAX_SPELLING_LISTS: Final = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,6 +376,7 @@ class SwarmStackEdit:
     stack: ManagedStack
     compose_file: str = field(repr=False)
     compose_file_digest: str
+    inputs_digest: str
     variables: tuple["VariableView", ...]
     environment_name: str
     compose: ComposeStatus
@@ -384,7 +387,8 @@ class SwarmRedeployConfirmation:
     """What a redeploy names before it runs; the digests bind the POST to what was shown.
 
     The POST carries `expected_file_digest`, `expected_inputs_digest`, `expected_plan` and
-    `remove_orphans`. Every tuple is in plan order. `services_kept` are services in the namespace
+    `remove_orphans`. Every tuple is in plan order. `services_unchanged` already hold what the
+    file says, so the redeploy sends them nothing. `services_kept` are services in the namespace
     that the file no longer declares and the redeploy leaves running. `offers` describe the
     credential choice each image reference needs. `jobs_rerun` names the job services the
     redeploy sends and so runs again, in plan order.
@@ -406,6 +410,7 @@ class SwarmRedeployConfirmation:
     secrets_remove: tuple["PlanLine", ...]
     services_create: tuple["PlanLine", ...]
     services_update: tuple["PlanLine", ...]
+    services_unchanged: tuple["PlanLine", ...]
     services_remove: tuple["PlanLine", ...]
     services_kept: tuple["PlanLine", ...]
     objects_kept: tuple["PlanLine", ...]
@@ -503,13 +508,58 @@ def _namespace_of(labels: dict[str, str]) -> str | None:
 async def _read_inventory(
     client: EngineClient, environment_id: int, poke: Callable[[int], None] | None
 ) -> _Inventory:
-    services, configs, secrets, networks = await asyncio.gather(
-        read_services(client, environment_id, poke, filters=_NAMESPACE_FILTER),
-        read_configs(client, environment_id, poke, filters=_NAMESPACE_FILTER),
-        read_secrets(client, environment_id, poke, filters=_NAMESPACE_FILTER),
-        read_labelled_networks(client, SWARM_NAMESPACE_LABEL),
-    )
-    return _Inventory(services, configs, secrets, networks)
+    async with concurrent() as group:
+        configs = group.create_task(
+            read_configs(client, environment_id, poke, filters=_NAMESPACE_FILTER)
+        )
+        others = group.create_task(_read_without_configs(client, environment_id, poke))
+    inventory = others.result()
+    inventory.configs = configs.result()
+    return inventory
+
+
+async def _read_without_configs(
+    client: EngineClient, environment_id: int, poke: Callable[[int], None] | None
+) -> _Inventory:
+    async with concurrent() as group:
+        services = group.create_task(
+            read_services(client, environment_id, poke, filters=_NAMESPACE_FILTER)
+        )
+        secrets = group.create_task(
+            read_secrets(client, environment_id, poke, filters=_NAMESPACE_FILTER)
+        )
+        networks = group.create_task(read_labelled_networks(client, SWARM_NAMESPACE_LABEL))
+    return _Inventory(services.result(), [], secrets.result(), networks.result())
+
+
+async def _read_group(
+    client: EngineClient,
+    environment_id: int,
+    poke: Callable[[int], None] | None,
+    name: str,
+) -> _Group:
+    """Read one namespace, listing configs only by the spellings of it that are known.
+
+    The Engine puts every config's full content in a list and matches a label's value
+    case-sensitively, so each spelling is one list. Past MAX_SPELLING_LISTS spellings the configs
+    of every namespace are read in one list instead.
+    """
+    key = canonical_stack_key(name)
+    inventory = await _read_without_configs(client, environment_id, poke)
+    found = _grouped(inventory).get(key)
+    spellings = sorted({key, name, *(found.names if found is not None else ())})
+    labels = [f"{SWARM_NAMESPACE_LABEL}={spelling}" for spelling in spellings]
+    if len(labels) > MAX_SPELLING_LISTS:
+        labels = [SWARM_NAMESPACE_LABEL]
+    async with concurrent() as group:
+        lists = [
+            group.create_task(
+                read_configs(client, environment_id, poke, filters={"label": [label]})
+            )
+            for label in labels
+        ]
+    inventory.configs = [config for read in lists for config in read.result()]
+    return _grouped(inventory).get(key) or _Group()
 
 
 async def namespace_keys(
@@ -580,32 +630,53 @@ async def read_namespace(
     client: EngineClient,
     environment_id: int,
     poke: Callable[[int], None] | None,
-    key: str,
+    name: str,
 ) -> NamespaceMembers:
-    """Read the members of the namespace whose case-folded name is `key`, from the host now.
+    """Read the members of the namespace whose name folds to that of `name`, from the host now.
 
-    Raises the list-too-large and unavailable errors rather than a partial answer.
+    `name` is the spelling of the stack's row or of the caller. A config is found under that
+    spelling, its case-folded form and the spellings the services, secrets and networks carry;
+    only `read_whole_namespace` is sure to find one under any other. Raises the list-too-large
+    and unavailable errors rather than any other partial answer.
+    """
+    return _members_in(await _read_group(client, environment_id, poke, name))
+
+
+async def read_whole_namespace(
+    client: EngineClient, environment_id: int, poke: Callable[[int], None] | None, key: str
+) -> NamespaceMembers:
+    """Read the namespace's members under every spelling, which lists all stacks' configs.
+
+    The errors are those of `read_namespace`.
     """
     return (await read_namespaces(client, environment_id, poke)).get(key, NamespaceMembers())
 
 
 async def read_namespaces(
-    client: EngineClient, environment_id: int, poke: Callable[[int], None] | None
+    client: EngineClient,
+    environment_id: int,
+    poke: Callable[[int], None] | None,
+    *,
+    configs: bool = True,
 ) -> dict[str, NamespaceMembers]:
     """Read the members of every namespace on the host, by case-folded name.
 
+    Without `configs` no config is read, and a namespace that holds only configs is left out.
     The errors are those of `read_namespace`.
     """
-    return {
-        key: NamespaceMembers(
-            services=tuple(group.services),
-            configs=tuple(group.configs),
-            secrets=tuple(group.secrets),
-            networks=tuple(group.networks),
-            spellings=group.names,
-        )
-        for key, group in _grouped(await _read_inventory(client, environment_id, poke)).items()
-    }
+    read = _read_inventory if configs else _read_without_configs
+    inventory = await read(client, environment_id, poke)
+    return {key: _members_in(group) for key, group in _grouped(inventory).items()}
+
+
+def _members_in(group: _Group) -> NamespaceMembers:
+    return NamespaceMembers(
+        services=tuple(group.services),
+        configs=tuple(group.configs),
+        secrets=tuple(group.secrets),
+        networks=tuple(group.networks),
+        spellings=group.names,
+    )
 
 
 async def read_volumes_by_namespace(client: EngineClient) -> dict[str, tuple[Volume, ...]]:
@@ -889,8 +960,11 @@ class SwarmStackQueries:
         available = True
         members = _Group()
         try:
-            members = (await self._read_groups(environment_id)).get(
-                canonical_stack_key(stack.name), _Group()
+            members = await _read_group(
+                await self._hosts.client(environment_id),
+                environment_id,
+                self._poke,
+                stack.name,
             )
         except (EnvironmentUnavailable, NetworkListTooLarge, ObjectTooLarge):
             available = False
@@ -1032,6 +1106,7 @@ class SwarmStackQueries:
             stack=_managed_of(stack),
             compose_file=stack.compose_file,
             compose_file_digest=stack.compose_file_digest,
+            inputs_digest=stack.inputs_digest or "",
             variables=await self._variables(stack, actor),
             environment_name=environment.name,
             compose=self._planner.compose_status(),
@@ -1117,6 +1192,7 @@ class SwarmStackQueries:
             secrets_remove=plan.with_action("remove", "secret"),
             services_create=plan.with_action("create", "service"),
             services_update=plan.with_action("update", "service"),
+            services_unchanged=plan.with_action("unchanged", "service"),
             services_remove=plan.with_action("remove", "service"),
             services_kept=plan.with_action("keep", "service"),
             objects_kept=tuple(
@@ -1151,7 +1227,7 @@ class SwarmStackQueries:
         stack = await self._planner.require_stack(actor, environment_id, namespace, "write")
         client = await self._hosts.client(environment_id)
         key = canonical_stack_key(stack.name)
-        members = await read_namespace(client, environment_id, self._poke, key)
+        members = await read_whole_namespace(client, environment_id, self._poke, key)
         group = _Group(
             services=list(members.services),
             configs=list(members.configs),
@@ -1209,7 +1285,7 @@ class SwarmStackQueries:
         try:
             client = await self._hosts.client(environment_id)
             count = (
-                await read_namespace(
+                await read_whole_namespace(
                     client, environment_id, self._poke, canonical_stack_key(stack.name)
                 )
             ).count
@@ -1277,15 +1353,16 @@ class SwarmStackQueries:
         environment_id = await self._authoriser.require_access(
             actor, ResourceKey(environment_id, "stack", namespace), "read"
         )
-        groups = await self._read_groups(environment_id)
-        group = groups.get(canonical_stack_key(namespace))
-        if group is not None:
-            return group
         if managed:
             row = await self._rows.get_folded(environment_id, namespace)
             if row is not None and row.kind == "swarm":
-                return _Group(spellings=Counter({row.name: 1}))
-        raise ResourceNotFound("not found")
+                client = await self._hosts.client(environment_id)
+                held = await _read_group(client, environment_id, self._poke, row.name)
+                return held if held.spellings else _Group(spellings=Counter({row.name: 1}))
+        group = (await self._read_groups(environment_id)).get(canonical_stack_key(namespace))
+        if group is None:
+            raise ResourceNotFound("not found")
+        return group
 
     async def _read_groups(self, environment_id: EnvironmentPass) -> dict[str, _Group]:
         client = await self._hosts.client(environment_id)

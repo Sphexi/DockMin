@@ -494,6 +494,37 @@ class TestRedeploy:
 
 
 class TestUpdate:
+    async def test_a_save_with_a_stale_inputs_digest_is_refused_and_changes_nothing(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        rig = swarm_stack_rig
+        await create_stack(rig)
+        edit = await swarm_services(rig).stacks.edit_context(ADMIN, ENV_A, NAME)
+        await rig.fresh().swarm_actions.update(
+            ADMIN,
+            ENV_A,
+            NAME,
+            variables=kept_secret_variables(config="first"),
+            expected_inputs_digest=edit.inputs_digest,
+        )
+        held = present(await rig.db.fetch_one("SELECT * FROM stack"))
+
+        with pytest.raises(ChangedSinceReview):
+            await rig.fresh().swarm_actions.update(
+                ADMIN,
+                ENV_A,
+                NAME,
+                compose_text=shop_file(web_replicas=3),
+                variables=kept_secret_variables(config="second"),
+                expected_inputs_digest=edit.inputs_digest,
+            )
+
+        after = await swarm_services(rig).stacks.edit_context(ADMIN, ENV_A, NAME)
+        assert dict(present(await rig.db.fetch_one("SELECT * FROM stack"))) == dict(held)
+        assert {v.name: v.value for v in after.variables}[CONFIG_VARIABLE] == "first"
+        [_, refused] = present(await rows(rig, "stack_updated"))
+        assert refused["detail"]["reason"] == "changed_since_review"
+
     async def test_saving_stores_the_file_and_variables_and_a_no_op_records_no_event(
         self, swarm_stack_rig: Rig
     ) -> None:

@@ -13,9 +13,9 @@ from typing import Final
 import anyio
 
 from app.auth.errors import (
-    SELF_PROTECTED_REASON,
     ProductError,
     ResourceNotFound,
+    SelfIdentityIncomplete,
     SelfProtected,
     ValidationFailed,
 )
@@ -324,7 +324,8 @@ class StackExportService:
         """Name everything an export of the stack holds and leaves out; nothing is recorded.
 
         ResourceNotFound unless the caller is an administrator and the managed stack exists,
-        SelfProtected for dockmin's own stack or while its mounts are unknown, and the
+        SelfProtected for dockmin's own stack or while its mounts are unknown,
+        SelfIdentityIncomplete for a Swarm stack while its service is unknown, and the
         unavailable and list-too-large errors when the host cannot be read in full.
         """
         require_administrator(actor)
@@ -446,8 +447,8 @@ class StackExportService:
         survey = await audited_list_read(self._survey(environment_id, environment, row, client))
         try:
             self._refuse_protected(environment_id, survey)
-        except SelfProtected:
-            audit.reason = SELF_PROTECTED_REASON
+        except SelfProtected as refusal:
+            audit.reason = refusal.reason
             raise
         if passphrase is not None:
             try:
@@ -828,9 +829,11 @@ class StackExportService:
 
     def _refuse_protected(self, environment_id: int, survey: _Survey) -> None:
         identity: SelfIdentity = self._self_identity()
+        row = survey.row
+        if row.kind == "swarm" and identity.swarm_unknown(environment_id):
+            raise SelfIdentityIncomplete.stack(row.name)
         if identity.mounts_unknown(environment_id):
             raise SelfProtected.export_unverified()
-        row = survey.row
         if row.kind == "compose":
             own = identity.protects_stack(environment_id, row.name) or any(
                 identity.protects_container(container.id) for container in survey.host.containers

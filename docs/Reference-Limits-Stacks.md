@@ -77,6 +77,7 @@ The limits apply to everyone. The field is the Compose path.
 |---|---|---|---|
 |Running stack operations per user|2|Compose and Swarm stack operations|`You have 2 stack operations running. Wait for one to finish.`|
 |Running stack operations per instance|4. Compose and Swarm stack jobs share the limit, and JSON operations count while they run|Compose and Swarm stack operations|`This server is running as many stack operations as it allows. Try again shortly.`|
+|Problems listed on a stack job page|50, each with a path of 256 characters and a reason of 1024|A refused stack job|`and {n} more problems not listed.` Longer text is cut|
 |Finished stack jobs kept|15 minutes, at most 64. Jobs are held in memory and lost on restart|Stack jobs|The job page is not found|
 |Containers named on a redeploy, restart or forced-redeploy confirmation|200|Confirmations|`and N more containers not listed`|
 |Compose file checks at once|2|Compose `config`, `version`|Separate from the slots of commands that act on a host. A check waits up to 5 seconds. Then `The server is busy. Try again shortly.`|

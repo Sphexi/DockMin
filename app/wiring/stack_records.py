@@ -25,7 +25,7 @@ from app.services.stack_export import StackExportService
 from app.services.stack_import import StackImportService
 from app.services.stack_queries import labelled_networks, labelled_volumes, read_project_containers
 from app.services.stack_variable_reveal import StackVariableReveal
-from app.services.swarm_stacks import read_namespace
+from app.services.swarm_stacks import read_whole_namespace
 from app.wiring.access import AccessServices, open_session_services
 from app.wiring.stacks import StackServices
 
@@ -49,7 +49,7 @@ def _compose_reader(hosts: HostClients) -> MemberReader:
 def _swarm_reader(hosts: HostClients, engine: EngineRuntime) -> MemberReader:
     async def read(environment_id: EnvironmentPass, key: str) -> HostMembers:
         client = await hosts.client(environment_id)
-        held = await read_namespace(client, environment_id, engine.refresher.poke, key)
+        held = await read_whole_namespace(client, environment_id, engine.refresher.poke, key)
         return swarm_members(held.services, held.configs, held.secrets, held.networks)
 
     return read

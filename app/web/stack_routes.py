@@ -1059,7 +1059,7 @@ async def save_stack(
             environment_id,
             stack_name,
             expected_file_digest=posted_digest,
-            expected_inputs_digest=posted_inputs,
+            expected_inputs_digest=form.bound_inputs(),
             compose_text=None if git is not None else form.text(),
             variables=form.variable_inputs(),
         )

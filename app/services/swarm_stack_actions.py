@@ -10,7 +10,7 @@ from typing import Any, Final, Literal
 
 import anyio
 
-from app.auth.errors import SELF_PROTECTED_REASON, ProductError, SelfProtected
+from app.auth.errors import ProductError, SelfIdentityIncomplete, SelfProtected
 from app.auth.principal import Principal
 from app.compose_cli.parsers import ProgressEvent
 from app.compose_cli.process import uninterrupted
@@ -106,7 +106,7 @@ from app.services.stack_document import (
     VariableInput,
     swarm_stack_name,
 )
-from app.services.stack_file_views import checked_uses, secret_file_names
+from app.services.stack_file_views import secret_file_names
 from app.services.stack_queries import StackQueryService
 from app.services.stack_store import StackUpdated, store_update
 from app.services.stack_views import (
@@ -130,7 +130,6 @@ from app.services.swarm_stack_outcomes import (
     force_update_counter,
     in_use,
     member_keys,
-    rebinds_credential_set,
     resource_type,
 )
 from app.services.swarm_stack_plan import (
@@ -143,6 +142,8 @@ from app.services.swarm_stack_plan import (
     bound_spec,
     drifted_services,
     network_ids,
+    rebinds_credential_set,
+    sends_service,
     spec_differs,
 )
 from app.services.swarm_stack_translate import FileItem
@@ -384,8 +385,10 @@ class SwarmStackActions(SwarmStackFiles):
             and identity.protects_service(environment_id, line.object_id)
             for line in lines
         ):
-            current_audit().reason = SELF_PROTECTED_REASON
-            raise SelfProtected.stack(name)
+            unknown = identity.swarm_unknown(environment_id)
+            refusal = SelfIdentityIncomplete if unknown else SelfProtected
+            current_audit().reason = refusal.reason
+            raise refusal.stack(name)
 
     def describe_busy(self, busy: ObjectBusy, viewer: Principal) -> BusyView:
         """Describe the lock holder to a viewer: names only for administrators."""
@@ -478,7 +481,7 @@ class SwarmStackActions(SwarmStackFiles):
                     compose_text=compose_text,
                     variables=variables,
                     choices=choices,
-                    resolve_images=True,
+                    settle_credentials=True,
                     files=companions,
                     check_collisions=check_collisions,
                 )
@@ -589,11 +592,13 @@ class SwarmStackActions(SwarmStackFiles):
         compose_text: str | None = None,
         variables: Sequence[VariableInput] | None = None,
         expected_file_digest: str | None = None,
+        expected_inputs_digest: str | None = None,
     ) -> StackUpdated:
         """Save a new file and variable set without deploying, after the full check.
 
         A None file or variable set keeps what is stored. A given `expected_file_digest` that is
-        no longer the stored file's is ChangedSinceReview.
+        no longer the stored file's is ChangedSinceReview; the inputs digest binding is that of
+        `write_file`.
         """
         audit = current_audit()
         with named_reasons():
@@ -610,6 +615,7 @@ class SwarmStackActions(SwarmStackFiles):
                     and row.compose_file_digest != expected_file_digest
                 ):
                     raise ChangedSinceReview
+                self._require_inputs(row, expected_inputs_digest)
                 text = row.compose_file if compose_text is None else compose_text
                 values = await self._queries.variable_set(row, variables)
                 report = await self._planner.validate(
@@ -982,7 +988,6 @@ class SwarmStackActions(SwarmStackFiles):
                     and (row.inputs_digest or "") != expected_inputs_digest
                 ):
                     raise ChangedSinceReview
-                await checked_uses(row.compose_file, await self._queries.stored_files(row), "swarm")
                 first = await self._planner.deploy_plan(
                     actor,
                     environment_id,
@@ -1001,6 +1006,7 @@ class SwarmStackActions(SwarmStackFiles):
                     remove_orphans=remove_orphans,
                     choices=choices,
                     check_collisions=check_collisions,
+                    resolved=first.resolved,
                 )
                 if isinstance(actor, AutomationAuthority):
                     self._refuse_unsafe(deploy)
@@ -1550,9 +1556,12 @@ class SwarmStackActions(SwarmStackFiles):
             raise self._changed(plan, run, "service", name)
         if isinstance(plan.actor, AutomationAuthority) and document.version != planned.version:
             raise self._changed(plan, run, "service", name)
+        held = planned.current_spec
+        if held is not None and spec_differs(document.spec, held, network_ids(deploy)):
+            raise self._changed(plan, run, "service", name)
         spec = self._bind(plan, run, deploy, planned, created, force_update_counter(document.spec))
         rebinds = rebinds_credential_set(pinned)
-        if not spec_differs(spec, document.spec, network_ids(deploy)) and not rebinds:
+        if not sends_service(deploy, planned, spec, document.spec):
             run.unchanged.append(f"service:{name}")
             return
         image_changed = image_of(document.spec) != image_of(spec)
@@ -1747,10 +1756,7 @@ class SwarmStackActions(SwarmStackFiles):
         """Read the stack's members after the sequence for the control's display cache."""
         try:
             members = await read_namespace(
-                plan.client,
-                plan.environment_id,
-                self._poke,
-                canonical_stack_key(plan.stack.name),
+                plan.client, plan.environment_id, self._poke, plan.stack.name
             )
         except ProductError as error:
             logger.warning(

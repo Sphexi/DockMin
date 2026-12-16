@@ -7,7 +7,13 @@ from collections.abc import Iterator
 
 import pytest
 
-from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import (
+    PermissionDenied,
+    ResourceNotFound,
+    SelfIdentityIncomplete,
+    SelfProtected,
+    ValidationFailed,
+)
 from app.db.repositories.stack import StackRepository, StoredStack, VariableWrite
 from app.db.repositories.stack_git_source import GitSourceFields, StackGitSourceRepository
 from app.self_identity import SelfIdentity
@@ -27,7 +33,7 @@ from app.services.volume_export import ExportSlots
 from app.services.volume_export_writer import StreamMalformed
 from tests.access_support import ADMIN, ENV_A, STANDARD, container_id
 from tests.object_support import add_container, rows_of, volume_mount
-from tests.self_support import SELF_VOLUME, Held, home_identity
+from tests.self_support import INCOMPLETE_IDENTITIES, SELF_VOLUME, Held, home_identity
 from tests.services.conftest import ContainerRig
 from tests.stack_export_support import (
     COMPOSE_LABEL,
@@ -341,6 +347,21 @@ async def test_a_stack_holding_dockmins_container_is_refused(
 
     with pytest.raises(SelfProtected):
         await begin(exporter(rig, own), stack)
+
+
+async def test_a_swarm_stack_is_not_exported_while_the_service_dockmin_runs_as_is_unknown(
+    rig: ContainerRig, host: VolumeEngine
+) -> None:
+    await make_swarm(rig)
+    stack = await seeded(rig, kind="swarm")
+    service = exporter(rig, INCOMPLETE_IDENTITIES["environment-unreadable"])
+
+    with pytest.raises(SelfIdentityIncomplete):
+        await begin(service, stack)
+
+    (row,) = await rows_of(rig.db, "stack_export_started")
+    assert row["detail"]["reason"] == "self_identity_incomplete"
+    assert "create" not in host.verbs()
 
 
 async def test_every_export_is_refused_while_dockmins_own_mounts_are_unknown(

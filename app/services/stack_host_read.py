@@ -53,7 +53,7 @@ from app.services.stack_views import checked_name
 from app.services.swarm_gate import require_swarm
 from app.services.swarm_stack_plan import SwarmStackPlanner
 from app.services.swarm_stack_reconstruct import reconstruct_stack
-from app.services.swarm_stacks import NamespaceMembers, read_namespace, read_namespaces
+from app.services.swarm_stacks import NamespaceMembers, read_namespaces, read_whole_namespace
 
 __all__ = ["HostListing", "HostReadReport", "StackHostReader"]
 
@@ -313,7 +313,9 @@ class StackHostReader:
                 )
                 try:
                     if members is None:
-                        members = await read_namespace(client, environment_id, self._poke, key)
+                        members = await read_whole_namespace(
+                            client, environment_id, self._poke, key
+                        )
                     outcome = await self._reconstructed(name, client, members)
                 except EngineError as error:
                     raise unavailable_from(error) from None

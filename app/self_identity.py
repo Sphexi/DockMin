@@ -3,10 +3,11 @@
 import asyncio
 import re
 import socket
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import time
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from app.db.repositories.environment import ConnectionKind
 from app.logging import get_logger
@@ -19,6 +20,8 @@ logger = get_logger(__name__)
 MOUNTINFO_FILE: Final = Path("/proc/self/mountinfo")
 CGROUP_FILE: Final = Path("/proc/self/cgroup")
 PROBE_TIMEOUT_SECONDS: Final = 8.0
+SEARCH_TIMEOUT_SECONDS: Final = 300.0
+RECOVERY_SPACING_SECONDS: Final = 60.0
 RETRY_INITIAL_SECONDS: Final = 5.0
 RETRY_CEILING_SECONDS: Final = 300.0
 HOST_FILES: Final = frozenset({"/etc/hostname", "/etc/hosts", "/etc/resolv.conf"})
@@ -48,8 +51,26 @@ class HomeEnvironment:
 
 
 @dataclass(frozen=True, slots=True)
+class EnvironmentRef:
+    """An environment to ask about the candidate, as its row described it."""
+
+    environment_id: int
+    connection_kind: ConnectionKind
+    is_swarm: bool = False
+    address: str = ""
+
+    def same_host(self, other: "EnvironmentRef") -> bool:
+        """Report whether both describe the same connection."""
+        return (self.connection_kind, self.address) == (other.connection_kind, other.address)
+
+
+@dataclass(frozen=True, slots=True)
 class SelfIdentity:
-    """The container dockmin runs in, with what it owns in each environment that holds it."""
+    """The container dockmin runs in, with what it owns in each environment that holds it.
+
+    `read` holds each environment that answered for this container, as it was described then. It
+    outlives a later failure to answer: a container never changes its service, node or mounts.
+    """
 
     container_id: str | None = None
     source: IdentitySource | None = None
@@ -63,6 +84,7 @@ class SelfIdentity:
     listing_failed: bool = False
     mount_sources: Mapping[int, frozenset[str]] = field(default_factory=dict)
     stop_timeout: int | None = None
+    read: Mapping[int, EnvironmentRef] = field(default_factory=dict)
 
     @property
     def containerised(self) -> bool:
@@ -89,12 +111,15 @@ class SelfIdentity:
     def mounts_unknown(self, environment_id: int) -> bool:
         """Report whether dockmin's own mounts on this environment's host cannot be established.
 
-        True for a containerised process whose last resolution could not read the environment or
-        list the environments, and for a home environment that recorded no mount list.
+        True for a containerised process that has not read the environment, or whose last
+        resolution could not read it or list the environments, and for a home environment that
+        recorded no mount list.
         """
         if self.container_id is None:
             return False
         if self.listing_failed or environment_id in self.unreadable:
+            return True
+        if environment_id not in self.read:
             return True
         return self.is_home(environment_id) and environment_id not in self.mount_sources
 
@@ -127,12 +152,30 @@ class SelfIdentity:
         project = self.compose_project.get(environment_id)
         return project is not None and project == name.casefold()
 
+    def swarm_unknown(self, environment_id: int) -> bool:
+        """Report whether the Swarm service and node dockmin runs as here cannot be established.
+
+        True for a containerised process that has not read the environment as a Swarm manager at
+        its present address, and for a home environment that recorded a Swarm service without its
+        node or a node without its service.
+        """
+        if self.container_id is None:
+            return False
+        read = self.read.get(environment_id)
+        if read is None or not read.is_swarm:
+            return True
+        return (environment_id in self.swarm_service) != (environment_id in self.swarm_node)
+
     def protects_service(self, environment_id: int, service_id: str) -> bool:
-        """Report whether the Swarm service is the one running dockmin's container."""
+        """Report whether the Swarm service runs dockmin's container, or may while unknown."""
+        if self.swarm_unknown(environment_id):
+            return True
         return self.swarm_service.get(environment_id) == service_id
 
     def protects_node(self, environment_id: int, node_id: str) -> bool:
-        """Report whether the Swarm node is the one running dockmin's container."""
+        """Report whether the Swarm node runs dockmin's container, or may while unknown."""
+        if self.swarm_unknown(environment_id):
+            return True
         return self.swarm_node.get(environment_id) == node_id
 
 
@@ -214,20 +257,12 @@ def find_candidate(mountinfo: str, cgroup: str) -> Candidate | None:
 
 
 @dataclass(frozen=True, slots=True)
-class EnvironmentRef:
-    """An environment to ask about the candidate."""
-
-    environment_id: int
-    connection_kind: ConnectionKind
-    is_swarm: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class ContainerFacts:
     """What verification and protection need about one container.
 
     `hostname` is None when the container was matched by its exact id on a Swarm task, which
-    carries no hostname.
+    carries no hostname. `swarm_task_id` is empty when the host that holds the container reports
+    that it belongs to no Swarm task, and None when nothing settles that.
     """
 
     container_id: str
@@ -239,6 +274,7 @@ class ContainerFacts:
     swarm_node_id: str | None = None
     mount_sources: frozenset[str] | None = None
     stop_timeout: int | None = None
+    swarm_task_id: str | None = None
 
 
 class HostProbe(Protocol):
@@ -249,9 +285,19 @@ class HostProbe(Protocol):
         ...
 
     async def inspect(self, ref: EnvironmentRef, container_id: str) -> ContainerFacts | None:
-        """Return the container, or None when the environment holds none with exactly this id.
+        """Return the container, or None when the host holds none with exactly this id.
 
         Raises when the environment cannot be read.
+        """
+        ...
+
+    async def find_task(
+        self, ref: EnvironmentRef, container_id: str, task_id: str | None
+    ) -> ContainerFacts | None:
+        """Return the container as the manager's task for it describes it, or None without one.
+
+        `task_id` is the container's own task when that is known. Raises when the manager's
+        answer does not settle whether one of its tasks runs the container.
         """
         ...
 
@@ -277,6 +323,32 @@ class _Home:
     facts: ContainerFacts
 
 
+@dataclass(frozen=True, slots=True)
+class _Unanswered:
+    """No usable answer; `searching` when the host answered and only its tasks stayed unread."""
+
+    searching: bool
+    out_of_time: bool
+
+
+type _Answer = ContainerFacts | _Unanswered | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Look:
+    candidate: Candidate
+    answers: Mapping[EnvironmentRef, _Answer]
+
+    @property
+    def unfinished(self) -> tuple[EnvironmentRef, ...]:
+        """Return the managers whose tasks were still being searched when the time ran out."""
+        return tuple(
+            ref
+            for ref, answer in self.answers.items()
+            if isinstance(answer, _Unanswered) and answer.searching and answer.out_of_time
+        )
+
+
 class SelfIdentityResolver:
     """Resolves the identity, and re-resolves it in the background without blocking callers."""
 
@@ -288,22 +360,30 @@ class SelfIdentityResolver:
         read: Reader = read_proc,
         hostname: Callable[[], str] = socket.gethostname,
         timeout: float = PROBE_TIMEOUT_SECONDS,
+        search_timeout: float = SEARCH_TIMEOUT_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         retry_initial: float = RETRY_INITIAL_SECONDS,
         retry_ceiling: float = RETRY_CEILING_SECONDS,
+        now: Callable[[], float] = time.monotonic,
     ) -> None:
         self._probe = probe
         self._publish = publish
         self._read = read
         self._hostname = hostname
         self._timeout = timeout
+        self._search_timeout = search_timeout
         self._sleep = sleep
         self._retry_initial = retry_initial
         self._retry_ceiling = retry_ceiling
+        self._now = now
+        self._recovered_at: dict[int, float] = {}
         self._current = NOT_CONTAINERISED
+        self._look: _Look | None = None
+        self._own_task: str | None = None
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._again = False
+        self._replaced: set[int] = set()
         self._wake = asyncio.Event()
         self._closed = False
 
@@ -313,16 +393,52 @@ class SelfIdentityResolver:
         return self._current
 
     async def resolve(self) -> SelfIdentity:
-        """Read /proc, verify the candidate against every environment, publish and return it."""
+        """Read /proc, verify the candidate against every environment, publish and return it.
+
+        Takes no longer than the probe timeout; a task search it cuts short is finished by the
+        background retries.
+        """
         async with self._lock:
+            self._replaced.clear()
+            self._look = None
             mountinfo, cgroup = await asyncio.gather(
                 self._read(MOUNTINFO_FILE), self._read(CGROUP_FILE)
             )
             candidate = find_candidate(mountinfo, cgroup)
-            identity = NOT_CONTAINERISED if candidate is None else await self._verified(candidate)
-            self._current = identity
-            self._publish(identity)
-            return identity
+            return self._settle(
+                NOT_CONTAINERISED if candidate is None else await self._verified(candidate)
+            )
+
+    def _settle(self, identity: SelfIdentity) -> SelfIdentity:
+        self._current = _without(identity, self._replaced)
+        self._publish(self._current)
+        return self._current
+
+    async def _finish_searches(self) -> None:
+        """Search again, with time to finish, the managers the last look ran out of time on.
+
+        A request abandons the searches, so that they do not delay the look it asks for.
+        """
+        async with self._lock:
+            look = self._look
+            if look is None or not look.unfinished:
+                return
+            asking = asyncio.ensure_future(
+                self._answers(look.unfinished, look.candidate.container_id, self._search_timeout)
+            )
+            if await self._woken_during(asking):
+                return
+            self._look = replace(look, answers={**look.answers, **asking.result()})
+            self._settle(self._identity_from(self._look))
+
+    def forget(self, environment_id: int) -> None:
+        """Drop at once that an environment was read, because its connection is replaced.
+
+        A resolution in flight may have read the old connection, so its record is dropped too.
+        """
+        self._replaced.add(environment_id)
+        self._current = _without(self._current, {environment_id})
+        self._publish(self._current)
 
     def request(self) -> None:
         """Ask for a re-resolution soon; calls made while one runs are folded into one more."""
@@ -333,6 +449,25 @@ class SelfIdentityResolver:
             self._wake.set()
             return
         self._start(attempt_first=True)
+
+    def recovered(self, environment_id: int) -> None:
+        """Ask for a re-resolution because an environment answers again, if it is still unread.
+
+        At most once a minute for each environment, so a host that comes and goes does not keep
+        restarting the backoff.
+        """
+        identity = self._current
+        if not identity.containerised or not (
+            identity.listing_failed
+            or environment_id in identity.unreadable
+            or environment_id not in identity.read
+        ):
+            return
+        now, last = self._now(), self._recovered_at.get(environment_id)
+        if last is not None and now - last < RECOVERY_SPACING_SECONDS:
+            return
+        self._recovered_at[environment_id] = now
+        self.request()
 
     def watch(self) -> None:
         """Retry with backoff while the current identity is incomplete; otherwise do nothing."""
@@ -364,6 +499,7 @@ class SelfIdentityResolver:
         while True:
             if not skip:
                 self._again = False
+                self._wake.clear()
                 incomplete = await self._attempt()
                 if self._again:
                     delay = self._retry_initial
@@ -378,7 +514,9 @@ class SelfIdentityResolver:
 
     async def _attempt(self) -> bool:
         try:
-            return (await self.resolve()).incomplete
+            await self.resolve()
+            await self._finish_searches()
+            return self._current.incomplete
         except Exception as error:
             logger.warning(
                 "self_identity_resolution_failed",
@@ -390,61 +528,107 @@ class SelfIdentityResolver:
     async def _pause(self, seconds: float) -> bool:
         """Wait out the delay; True when a request ended the wait early."""
         self._wake.clear()
-        sleeper = asyncio.ensure_future(self._sleep(seconds))
+        return await self._woken_during(asyncio.ensure_future(self._sleep(seconds)))
+
+    async def _woken_during(self, work: asyncio.Future[Any]) -> bool:
+        """Wait for the work and report whether a request came first, which cancels it."""
         waker = asyncio.ensure_future(self._wake.wait())
         try:
-            done, _ = await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait({work, waker}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            sleeper.cancel()
+            work.cancel()
             waker.cancel()
-            await asyncio.gather(sleeper, waker, return_exceptions=True)
+            await asyncio.gather(work, waker, return_exceptions=True)
         return waker in done
 
     async def _verified(self, candidate: Candidate) -> SelfIdentity:
-        previous = self._current if self._current.container_id == candidate.container_id else None
         try:
             refs = await self._probe.environments()
-            outcomes = await asyncio.gather(
-                *(self._ask(ref, candidate.container_id) for ref in refs)
-            )
+            answers = await self._answers(refs, candidate.container_id, self._timeout)
         except Exception as error:
             logger.warning(
                 "self_identity_probe_failed", extra={"error": type(error).__name__}, exc_info=error
             )
+            previous = self._previous(candidate)
             if previous is not None:
                 return replace(previous, listing_failed=True)
             return SelfIdentity(candidate.container_id, candidate.source, listing_failed=True)
+        self._look = _Look(candidate, answers)
+        return self._identity_from(self._look)
+
+    def _previous(self, candidate: Candidate) -> SelfIdentity | None:
+        return self._current if self._current.container_id == candidate.container_id else None
+
+    def _identity_from(self, look: _Look) -> SelfIdentity:
+        previous = self._previous(look.candidate)
         homes: list[_Home] = []
         unreadable: list[int] = []
-        for ref, outcome in zip(refs, outcomes, strict=True):
-            if isinstance(outcome, ContainerFacts):
-                homes.append(_Home(ref, outcome))
-            elif outcome == "unreadable":
-                kept = None if previous is None else _retained(previous, ref)
-                if kept is not None:
-                    homes.append(kept)
-                else:
-                    unreadable.append(ref.environment_id)
-        return _identity_of(candidate, homes, unreadable)
+        read: dict[int, EnvironmentRef] = {}
+        for ref, answer in look.answers.items():
+            if not isinstance(answer, _Unanswered):
+                read[ref.environment_id] = ref
+                if answer is not None:
+                    homes.append(_Home(ref, answer))
+                continue
+            record = None if previous is None else previous.read.get(ref.environment_id)
+            if record is not None and record.same_host(ref):
+                read[ref.environment_id] = record
+            else:
+                record = None
+            kept = None if previous is None else _retained(previous, ref)
+            if kept is not None:
+                homes.append(kept)
+            if kept is None or record is None or (ref.is_swarm and not record.is_swarm):
+                unreadable.append(ref.environment_id)
+        return _identity_of(look.candidate, homes, unreadable, read)
 
-    async def _ask(
-        self, ref: EnvironmentRef, container_id: str
-    ) -> ContainerFacts | Literal["absent", "unreadable"]:
+    async def _answers(
+        self, refs: Sequence[EnvironmentRef], container_id: str, seconds: float
+    ) -> dict[EnvironmentRef, _Answer]:
+        found = await asyncio.gather(*(self._ask(ref, container_id, seconds) for ref in refs))
+        for answer in found:
+            if isinstance(answer, ContainerFacts) and answer.swarm_task_id is not None:
+                self._own_task = answer.swarm_task_id
+        return {
+            ref: None if self._own_task == "" and _only_tasks_unread(answer) else answer
+            for ref, answer in zip(refs, found, strict=True)
+        }
+
+    async def _ask(self, ref: EnvironmentRef, container_id: str, seconds: float) -> _Answer:
+        searching = False
         try:
-            async with asyncio.timeout(self._timeout):
+            async with asyncio.timeout(seconds):
                 facts = await self._probe.inspect(ref, container_id)
+                if facts is None and ref.is_swarm and self._own_task != "":
+                    searching = True
+                    facts = await self._probe.find_task(ref, container_id, self._own_task)
         except Exception as error:
             logger.debug(
                 "self_identity_environment_unreadable",
                 extra={"environment_id": ref.environment_id, "error": type(error).__name__},
                 exc_info=error,
             )
-            return "unreadable"
+            return _Unanswered(searching, isinstance(error, TimeoutError))
         if facts is None or facts.container_id != container_id:
-            return "absent"
+            return None
         if facts.hostname is not None and facts.hostname != self._hostname():
-            return "absent"
+            return None
         return facts
+
+
+def _only_tasks_unread(answer: _Answer) -> bool:
+    return isinstance(answer, _Unanswered) and answer.searching
+
+
+def _without(identity: SelfIdentity, replaced: Collection[int]) -> SelfIdentity:
+    """Return the identity with these environments counted as not read."""
+    if identity.container_id is None or not replaced:
+        return identity
+    return replace(
+        identity,
+        read={key: ref for key, ref in identity.read.items() if key not in replaced},
+        unreadable=tuple(sorted({*identity.unreadable, *replaced})),
+    )
 
 
 def _retained(previous: SelfIdentity, ref: EnvironmentRef) -> _Home | None:
@@ -469,7 +653,10 @@ def _retained(previous: SelfIdentity, ref: EnvironmentRef) -> _Home | None:
 
 
 def _identity_of(
-    candidate: Candidate, homes: Sequence[_Home], unreadable: Sequence[int] = ()
+    candidate: Candidate,
+    homes: Sequence[_Home],
+    unreadable: Sequence[int],
+    read: Mapping[int, EnvironmentRef],
 ) -> SelfIdentity:
     ordered = sorted(
         homes, key=lambda h: (h.ref.connection_kind != "unix_socket", h.ref.environment_id)
@@ -506,4 +693,5 @@ def _identity_of(
         stop_timeout=next(
             (h.facts.stop_timeout for h in ordered if h.facts.stop_timeout is not None), None
         ),
+        read=read,
     )

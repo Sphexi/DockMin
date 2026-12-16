@@ -56,7 +56,7 @@ The confirmation creates, locks and records nothing. Its elements are those of t
 The refusals are those of a [Compose stack export](Usage-Export-Import-Stacks#export-refusals), with these differences. Messages: [Swarm stack export refusals](Troubleshooting-Export-Import-Stacks#swarm-stack-export-refusals).
 
 - An environment that is not a Swarm manager the user can see.
-- A service of the namespace that is the one that runs the container dockmin runs in.
+- A service of the namespace that is the one that runs the container dockmin runs in, or any Swarm stack [while that service is unknown](Usage-Swarm-Services#while-dockmins-own-service-is-unknown).
 - Another action holding the stack, by its folded name, or a chosen volume. The action in the busy message is `export`.
 - A manager that is no longer an active Swarm manager, or whose swarm is locked.
 

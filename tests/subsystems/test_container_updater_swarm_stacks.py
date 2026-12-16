@@ -682,16 +682,19 @@ async def test_a_webhook_redeploy_sends_the_stack_without_a_registry_request(
     assert "references_updated" not in row["detail"]
 
 
-async def test_a_run_over_three_stacks_reads_the_namespaces_once(swarm_shop: Shop) -> None:
+async def test_a_run_over_three_stacks_reads_the_services_once_and_no_config(
+    swarm_shop: Shop,
+) -> None:
     shop = swarm_shop
     for name in ("app-one", "app-two", "app-three"):
         await seed_swarm_stack(shop.rig, name=name)
         shop.host.add_service(namespaced_service(f"{name}_web", name))
     selector = {"kind": "stack_pattern", "patterns": ["app-*"]}
     _, job = await shop.subject.rule(selector, REPORT)
-    before = len(shop.host.calls("GET", "/configs"))
+    shop.host.requests.clear()
 
     result = await shop.subject.run(job)
 
     assert counts(result)["matched"] == 3
-    assert len(shop.host.calls("GET", "/configs")) - before == 1
+    assert len(shop.host.calls("GET", "/services")) == 1
+    assert shop.host.calls("GET", "/configs") == []

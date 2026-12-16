@@ -96,7 +96,8 @@ Credentials are chosen per distinct `image` reference of the file, before anythi
 | Choice | The rules of [Images and credentials](Usage-Stacks-Variables-and-Files#images-and-credentials) and [Images](Usage-Images). A credential picker ([Registries](Administration-Registries)) is shown for every image of the file on checks and on the redeploy review |
 | Several sets | With several fitting sets and no choice posted, the picker for each reference is shown. A standard user's choice that differs from the binding is refused |
 | Pull | None by dockmin. The nodes pull |
-| Digest | dockmin asks the registry, with the same credentials, for each reference's digest, once per operation. Every service of that reference runs `{reference}@sha256:{digest}`. A reference that already names a digest is not looked up |
+| Digest | dockmin asks the registry, with the same credentials, for each reference's digest. Every service of that reference runs `{reference}@sha256:{digest}`. A reference that already names a digest is not looked up |
+| Digest lookups | Once for a redeploy review and once for a deployment; none on create |
 | No answer | That reference is deployed as written and listed as not pinned on the confirmation and the result. Nodes may run different images of the tag |
 | Binding | Written for each reference sent to a service by a create or an update that changes the image or carries a different set than the binding. Not written for an image id |
 

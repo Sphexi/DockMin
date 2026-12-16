@@ -116,6 +116,9 @@
     {% if not review.objects_complete %}
     <div class="panel panel--notice" role="note"><p>The Swarm services, configs and secrets of this host could not be read, so they are not listed.</p></div>
     {% endif %}
+    {% if review.swarm_withheld %}
+    <div class="panel panel--notice" role="note"><p>dockmin cannot yet tell which Swarm service of this host it runs as, so the Swarm services and the members of Swarm stacks are not listed. Run this review again shortly.</p></div>
+    {% endif %}
     {% if review.objects_beyond %}
     <div class="panel panel--notice" role="note"><p>{{ review.objects_beyond }} more {{ "object has" if review.objects_beyond == 1 else "objects have" }} no access settings and {{ "is" if review.objects_beyond == 1 else "are" }} not listed. {{ "It is" if review.objects_beyond == 1 else "They are" }} left as {{ "it is" if review.objects_beyond == 1 else "they are" }}; run this review again afterwards for the next ones.</p></div>
     {% endif %}

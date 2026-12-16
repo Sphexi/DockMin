@@ -82,6 +82,7 @@ FORM_FIELD: Final = re.compile(
     r"name|compose_file|variables|files|variable-[0-9]{1,4}-(?:name|value)"
     r"|file-[0-9]{1,4}-(?:name|content)"
 )
+ABSENT_DIGEST: Final = "absent"
 CREDENTIAL_REASONS: Final = frozenset({"credential_choice_required", "credential_unavailable"})
 TITLES: Final = {
     "invalid_compose": "Docker Compose rejected the file",
@@ -215,6 +216,10 @@ class StackForm:
     def get(self, key: str) -> str:
         """Return a scalar field, or the empty string."""
         return self.scalars.get(key, "")
+
+    def bound_inputs(self) -> str:
+        """Return the inputs digest to bind a save to; an absent field gives one no stack has."""
+        return self.scalars.get("expected_inputs_digest", ABSENT_DIGEST)
 
     def flag(self, key: str) -> bool:
         """Report whether a checkbox field was ticked."""

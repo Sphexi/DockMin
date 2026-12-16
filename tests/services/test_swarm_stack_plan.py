@@ -1,5 +1,7 @@
 """Tests for app/services/swarm_stack_plan.py over a fake manager and a Compose that resolves."""
 
+import json
+import re
 from typing import Any
 
 import pytest
@@ -20,11 +22,13 @@ from tests.access_support import ADMIN, ENV_A, ENV_B, PEER, STANDARD, container_
 from tests.docker_engine.container_engine import Publish, swarm_network_id
 from tests.docker_engine.swarm_engine import MANAGER, WORKER, ServicePort, plain_spec
 from tests.environment_passes import passed
-from tests.stack_support import Rig
+from tests.stack_support import Rig, form_variables
 from tests.swarm_stack_support import (
     NAME,
     NAMESPACE_LABEL,
+    PLAIN_IMAGE,
     SECRET_VALUE,
+    SECRET_VARIABLE,
     StackDaemon,
     create_stack,
     deploy_stack,
@@ -46,6 +50,98 @@ HELD_MODES = {
 }
 MODE_CHANGES = [(old, new) for old in HELD_MODES for new in HELD_MODES if old != new]
 JOB = "job"
+FLOOR_SECRET = "postgres"
+SHORT_SECRET = "ab12"
+NUMERIC_SECRETS = {
+    "COUNT": "977",
+    "PORT": "9771",
+    "SMALL": "0.977",
+    "BYTES": "97700000",
+    "FLAG": "true",
+    "OFF": "false",
+}
+NUMERIC_FILE = """\
+services:
+  web:
+    image: busybox:latest
+    tty: ${FLAG}
+    stdin_open: ${FLAG}
+    init: ${FLAG}
+    read_only: ${FLAG}
+    stop_grace_period: ${COUNT}s
+    oom_score_adj: ${COUNT}
+    ports:
+      - target: ${COUNT}
+        published: ${COUNT}
+      - "${PORT}:${PORT}/tcp"
+    ulimits:
+      nproc: ${COUNT}
+      nofile:
+        soft: ${COUNT}
+        hard: ${COUNT}
+    healthcheck:
+      test: [CMD, x]
+      disable: ${OFF}
+      interval: ${COUNT}s
+      timeout: ${COUNT}s
+      start_period: ${COUNT}s
+      start_interval: ${COUNT}s
+      retries: ${COUNT}
+    volumes:
+      - type: tmpfs
+        target: /t
+        read_only: ${FLAG}
+        tmpfs:
+          size: ${BYTES}
+          mode: ${COUNT}
+      - type: volume
+        target: /v
+        volume:
+          nocopy: ${FLAG}
+      - type: bind
+        source: /b
+        target: /b
+        bind:
+          create_host_path: ${FLAG}
+    configs:
+      - source: cfg
+        mode: ${COUNT}
+    secrets:
+      - source: sec
+        mode: ${COUNT}
+    deploy:
+      replicas: ${COUNT}
+      placement:
+        max_replicas_per_node: ${COUNT}
+      resources:
+        limits:
+          cpus: ${SMALL}
+          memory: ${BYTES}
+          pids: ${COUNT}
+        reservations:
+          cpus: ${SMALL}
+          memory: ${BYTES}
+          generic_resources:
+            - discrete_resource_spec:
+                kind: gpu
+                value: ${COUNT}
+      restart_policy:
+        delay: ${COUNT}s
+        window: ${COUNT}s
+        max_attempts: ${COUNT}
+      update_config: &rollout
+        parallelism: ${COUNT}
+        delay: ${COUNT}s
+        monitor: ${COUNT}s
+        max_failure_ratio: ${SMALL}
+      rollback_config: *rollout
+configs:
+  cfg:
+    content: x
+secrets:
+  sec:
+    environment: BYTES
+"""
 OTHER_DIGEST = "sha256:" + "ab" * 32
 MOVED_DIGEST = "sha256:" + "e" * 64
 ADMIN_VARIABLES = shop_variables()
@@ -153,7 +249,7 @@ class TestFreshPlan:
 
 
 class TestRedeployPlans:
-    async def test_an_unchanged_file_plans_no_creation_or_removal_and_updates_each_service(
+    async def test_an_unchanged_file_plans_no_creation_or_removal_and_sends_no_service(
         self, swarm_stack_rig: Rig
     ) -> None:
         await create_stack(swarm_stack_rig)
@@ -161,7 +257,7 @@ class TestRedeployPlans:
         _, plan = await reviewed_plan(swarm_stack_rig)
 
         assert [line for line in plan.lines if line.action in ("create", "remove")] == []
-        assert {line.action for line in plan.lines if line.kind == "service"} == {"update"}
+        assert {line.action for line in plan.lines if line.kind == "service"} == {"unchanged"}
         assert not plan.image_moves
 
     async def test_a_changed_config_creates_the_new_one_and_removes_the_old_one_only(
@@ -314,7 +410,10 @@ class TestJobsOnRedeploy:
 
         assert unchanged.jobs_rerun == ()
         assert changed.jobs_rerun == (f"{NAME}_{JOB}",)
-        assert {line.action for line in changed.lines if line.kind == "service"} == {"update"}
+        assert [line.action for line in changed.lines if line.kind == "service"] == [
+            "update",
+            "unchanged",
+        ]
 
 
 class TestExistingObjects:
@@ -429,6 +528,161 @@ class TestSecretsInConfigs:
 
         assert failure.reason == "secret_in_config"
         assert SECRET_VALUE not in str(failure.fields)
+
+    @pytest.mark.parametrize(
+        ("service", "path"),
+        [
+            pytest.param({"image": f"{FLOOR_SECRET}:16"}, "image", id="image"),
+            pytest.param({"labels": {"note": f"x-{FLOOR_SECRET}"}}, "labels", id="label-value"),
+            pytest.param({"labels": {FLOOR_SECRET: "x"}}, "labels", id="label-key"),
+            pytest.param({"command": ["run", FLOOR_SECRET]}, "command", id="command"),
+            pytest.param({"sysctls": {f"net.{FLOOR_SECRET}": "1"}}, "sysctls", id="sysctl-key"),
+            pytest.param(
+                {"logging": {"driver": "local", "options": {FLOOR_SECRET: "1"}}},
+                "logging",
+                id="log-option-key",
+            ),
+            pytest.param({"extra_hosts": [f"{FLOOR_SECRET}=10.0.0.1"]}, "extra_hosts", id="host"),
+        ],
+    )
+    async def test_a_secret_of_eight_characters_is_refused_in_every_string_the_file_writes(
+        self, swarm_stack_rig: Rig, service: dict[str, Any], path: str
+    ) -> None:
+        stack = await seed_swarm_stack(swarm_stack_rig, simple_file(**service), secret=FLOOR_SECRET)
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert failure.reason == "secret_in_config"
+        assert list(failure.fields) == [f"services.web.{path}"]
+
+    async def test_a_secret_of_eight_characters_in_a_config_is_refused(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        data = document(configs={"cfg": {"content": f"user={FLOOR_SECRET}\n"}})
+        stack = await seed_swarm_stack(swarm_stack_rig, text_of(data), secret=FLOOR_SECRET)
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert list(failure.fields) == ["configs.cfg"]
+
+    @pytest.mark.parametrize(
+        ("section", "entry", "setting"),
+        [
+            pytest.param("networks", {"labels": {"a": FLOOR_SECRET}}, "labels", id="network-label"),
+            pytest.param(
+                "networks", {"labels": {FLOOR_SECRET: "a"}}, "labels", id="network-label-key"
+            ),
+            pytest.param(
+                "networks", {"driver_opts": {"o": FLOOR_SECRET}}, "driver_opts", id="network-option"
+            ),
+            pytest.param(
+                "networks", {"ipam": {"driver": FLOOR_SECRET}}, "ipam", id="network-addressing"
+            ),
+            pytest.param(
+                "configs",
+                {"content": "x", "labels": {"a": FLOOR_SECRET}},
+                "labels",
+                id="config-label",
+            ),
+            pytest.param(
+                "secrets",
+                {"environment": SECRET_VARIABLE, "labels": {"a": FLOOR_SECRET}},
+                "labels",
+                id="secret-label",
+            ),
+            pytest.param("secrets", {"driver": FLOOR_SECRET}, "driver", id="secret-driver"),
+            pytest.param(
+                "secrets",
+                {"driver": "vault", "driver_opts": {"path": FLOOR_SECRET}},
+                "driver_opts",
+                id="secret-driver-option",
+            ),
+        ],
+    )
+    async def test_a_secret_value_in_a_setting_of_another_object_is_refused_at_the_setting(
+        self, swarm_stack_rig: Rig, section: str, entry: dict[str, Any], setting: str
+    ) -> None:
+        data = {
+            "services": {"web": {"image": PLAIN_IMAGE, section: ["obj"]}},
+            section: {"obj": entry},
+        }
+        stack = await seed_swarm_stack(swarm_stack_rig, text_of(data), secret=FLOOR_SECRET)
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert failure.reason == "secret_in_config"
+        assert list(failure.fields) == [f"{section}.obj.{setting}"]
+        assert FLOOR_SECRET not in str(failure.fields)
+
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            pytest.param("db", id="short-value-in-names-labels-and-a-config"),
+            pytest.param("ContainerSpec", id="engine-field-name"),
+            pytest.param("namespace", id="part-of-the-namespace-label"),
+        ],
+    )
+    async def test_a_short_secret_or_one_found_only_in_a_generated_key_is_not_refused(
+        self, swarm_stack_rig: Rig, secret: str
+    ) -> None:
+        data = {
+            "services": {
+                "db": {"image": PLAIN_IMAGE, "labels": {"db": "db"}, "configs": ["db"]},
+            },
+            "configs": {"db": {"content": "host=db\n"}},
+        }
+        stack = await seed_swarm_stack(swarm_stack_rig, text_of(data), secret=secret)
+
+        plan = await plan_of(swarm_stack_rig, stack)
+
+        assert [service.item.name for service in plan.services] == [f"{NAME}_db"]
+
+    async def test_a_short_secret_is_refused_by_name_outside_the_environment(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        reference = f"${{{SECRET_VARIABLE}}}"
+        data = document(configs={"cfg": {"content": f"pin={reference}"}})
+        data["services"]["web"]["image"] = f"busybox:1{reference}"
+        data["services"]["web"]["environment"] = {"PIN": reference}
+        stack = await seed_swarm_stack(swarm_stack_rig, text_of(data), secret=SHORT_SECRET)
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert failure.reason == "invalid"
+        assert set(failure.fields) == {"services.web.image", "configs.cfg.content"}
+
+    async def test_secret_variables_may_set_every_number_and_flag_and_none_becomes_text(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        variables = [(name, value, True) for name, value in NUMERIC_SECRETS.items()]
+        await create_stack(swarm_stack_rig, NUMERIC_FILE, form_variables(*variables))
+
+        _, plan = await reviewed_plan(swarm_stack_rig)
+
+        [service] = plan.services
+        strings = re.findall(r'"([^"]*)"', json.dumps(service.item.spec))
+        shown = {text for text in strings for v in NUMERIC_SECRETS.values() if v in text}
+        assert shown == set()
+
+    async def test_an_empty_secret_variable_may_be_used_anywhere(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        text = simple_file(image=f"{PLAIN_IMAGE}${{{SECRET_VARIABLE}}}")
+        stack = await seed_swarm_stack(swarm_stack_rig, text, secret="")
+
+        plan = await plan_of(swarm_stack_rig, stack)
+
+        assert [service.item.image for service in plan.services] == [PLAIN_IMAGE]
+
+    async def test_a_user_key_named_like_an_engine_field_is_still_searched(
+        self, swarm_stack_rig: Rig
+    ) -> None:
+        text = simple_file(labels={"ContainerSpec": "x"})
+        stack = await seed_swarm_stack(swarm_stack_rig, text, secret="ContainerSpec")
+
+        failure = await rejection(plan_of(swarm_stack_rig, stack))
+
+        assert list(failure.fields) == ["services.web.labels"]
 
     async def test_a_secret_value_in_the_environment_is_allowed(self, swarm_stack_rig: Rig) -> None:
         text = simple_file(environment=[f"T={SECRET_VALUE}"])
@@ -782,7 +1036,7 @@ class TestValidationReport:
         text = simple_file(image="sha256:" + "a" * 64)
 
         report = await planner_of(swarm_stack_rig).validate(
-            ADMIN, ENV_A, name="Mine", compose_text=text, variables=[], resolve_images=True
+            ADMIN, ENV_A, name="Mine", compose_text=text, variables=[], settle_credentials=True
         )
 
         assert report.images

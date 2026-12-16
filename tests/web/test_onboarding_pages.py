@@ -20,7 +20,7 @@ from app.db.repositories.resource_control import (
 )
 from app.docker_engine.registry import EngineClientRegistry
 from app.services.image_jobs import JobProgress, JobResult
-from app.services.onboarding_plan import OnboardingReview
+from app.services.onboarding_plan import OnboardingReview, StackTarget
 from tests.auth_support import (
     ADMIN_ID,
     ADMIN_USERNAME,
@@ -185,6 +185,28 @@ async def test_a_review_job_and_its_review_are_visible_only_to_the_administrator
     assert job.status_code == NOT_FOUND
     assert (review.status_code, confirm.status_code) == (CONFLICT, CONFLICT)
     assert "has expired" in text_of(review) and "has expired" in text_of(confirm)
+
+
+async def test_a_review_without_the_swarm_services_says_that_dockmins_own_is_not_yet_known(
+    admin_client: AsyncClient, world: World
+) -> None:
+    review = OnboardingReview(
+        world.remote_id,
+        "remote",
+        (StackTarget("swarm", "shop", reason="own_service_unknown"),),
+        (),
+        (),
+        swarm_withheld=True,
+    )
+    token = world.app.state.runtime.engine.onboarding_reviews.put(
+        ADMIN.user_id, world.remote_id, review
+    )
+
+    page = await admin_client.get(f"{base(world)}/reviews/{token}")
+
+    assert "cannot yet tell which Swarm service of this host it runs as" in text_of(page)
+    assert "cannot yet tell whether this stack contains the service it runs as" in text_of(page)
+    assert "own objects" not in text_of(page)
 
 
 async def test_a_running_review_polls_its_panel_and_the_poll_opens_the_finished_review(
