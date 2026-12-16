@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -341,15 +342,20 @@ async def test_using_a_token_records_when_it_was_last_used(
     assert page.items[0].last_used_at == used_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def test_use_is_not_rewritten_inside_the_touch_interval(
-    services: AuthServices, clock: FakeClock, standard_user: Principal
+async def test_use_inside_the_touch_interval_runs_no_write_statement(
+    db: Session,
+    services: AuthServices,
+    clock: FakeClock,
+    standard_user: Principal,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     issued = await issue(services, standard_user)
     await services.tokens.resolve(issued.value)
-    first = (await services.tokens.list_page(standard_user, limit=PAGE, cursor=None)).items[0]
     clock.advance(TOUCH_INTERVAL - timedelta(seconds=1))
+    write = AsyncMock()
+    monkeypatch.setattr(db, "execute", write)
 
-    await services.tokens.resolve(issued.value)
+    principal = await services.tokens.resolve(issued.value)
 
-    page = await services.tokens.list_page(standard_user, limit=PAGE, cursor=None)
-    assert page.items[0].last_used_at == first.last_used_at
+    assert principal is not None
+    write.assert_not_awaited()

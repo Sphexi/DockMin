@@ -58,7 +58,7 @@ Events dockmin writes to its own log, by area, with its level and fields. The `m
 |---|---|---|
 | `concurrency_limit_reached` | warning | `limit` |
 | `rate_limit_exceeded` | warning | `enforced` |
-| `rate_limit_not_enforced` | warning | `listener` |
+| `rate_limit_not_enforced` | warning | `listener`: `http`, `https` or `both`. Written at the start when neither `DOCKMIN_TRUSTED_PROXIES` nor `DOCKMIN_DIRECT_CLIENTS` turns per-address limits on |
 | `webhook_refused` | warning | `counts`: the refused calls by answer since the last line. At most one line a minute |
 | `response_send_stalled` | warning | `path`, `bytes_sent` |
 | `response_cleanup_failed` | warning | `error` |
@@ -90,7 +90,7 @@ Events dockmin writes to its own log, by area, with its level and fields. The `m
 | `method` | `password` or `jwt` |
 | `login_failed` `reason`, password sign-in | `unknown_user`, `bad_password`, `account_disabled` or `password_sign_in_disabled`. `user_id` is `null` for `unknown_user` |
 | `login_failed` `reason`, access platform sign-in | `jwt_unlinked`, `jwt_account_disabled`, `jwt_username_invalid` or `jwt_username_taken`. `user_id` is set when the account is known. The line carries no `username` |
-| `login_refused` `reason` | `locked_out` or `server_busy` |
+| `login_refused` `reason` | `locked_out` or `server_busy`. One line a minute for each address and reason |
 | `logout_succeeded` `reason`, ended access platform sign-in | `platform_assertion_ended` or `platform_identity_changed` |
 
 - `username` is the account's stored name, read by `user_id`. The name typed on the sign-in form is never logged.

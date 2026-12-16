@@ -19,9 +19,15 @@ from app.db.repositories.pagination import InvalidCursorError, Page
 from app.services.activity_log import ActivityLogService
 from app.services.assembly import ActivityLog, Environments, EnvironmentServices, Overview
 from app.services.environment_connector import ConnectionTestFailed, ConnectionTestReport
+from app.services.environment_deletion import (
+    DELETION_JOB,
+    RESULT_FLAG,
+    start_environment_deletion,
+)
 from app.services.environment_overview import EnvironmentOverview
 from app.services.environments import (
     MAX_BATCH,
+    BatchDeleteResult,
     ConnectionInput,
     DashboardFilters,
     EnvironmentSpec,
@@ -29,16 +35,25 @@ from app.services.environments import (
     local_socket_endpoint,
     local_socket_state,
 )
+from app.services.image_jobs import ImageJobRegistry, TooManyJobs
 from app.services.navigation import load_navigation_environment
 from app.web.activity_routes import build_activity_panel
 from app.web.flash import Flash
 from app.web.identifiers import BoundedId, PathId, QueryId
+from app.web.image_helpers import JobId
 from app.web.nav_keys import ROUTE_PREFIXES
 from app.web.navigation import no_store, redirect
-from app.web.object_pages import HX_TARGET
+from app.web.object_pages import (
+    HX_TARGET,
+    Failure,
+    fragment_response,
+    page_response,
+    problem_page,
+    route,
+)
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.results import show_result
+from app.web.results import ResultStore, result_path, show_result
 from app.web.sidebar import snapshot_pokes
 from app.web.templating import is_htmx_request, render_fragment, render_page, render_partial
 
@@ -47,6 +62,7 @@ router = APIRouter(prefix="/environments", dependencies=[Depends(require_user)])
 ENVIRONMENTS_PATH = "/environments"
 DASHBOARD_PATH = "/"
 UNGROUPED = "none"
+DELETE_RESULT_TEMPLATE = "environments/delete_result.html"
 ACCESS_OPEN_SUFFIX = "?open=access#access"
 DEFAULT_SOCKET_PATH = "/var/run/docker.sock"
 DEFAULT_TLS_PORT = "2376"
@@ -632,7 +648,10 @@ async def delete_environments(
         list[str] | None, Form(alias="expected_name", max_length=BATCH_PARAMS_MAX)
     ] = None,
 ) -> Response:
-    """Delete the confirmed environments, each on its own, and report one result per environment."""
+    """Delete the confirmed environments, each on its own, and report one result per environment.
+
+    A selection with a long activity history is deleted by a job, whose page is opened instead.
+    """
     chosen = ids or []
     if len(chosen) != len(names or []):
         return _page(
@@ -646,10 +665,11 @@ async def delete_environments(
             },
             422,
         )
+    expected = dict(zip(chosen, names or [], strict=True))
     try:
-        result = await services.environments.delete_many(
-            actor, chosen, expected_names=dict(zip(chosen, names or [], strict=True))
-        )
+        if await services.environments.history_to_detach(actor, chosen):
+            return _start_deletion(request, actor, chosen, expected)
+        result = await services.environments.delete_many(actor, chosen, expected_names=expected)
     except ValidationFailed as invalid:
         return _page(
             request,
@@ -657,7 +677,62 @@ async def delete_environments(
             {"preview": None, "fields": invalid.fields},
             422,
         )
-    return show_result(request, "environments/delete_result.html", {"result": result})
+    return show_result(request, DELETE_RESULT_TEMPLATE, {"result": result})
+
+
+def _start_deletion(
+    request: Request, actor: Principal, ids: list[int], expected_names: dict[int, str]
+) -> Response:
+    results: ResultStore = request.app.state.results
+
+    def keep(result: BatchDeleteResult) -> str:
+        return results.put(actor.user_id, DELETE_RESULT_TEMPLATE, {"result": result})
+
+    try:
+        job_id = start_environment_deletion(request.app, actor, ids, expected_names, keep=keep)
+    except TooManyJobs as refused:
+        return problem_page(
+            request,
+            heading="Delete environments",
+            failure=Failure(429, "Too many jobs are running", str(refused)),
+            back_href=route(request, "index"),
+            back_label="Back to environments",
+            region=None,
+        )
+    return no_store(redirect(request, route(request, "environment_delete_job", job_id=job_id)))
+
+
+@router.get(
+    "/delete/jobs/{job_id}",
+    response_class=HTMLResponse,
+    name="environment_delete_job",
+    dependencies=[Depends(require_administrator)],
+)
+async def deletion_job(request: Request, actor: CurrentAdministrator, job_id: JobId) -> Response:
+    """Show the progress of a deletion; only the administrator who started it may see it."""
+    jobs: ImageJobRegistry = request.app.state.engine.image_jobs
+    job = jobs.view(job_id, actor)
+    if job.kind != DELETION_JOB or job.owner_user_id != actor.user_id:
+        raise ResourceNotFound("not found")
+    token = None if job.outcome is None else job.outcome.flags.get(RESULT_FLAG)
+    result_href = None if token is None else result_path(request, token)
+    job_href = route(request, "environment_delete_job", job_id=job_id)
+    if is_htmx_request(request):
+        if result_href is not None:
+            return no_store(redirect(request, result_href))
+        return fragment_response(
+            request,
+            "environments/_delete_job.html",
+            "job_panel",
+            job=job,
+            job_href=job_href,
+            result_href=result_href,
+        )
+    return page_response(
+        request,
+        "environments/delete_job.html",
+        {"job": job, "job_href": job_href, "result_href": result_href},
+    )
 
 
 @router.get(

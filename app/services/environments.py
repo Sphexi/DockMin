@@ -75,6 +75,7 @@ from app.netpolicy import literal_host_refusal
 from app.scheduler.loop import SchedulerBusy
 from app.services.activity import ActivityRecorder, audited, current_audit
 from app.services.authorisation import Authoriser
+from app.services.critical_sections import ShuttingDown
 from app.services.environment_access import (
     GrantList,
     GroupReference,
@@ -92,6 +93,7 @@ from app.services.environment_connector import (
 )
 from app.services.environment_snapshots import SnapshotPoker
 from app.services.guards import require_administrator
+from app.services.history_detach import STOPPED, HistoryDetacher, detached_note
 
 logger = get_logger(__name__)
 
@@ -131,8 +133,8 @@ ENVIRONMENT_BUSY = "An automation is running against this environment. Try again
 class EnvironmentBusy(SchedulerBusy):
     """Raised when an environment cannot be deleted while a run of one of its jobs is in flight."""
 
-    def __init__(self) -> None:
-        super().__init__(ENVIRONMENT_BUSY)
+    def __init__(self, note: str = "") -> None:
+        super().__init__(ENVIRONMENT_BUSY + note)
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +408,7 @@ class EnvironmentService:
         activity: ActivityRecorder,
         clock: Clock,
         stale_after: timedelta,
+        history: HistoryDetacher,
         after_delete: Callable[[], Awaitable[object]] | None = None,
         connections_changed: Callable[[], None] | None = None,
     ) -> None:
@@ -428,6 +431,7 @@ class EnvironmentService:
         self._activity = activity
         self._clock = clock
         self._stale_after = stale_after
+        self._history = history
         self._after_delete = after_delete
 
     async def dashboard(
@@ -762,39 +766,72 @@ class EnvironmentService:
         target_type="environment",
         target_id=lambda a: str(a["environment_id"]),
     )
-    async def delete(self, actor: Principal, environment_id: int, *, expected_name: str) -> None:
+    async def delete(
+        self,
+        actor: Principal,
+        environment_id: int,
+        *,
+        expected_name: str,
+        on_detached: Callable[[int], None] | None = None,
+    ) -> None:
         """Delete an environment and everything scoped to it; administrators only.
 
-        Nothing on the host is touched. Activity history is kept and detached. The environment is
+        Nothing on the host is touched. Activity history is kept and detached, in batches of their
+        own transaction when it is long; `on_detached` is told the size of each. The environment is
         deleted only while its name is still expected_name, the one the caller reviewed, and not
         while a run of one of its jobs is in flight.
         """
         await self._require_manager(actor, environment_id)
-        async with self._db.transaction():
-            environment = await self._environments.get(environment_id)
-            if environment is None:
-                raise ResourceNotFound("not found")
-            if environment.name != expected_name:
-                raise ValidationFailed({"name": CHANGED_SINCE_REVIEW})
-            audit = current_audit()
-            if await JobRunRepository(self._db, self._clock).in_flight_for_environment(
-                environment_id
-            ):
-                audit.reason = "automation_running"
-                raise EnvironmentBusy
-            dependents = await self._environments.dependents(environment_id)
-            await self._environments.delete(environment_id)
-            audit.detail.update(
-                name=environment.name,
-                kind=environment.connection_kind,
-                endpoint=_display_endpoint(environment),
-                rules=dependents.automation_rules,
-                job_runs=dependents.job_runs,
-            )
-        await self._registry.invalidate(environment_id)
+        audit = current_audit()
+        with self._history.deleting("environment", environment_id):
+            detached = 0
+            if await self._history.needs_batches("environment", environment_id):
+                await self._require_deletable(actor, environment_id, expected_name)
+                detached = await self._history.detach(
+                    "environment", environment_id, actor, on_detached
+                )
+            async with self._db.transaction():
+                environment = await self._require_deletable(
+                    actor, environment_id, expected_name, detached
+                )
+                dependents = await self._environments.dependents(environment_id)
+                await self._environments.delete(environment_id)
+                audit.detail.update(
+                    name=environment.name,
+                    kind=environment.connection_kind,
+                    endpoint=_display_endpoint(environment),
+                    rules=dependents.automation_rules,
+                    job_runs=dependents.job_runs,
+                )
+            await self._registry.invalidate(environment_id)
         self._announce_connection_change()
         if self._after_delete is not None:
             await self._after_delete()
+
+    async def _require_deletable(
+        self, actor: Principal, environment_id: int, expected_name: str, detached: int = 0
+    ) -> Environment:
+        environment = await self._environments.get(environment_id)
+        if environment is None:
+            raise ResourceNotFound("not found")
+        await self._history.require_standing(actor, detached)
+        if environment.name != expected_name:
+            raise ValidationFailed({"name": CHANGED_SINCE_REVIEW + detached_note(detached)})
+        if await JobRunRepository(self._db, self._clock).in_flight_for_environment(environment_id):
+            current_audit().reason = "automation_running"
+            raise EnvironmentBusy(detached_note(detached))
+        return environment
+
+    async def history_to_detach(self, actor: Principal, environment_ids: Sequence[int]) -> int:
+        """Return about how many events deleting these environments detaches in batches.
+
+        0 when the history of each fits one batch.
+        """
+        require_administrator(actor)
+        total = 0
+        for environment_id in _batch_ids(environment_ids):
+            total += await self._history.count("environment", environment_id)
+        return total
 
     async def delete_preview(
         self, actor: Principal, environment_ids: Sequence[int]
@@ -818,6 +855,7 @@ class EnvironmentService:
         environment_ids: Sequence[int],
         *,
         expected_names: Mapping[int, str],
+        on_detached: Callable[[int], None] | None = None,
     ) -> BatchDeleteResult:
         """Delete up to fifty environments, each in its own audited operation; not atomic.
 
@@ -827,21 +865,27 @@ class EnvironmentService:
         require_administrator(actor)
         results: list[BatchItemResult] = []
         for environment_id in _batch_ids(environment_ids):
+            if self._history.closing:
+                results.append(BatchItemResult(environment_id, None, "failed", STOPPED))
+                continue
             existing = await self._environments.get(environment_id)
             name = None if existing is None else existing.name
             try:
                 await self.delete(
-                    actor, environment_id, expected_name=expected_names.get(environment_id, "")
+                    actor,
+                    environment_id,
+                    expected_name=expected_names.get(environment_id, ""),
+                    on_detached=on_detached,
                 )
             except ResourceNotFound:
                 results.append(
                     BatchItemResult(environment_id, name, "not_found", "It no longer exists.")
                 )
-            except ValidationFailed:
+            except ValidationFailed as changed:
                 results.append(
-                    BatchItemResult(environment_id, name, "changed", CHANGED_SINCE_REVIEW)
+                    BatchItemResult(environment_id, name, "changed", changed.fields["name"])
                 )
-            except EnvironmentBusy as busy:
+            except (SchedulerBusy, ShuttingDown) as busy:
                 results.append(BatchItemResult(environment_id, name, "failed", str(busy)))
             except Exception as error:
                 logger.error(

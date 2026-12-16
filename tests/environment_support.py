@@ -32,6 +32,7 @@ from app.services.critical_sections import CriticalSections
 from app.services.engine_setup import EngineRuntime
 from app.services.environment_connector import ProbeCoordinator
 from app.services.environments import ConnectionInput, EnvironmentSpec, TlsInput
+from app.services.history_detach import DETACH_BATCH
 from app.services.image_jobs import ImageJobRegistry
 from app.services.imported_volumes import ImportedVolumes
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
@@ -170,6 +171,7 @@ class FakeEngineRuntime:
     compose: Any = None
     instance_name: str = "dockmin"
     sections: CriticalSections = field(default_factory=CriticalSections)
+    detach_batch: int = DETACH_BATCH
 
     def as_runtime(self) -> EngineRuntime:
         return cast(EngineRuntime, self)

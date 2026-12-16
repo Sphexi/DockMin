@@ -79,6 +79,7 @@ from app.services.environment_overview import EnvironmentOverview
 from app.services.environments import EnvironmentService
 from app.services.git_snapshot import GitSnapshots
 from app.services.git_sync import GitSlots, LazyGitSnapshots
+from app.services.history_detach import HistoryDetacher
 from app.services.image_bindings import BindingPullCredentials, ImageBindingService, SetCandidates
 from app.services.image_jobs import ImageJobRegistry, JobProgress, JobResult
 from app.services.image_queries import ImageQueryService
@@ -270,6 +271,7 @@ def build_environment_services(
         activity=activity,
         clock=clock,
         stale_after=engine.stale_after,
+        history=HistoryDetacher(db, clock, sections=engine.sections, batch=engine.detach_batch),
         connections_changed=connections_changed,
         after_delete=(
             None
@@ -1382,10 +1384,12 @@ def build_job_services(
     scheduler: SchedulerRuntime,
     activity: ActivityRecorder,
     inspector: EngineObjectInspector | None = None,
+    engine: EngineRuntime | None = None,
 ) -> JobServices:
     """Wire the job and rule services around the request's authoriser and recorder.
 
     Without an inspector the rule detail cannot read the host, so it lists no held containers.
+    Without an Engine runtime a shutdown does not wait for a deletion.
     """
     clock = runtime.clock
     rules = AutomationRuleRepository(db, clock)
@@ -1414,6 +1418,11 @@ def build_job_services(
             clock=clock,
             wake=scheduler.scheduler.wake,
             job_service=job_service,
+            history=(
+                HistoryDetacher(db, clock)
+                if engine is None
+                else HistoryDetacher(db, clock, sections=engine.sections, batch=engine.detach_batch)
+            ),
             containers=(
                 None
                 if inspector is None
@@ -1438,6 +1447,7 @@ async def get_job_services(
     access: Annotated[AccessServices, Depends(get_access_services)],
     activity: Annotated[ActivityRecorder, Depends(get_activity)],
     inspector: Annotated[ObjectInspector, Depends(get_object_inspector)],
+    engine: Annotated[EngineRuntime, Depends(get_engine_runtime)],
 ) -> JobServices:
     """Provide the job and rule services bound to this request's session."""
     return build_job_services(
@@ -1447,6 +1457,7 @@ async def get_job_services(
         scheduler,
         activity,
         inspector if isinstance(inspector, EngineObjectInspector) else None,
+        engine,
     )
 
 

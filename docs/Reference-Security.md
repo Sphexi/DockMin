@@ -11,7 +11,7 @@ Trust boundaries of an instance: how callers authenticate, what the server conta
 | Webhook calls | A webhook token, in the URL path or as the bearer credential ([JSON API](Reference-JSON-API#webhook-calls)) |
 | Passwords | Hashed with Argon2id. Length and character-class rules and hash costs: [Configuration](Reference-Configuration#accounts-and-sessions) |
 | Sign-in lock | After repeated failures a username is locked ([Teams and users](Usage-Teams-and-Users#sign-in-lock)) |
-| Rate limit | Requests with no signed-in user are limited per address when the limit is enforced ([Deployment](Reference-Deployment)) |
+| Rate limit | Requests with no signed-in user are limited per address when the limit is enforced ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)). A quarter of the request places is kept for signed-in users ([Concurrency](Reference-Limits-Requests-and-Engine-Replies#concurrency)) |
 | Outbound addresses | Endpoints an administrator names may not be on this server or a link-local network unless `DOCKMIN_PERMITTED_INTERNAL_NETWORKS` permits it ([Address policy](#address-policy)) |
 
 Webhook token rules:

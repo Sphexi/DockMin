@@ -8,7 +8,7 @@ from functools import partial
 from app.auth.errors import LockedOut, SetupClosed, SetupTokenRejected, ValidationFailed
 from app.auth.passwords import PasswordHasher
 from app.auth.policy import PasswordPolicy, check_username
-from app.auth.throttle import LoginThrottleService
+from app.auth.throttle import LoginThrottleService, RepeatGate
 from app.db.engine import Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.errors import DuplicateError
@@ -56,7 +56,9 @@ class BootstrapService:
         hasher: PasswordHasher,
         policy: PasswordPolicy,
         throttle: LoginThrottleService,
+        refusals: RepeatGate,
     ) -> None:
+        self._refusals = refusals
         self._db = db
         self._state = state
         self._users = users
@@ -148,7 +150,12 @@ class BootstrapService:
 
     async def _reject_token(self, remote_address: str) -> None:
         await self._throttle.record_failure(None, remote_address)
-        await self._record_rejection(remote_address, "bad_setup_token")
+        held_back = self._refusals.take("bad_setup_token", remote_address)
+        if held_back is None:
+            return
+        await self._record_rejection(
+            remote_address, "bad_setup_token", {"suppressed": held_back} if held_back else None
+        )
         logger.warning("bootstrap_token_rejected", extra={"address": remote_address})
 
     async def _record_rejection(

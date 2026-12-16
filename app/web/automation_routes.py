@@ -30,6 +30,7 @@ from app.services.assembly import (
     get_scheduler_runtime,
 )
 from app.services.automation_rules import TARGETED_SUBSYSTEMS, RuleView
+from app.services.critical_sections import ShuttingDown
 from app.services.jobs import NOT_AVAILABLE, PAUSE_OPTIONS
 from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_storage_admin import ObjectStorageTargetService
@@ -1554,7 +1555,7 @@ async def delete_rule(
         return await _delete_page(
             request, services, actor, rule_id, settings, status_code=422, errors=invalid.fields
         )
-    except SchedulerBusy as busy:
+    except (SchedulerBusy, ShuttingDown) as busy:
         return _failure_page(
             request, "Delete automation", rule_id, busy, title="The automation was not deleted"
         )

@@ -114,7 +114,9 @@ async def job_services(app: FastAPI) -> AsyncIterator[JobServices]:
     async with app.state.database.session() as db:
         activity = ActivityRecorder(db, runtime.clock)
         access = assembly.build_access_services(db, runtime, UnavailableInspector(), activity)
-        yield assembly.build_job_services(db, runtime, access, app.state.scheduler, activity)
+        yield assembly.build_job_services(
+            db, runtime, access, app.state.scheduler, activity, engine=app.state.engine
+        )
 
 
 @asynccontextmanager
@@ -126,7 +128,7 @@ async def job_services_on_hosts(app: FastAPI) -> AsyncIterator[JobServices]:
         inspector = EngineObjectInspector(build_host_clients(db, runtime, app.state.engine))
         access = assembly.build_access_services(db, runtime, inspector, activity)
         yield assembly.build_job_services(
-            db, runtime, access, app.state.scheduler, activity, inspector
+            db, runtime, access, app.state.scheduler, activity, inspector, app.state.engine
         )
 
 

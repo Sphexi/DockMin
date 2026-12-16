@@ -1,26 +1,30 @@
-"""Per-address rate limit on requests that resolve to no signed-in principal."""
+"""Per-address rate limit on requests of callers that are not signed in."""
 
-import ipaddress
 import math
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final
+from http import HTTPStatus
+from typing import Final, Literal
 
 from fastapi import HTTPException, WebSocketException
 from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.auth.credentials import carries_credential
+from app.client_address import bucket_key
 from app.config import Settings
 from app.logging import LOG_INTERVAL_SECONDS, get_logger
-from app.paths import HEALTH_PATH, READY_PATH
-from app.tls import served_over_tls
+from app.paths import FAVICON_PATH, PROBE_PATHS
+from app.web.admission import is_anonymous, mark_anonymous
+from app.web.limits import ErrorResponder, plain_error, refuse_request
 
 ANONYMOUS_BURST: Final = 60
 ANONYMOUS_REFILL_PER_SECOND: Final = 1.0
 MAX_TRACKED_ADDRESSES: Final = 10_000
-PROBE_PATHS: Final = frozenset({HEALTH_PATH, READY_PATH})
-IPV6_PREFIX_BITS: Final = 64
+STATIC_PREFIX: Final = "/static/"
+CLOSE_POLICY_VIOLATION: Final = 1008
 
 logger = get_logger(__name__)
 
@@ -29,19 +33,6 @@ logger = get_logger(__name__)
 class _Bucket:
     tokens: float
     updated: float
-
-
-def bucket_key(address: str) -> str:
-    """Return the key an address is counted under: an IPv6 address by its /64, others as given."""
-    try:
-        parsed = ipaddress.ip_address(address)
-    except ValueError:
-        return address
-    if isinstance(parsed, ipaddress.IPv6Address):
-        if parsed.ipv4_mapped is not None:
-            return str(parsed.ipv4_mapped)
-        return str(ipaddress.ip_network((parsed, IPV6_PREFIX_BITS), strict=False))
-    return str(parsed)
 
 
 class AddressRateLimiter:
@@ -83,35 +74,91 @@ class AddressRateLimiter:
         return True
 
 
-def unenforced_listener(settings: Settings) -> str | None:
-    """Name a listener that serves the application and sees no per-client address, if any."""
-    if settings.trusted_proxies:
+def unenforced_listener(settings: Settings) -> Literal["http", "https", "both"] | None:
+    """Name the listener that serves the application without per-address limits, if any."""
+    if settings.client_addresses_enforced:
         return None
-    return "http" if settings.effective_http_mode == "serve" else None
+    if not settings.tls_enabled:
+        return "http"
+    return "both" if settings.effective_http_mode == "serve" else "https"
 
 
-def enforcement_applies(connection: HTTPConnection) -> bool:
-    """Report whether client addresses are per-client here, so a refusal is safe to apply."""
-    settings: Settings = connection.app.state.settings
-    return bool(settings.trusted_proxies) or served_over_tls(connection)
+def counted_address(scope: Scope) -> str | None:
+    """Return the key of the peer address, or None when it may stand for many clients."""
+    connection = HTTPConnection(scope)
+    if not connection.app.state.settings.client_addresses_enforced:
+        return None
+    return bucket_key(connection.client.host) if connection.client else "unknown"
+
+
+def _refusal(connection: HTTPConnection) -> int | None:
+    """Spend a token; return the seconds to wait when the request is to be refused."""
+    state = connection.app.state
+    limiter: AddressRateLimiter = state.rate_limiter
+    wait = limiter.take(connection.client.host if connection.client else "unknown")
+    if wait is None:
+        return None
+    enforced: bool = state.settings.client_addresses_enforced
+    if limiter.log_due():
+        logger.warning("rate_limit_exceeded", extra={"enforced": enforced})
+    return math.ceil(wait) if enforced else None
+
+
+def _is_free(scope: Scope) -> bool:
+    path: str = scope["path"]
+    return scope["type"] == "http" and (
+        path in PROBE_PATHS or path == FAVICON_PATH or path.startswith(STATIC_PREFIX)
+    )
+
+
+class AnonymousRequestMiddleware:
+    """Spend a token for a request that carries no credential, before its body is read.
+
+    A request that carries one is left to limit_anonymous, which knows whether it resolved.
+    """
+
+    def __init__(self, app: ASGIApp, *, respond: ErrorResponder = plain_error) -> None:
+        self.app = app
+        self._respond = respond
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Pass the request on, or refuse it when its address has no token left."""
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        connection = HTTPConnection(scope)
+        if not carries_credential(connection):
+            mark_anonymous(scope)
+            wait = None if _is_free(scope) else _refusal(connection)
+            if wait is not None:
+                await self._refuse(scope, receive, send, wait)
+                return
+        await self.app(scope, receive, send)
+
+    async def _refuse(self, scope: Scope, receive: Receive, send: Send, wait: int) -> None:
+        if scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.close", "code": CLOSE_POLICY_VIOLATION})
+            return
+        headers = {"Retry-After": str(wait)}
+        await refuse_request(
+            self._respond, scope, receive, send, HTTPStatus.TOO_MANY_REQUESTS, headers
+        )
 
 
 async def limit_anonymous(connection: HTTPConnection) -> None:
-    """Spend a token for a request that resolved to no principal; refuse it when none is left."""
-    if getattr(connection.state, "principal", None) is not None:
+    """Spend a token for a request whose credential resolved to no principal."""
+    if (
+        is_anonymous(connection.scope)
+        or getattr(connection.state, "principal", None) is not None
+        or _is_free(connection.scope)
+    ):
         return
-    if connection.scope["type"] == "http" and connection.url.path in PROBE_PATHS:
-        return
-    limiter: AddressRateLimiter = connection.app.state.rate_limiter
-    address = connection.client.host if connection.client else "unknown"
-    wait = limiter.take(address)
+    wait = _refusal(connection)
     if wait is None:
         return
-    enforced = enforcement_applies(connection)
-    if limiter.log_due():
-        logger.warning("rate_limit_exceeded", extra={"enforced": enforced})
-    if not enforced:
-        return
     if connection.scope["type"] == "websocket":
-        raise WebSocketException(code=1008)
-    raise HTTPException(status_code=429, headers={"Retry-After": str(math.ceil(wait))})
+        raise WebSocketException(code=CLOSE_POLICY_VIOLATION)
+    raise HTTPException(
+        status_code=HTTPStatus.TOO_MANY_REQUESTS, headers={"Retry-After": str(wait)}
+    )

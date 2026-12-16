@@ -1,6 +1,5 @@
 """Recognising a bearer-token request, which decides both who it is and whether CSRF applies."""
 
-from fastapi import Request
 from starlette.requests import HTTPConnection
 
 _BEARER_SCHEME = "bearer"
@@ -8,11 +7,11 @@ _BEARER_SCHEME = "bearer"
 
 def is_api_path(request: HTTPConnection) -> bool:
     """Report whether the request addresses the JSON surface."""
-    path = request.url.path
+    path: str = request.scope["path"]
     return path == "/api" or path.startswith("/api/")
 
 
-def bearer_credentials(request: Request) -> str | None:
+def bearer_credentials(request: HTTPConnection) -> str | None:
     """Return the presented token of a bearer request to the JSON surface, otherwise None.
 
     A request that carries the header is a bearer request even when the value is empty or wrong:
@@ -34,6 +33,6 @@ def bearer_credentials(request: Request) -> str | None:
     return value.strip()
 
 
-def is_bearer_request(request: Request) -> bool:
+def is_bearer_request(request: HTTPConnection) -> bool:
     """Report whether the request is authenticated, or refused, by a bearer token alone."""
     return bearer_credentials(request) is not None

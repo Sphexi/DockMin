@@ -10,6 +10,9 @@ The image's command, `app.serving`, loads the settings, prepares the TLS certifi
 | Listeners | The HTTPS listener when TLS is on ([Certificate](Administration-Certificate)), and the plain HTTP listener ([HTTP modes](#http-modes)) |
 | Application lifespan | Started and stopped once, by the primary listener: the HTTPS listener when TLS is on, else the plain listener |
 | WebSocket message size | 65,536 bytes. A larger message closes the connection with code 1009 |
+| `Host` header | One host with an optional port, else `400` ([`Host` header](#host-header)) |
+| Per-address limits | Refuse when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true`, on either listener. Otherwise addresses are counted and logged only ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)) |
+| Connections | At most `DOCKMIN_MAX_CONCURRENT_REQUESTS` plus 4,096 open on each listener, idle ones included. Above it every request on that listener answers `503`. A connection whose request headers are not complete after 10 s is closed |
 | Server header | Not sent |
 | uvicorn access log | Off. uvicorn's loggers follow `DOCKMIN_LOG_LEVEL`. dockmin writes its own request lines when `DOCKMIN_ACCESS_LOG` is `true` ([Logging and diagnostics](Reference-Configuration#logging-and-diagnostics)) |
 | Signals | `SIGTERM` and `SIGINT` start the shutdown ([Startup and shutdown order](Reference-Deployment-Startup#startup-and-shutdown-order)). A second one ends the wait for work in progress; the process ends within 15 s. A second `SIGINT` also forces the listeners to exit |
@@ -30,7 +33,22 @@ Types, defaults and ranges of every variable: [Configuration](Reference-Configur
 | Encryption key | `DOCKMIN_SECRET_KEY`, `DOCKMIN_SECRET_KEY_FILE`, `DOCKMIN_SECRET_KEY_DIR` | [Encryption](Administration-Encryption) |
 | Request limit | `DOCKMIN_MAX_CONCURRENT_REQUESTS` | [Configuration](Reference-Configuration#listeners-and-network) |
 | Outbound addresses | `DOCKMIN_PERMITTED_INTERNAL_NETWORKS` | [Address policy](Reference-Security#address-policy) |
+| Client addresses | `DOCKMIN_DIRECT_CLIENTS` | [Configuration](Reference-Configuration#listeners-and-network) |
 | Proxy | `DOCKMIN_TRUSTED_PROXIES`, `DOCKMIN_TRUSTED_ORIGINS` | [Reverse proxy](Getting-Started-Installation-Reverse-Proxy) |
+
+### `Host` header
+
+The application checks the `Host` header of every request before anything else reads it, on both listeners.
+
+| Rule | Value |
+|---|---|
+| Header count | Exactly one |
+| Host | A DNS name, an IPv4 address, an IPv6 address in brackets, or a Docker service or container name, which may hold underscores. At most 253 characters, 63 in a label |
+| Port | Optional, at most 65535 |
+| Missing or empty | Accepted on `/api/health` and `/api/ready` only |
+| Anything else | HTTP: `400`. WebSocket: the handshake is refused (close code 1008) |
+
+- Any host name of that form is served. The [redirect](#redirect) has stricter rules.
 
 ## HTTP modes
 

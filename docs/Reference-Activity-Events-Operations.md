@@ -17,7 +17,7 @@ Events written by a run have the type's subsystem as actor, category `automation
 | `container_log_exported` | `container-log-exporter`, with the automation and the run | See below | A failed export. Result `failure` only | See below |
 
 - An object added to an enabled automation from its page records `target_changed` `true`, `target_added` (the object's name) and the other four `*_changed` keys `false`, with no `rule_disabled`. A refused add is a failure row that also carries `target_added`, with the reason `changed_since_review` or the reason the object no longer qualifies.
-- Failure reasons: `changed_since_review` when the automation was written to after the confirmation page opened (enable, disable, update, delete, run); `rule_running` when a delete is refused because a run is in progress.
+- Failure reasons: `changed_since_review` when the automation was written to after the confirmation page opened (enable, disable, update, delete, run); `rule_running` when a delete is refused because a run is in progress; `already_deleting`, `not_permitted` and `shutdown` as for [environments](Reference-Activity-Events-Usage#environments).
 - A dry run writes no event; only the request is recorded as `job_run_requested`.
 - Automation parameters are never recorded. An update that changes them records `parameters_changed` `true`.
 - Resuming an automation that is not paused, enabling an enabled automation and any change that alters nothing record nothing.

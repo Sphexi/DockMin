@@ -184,7 +184,7 @@ class ApiTokenService:
         user = await self._users.get(record.user_id)
         if user is None or not user.is_enabled:
             return None
-        await self._tokens.touch(record.id, min_interval=TOUCH_INTERVAL)
+        await self._tokens.touch(record, min_interval=TOUCH_INTERVAL)
         # No session id: a token principal must be indistinguishable from a session principal.
         return Principal(user.id, user.username, user.role)
 

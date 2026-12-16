@@ -69,6 +69,8 @@ Messages shown when an automation or a template catalogue is saved, enabled, run
 | `The automation changed since you reviewed it; nothing was deleted.` | The automation was renamed after the page was opened | Open the page again and repeat |
 | `Type the automation's name exactly as shown to confirm.` | The typed name differs | Type the name as shown |
 | `This automation is running. Try again when the run ends.` | A delete while a run is in progress | Wait for the run to end |
+| `It is already being deleted.` | Another deletion of the automation has not ended | Wait for it to end |
+| `N activity entries are already detached from it. Delete it again to finish.` | Ends a message above when the deletion was refused after its events were detached | Delete it again |
 | `Cannot run now.` | The automation is disabled, auto-disabled, switched off, running, or no run slot is free | Read the reason beside it; see [Run now](Operations-Automation#run-now) |
 | `This container is not held by this automation.` | A release for a container that is not held | None needed |
 | `The webhook changed since you reviewed it; nothing was changed.` | The token changed after the page was opened | Open the page again and repeat |

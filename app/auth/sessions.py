@@ -49,6 +49,11 @@ def session_cookie_name(settings: Settings) -> str:
     return SESSION_COOKIE if settings.cookie_secure else INSECURE_SESSION_COOKIE
 
 
+def is_well_formed(token: str) -> bool:
+    """Report whether the text has the shape of a cookie value issued here."""
+    return _TOKEN_PATTERN.fullmatch(token) is not None
+
+
 def hash_token(token: str) -> str:
     """Return the stored form of a cookie value."""
     # The value is 256 random bits, so a plain SHA-256 is the whole stored form.
@@ -93,13 +98,13 @@ class SessionService:
 
     async def resolve(self, token: str | None) -> Principal | None:
         """Return the principal for a cookie value, or None if it is absent, dead or disabled."""
-        if token is None or _TOKEN_PATTERN.fullmatch(token) is None:
+        if token is None or not is_well_formed(token):
             return None
         found = await self._lookup(hash_token(token))
         if found is None:
             return None
         row, principal = found
-        await self._sessions.touch(row.id, min_interval=TOUCH_INTERVAL)
+        await self._sessions.touch(row, min_interval=TOUCH_INTERVAL)
         return principal
 
     async def check(self, token_hash: str) -> Principal | None:
@@ -122,7 +127,7 @@ class SessionService:
         if found is not None:
             row, principal = found
             if touch:
-                await self._sessions.touch(row.id, min_interval=TOUCH_INTERVAL)
+                await self._sessions.touch(row, min_interval=TOUCH_INTERVAL)
             return SessionStanding("active", principal)
         idle = await self._sessions.get_active(token_hash, idle_timeout=_NO_IDLE_LIMIT)
         if idle is not None:

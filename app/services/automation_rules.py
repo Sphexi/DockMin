@@ -57,6 +57,7 @@ from app.services.automation_quick_add import (
     qualify,
 )
 from app.services.containers import ContainerService
+from app.services.history_detach import HistoryDetacher, detached_note
 from app.services.jobs import (
     NOT_AVAILABLE,
     PAUSE_CHOICES,
@@ -178,8 +179,8 @@ class CreatedRule:
 class RuleBusy(SchedulerBusy):
     """Raised when a rule cannot be deleted because a run of it has not finished."""
 
-    def __init__(self) -> None:
-        super().__init__(RULE_BUSY)
+    def __init__(self, note: str = "") -> None:
+        super().__init__(RULE_BUSY + note)
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,8 +351,10 @@ class AutomationRuleService:
         clock: Clock,
         wake: Callable[[Iterable[int]], None],
         job_service: JobService,
+        history: HistoryDetacher,
         containers: ContainerService | None = None,
     ) -> None:
+        self._history = history
         self._containers = containers
         self._db = db
         self._rules = rules
@@ -1275,22 +1278,36 @@ class AutomationRuleService:
     ) -> None:
         audit = current_audit()
         deleted: list[int] = []
-        with after_commit(self._db, partial(self._wake, deleted)):
-            async with self._db.transaction():
-                rule = await self._visible(actor, rule_id)
-                if rule.name != expected_name:
-                    audit.reason = "changed_since_review"
-                    raise ValidationFailed({"name": CHANGED_SINCE_REVIEW})
-                job = await self._job_of(rule)
-                if await self._runs.any_in_flight([job.id]):
-                    audit.reason = "rule_running"
-                    raise RuleBusy
-                runs = await self._runs.count_for_job(job.id)
-                await self._rules.delete(rule_id)
-                deleted.append(job.id)
-                audit.detail.update(
-                    subsystem=rule.subsystem, name=rule.name, job_id=job.id, runs_deleted=runs
-                )
+        with self._history.deleting("rule", rule_id):
+            detached = 0
+            if await self._history.needs_batches("rule", rule_id):
+                await self._require_deletable(actor, rule_id, expected_name)
+                detached = await self._history.detach("rule", rule_id, actor)
+            with after_commit(self._db, partial(self._wake, deleted)):
+                async with self._db.transaction():
+                    rule, job = await self._require_deletable(
+                        actor, rule_id, expected_name, detached
+                    )
+                    runs = await self._runs.count_for_job(job.id)
+                    await self._rules.delete(rule_id)
+                    deleted.append(job.id)
+                    audit.detail.update(
+                        subsystem=rule.subsystem, name=rule.name, job_id=job.id, runs_deleted=runs
+                    )
+
+    async def _require_deletable(
+        self, actor: Principal, rule_id: int, expected_name: str, detached: int = 0
+    ) -> tuple[AutomationRule, ScheduledJob]:
+        rule = await self._visible(actor, rule_id)
+        await self._history.require_standing(actor, detached)
+        if rule.name != expected_name:
+            current_audit().reason = "changed_since_review"
+            raise ValidationFailed({"name": CHANGED_SINCE_REVIEW + detached_note(detached)})
+        job = await self._job_of(rule)
+        if await self._runs.any_in_flight([job.id]):
+            current_audit().reason = "rule_running"
+            raise RuleBusy(detached_note(detached))
+        return rule, job
 
     def _require_reviewed(
         self, rule: AutomationRule, job: ScheduledJob, updated_at: str, digest: str

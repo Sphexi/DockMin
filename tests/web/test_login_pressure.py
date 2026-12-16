@@ -46,7 +46,7 @@ async def _submit(client: AsyncClient, password: str, provider: str = "internal"
     )
 
 
-async def test_a_burst_of_wrong_logins_is_refused_past_the_limit_and_every_attempt_is_recorded(
+async def test_a_burst_of_wrong_logins_is_refused_past_the_limit_and_the_refusals_leave_one_record(
     started_app: FastAPI, browsers: Browsers
 ) -> None:
     client = browsers.open()
@@ -60,7 +60,7 @@ async def test_a_burst_of_wrong_logins_is_refused_past_the_limit_and_every_attem
     }
     assert Counter(event["detail"]["reason"] for event in events) == {
         "bad_password": MAX_LOGIN_FAILURES,
-        "locked_out": BURST - MAX_LOGIN_FAILURES,
+        "locked_out": 1,
     }
 
 
@@ -88,7 +88,7 @@ async def test_a_saturated_hashing_queue_answers_503_refunds_the_attempt_and_rec
     events = await auth_events(started_app)
     assert {response.status_code for response in refused} == {SERVICE_UNAVAILABLE}
     assert {response.headers["retry-after"] for response in refused} == {"1"}
-    assert [event["detail"]["reason"] for event in events] == ["server_busy"] * len(refused)
+    assert [event["detail"]["reason"] for event in events] == ["server_busy"]
     assert await fetch_scalar(started_app, USERNAME_FAILURES) == 0
 
 

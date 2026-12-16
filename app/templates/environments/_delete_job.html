@@ -1,0 +1,40 @@
+{% from "partials/badge.html" import badge %}
+
+{# Also rendered alone for the poll; a finished panel carries no polling attributes, which stops the loop. #}
+{% macro job_panel(job, job_href, result_href) %}
+{% set incomplete = job.outcome and job.outcome.flags.get("incomplete") %}
+{% set tones = {"running": "info", "succeeded": "warn" if incomplete else "ok", "failed": "danger", "cancelled": "warn"} %}
+{% set labels = {"running": "Running", "succeeded": "Incomplete" if incomplete else "Succeeded", "failed": "Failed", "cancelled": "Interrupted"} %}
+<section id="job-panel" class="panel job-panel" aria-label="Deletion progress"
+         {%- if job.running %} hx-get="{{ job_href }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML"{% endif %}>
+  <div class="job" data-state="{{ job.state }}">
+    <div class="job__head">
+      {{ badge(labels[job.state], tones[job.state]) }}
+      <span class="cell-wrap">{{ job.reference }}</span>
+    </div>
+    {% if job.running %}
+    {% set done, total = job.progress.items_done, job.progress.items_total %}
+    {% if total %}
+    <progress class="progress-panel__bar" max="{{ total }}" value="{{ done }}" aria-label="Deletion progress">{{ done * 100 // total }}%</progress>
+    {% else %}
+    <progress class="progress-panel__bar" aria-label="Deletion progress">Working</progress>
+    {% endif %}
+    <p class="job__summary" role="status">
+      {% if total %}Detached {{ "{:,}".format(done) }} of about {{ "{:,}".format(total) }} activity entries{% else %}Starting{% endif %}.
+    </p>
+    {% endif %}
+    {% if job.outcome %}
+    <div class="job__outcome" role="{{ 'status' if job.outcome.ok else 'alert' }}">
+      <p><strong>{{ job.outcome.message }}</strong></p>
+    </div>
+    {% endif %}
+  </div>
+  {% if job.running %}
+  <p>Activity entries are detached first and kept. Each environment is deleted after its own.</p>
+  <p class="field__help">The deletion goes on when this page is closed. The page updates itself and opens the result when it is ready. Without script it reloads every few seconds.</p>
+  <p class="job__refresh"><a class="btn" href="{{ job_href }}">Refresh status</a></p>
+  {% elif result_href %}
+  <p class="row-actions"><a class="btn btn--primary" href="{{ result_href }}">Open the result</a></p>
+  {% endif %}
+</section>
+{% endmacro %}

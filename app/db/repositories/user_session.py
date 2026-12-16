@@ -104,19 +104,22 @@ class UserSessionRepository(ClockedRepository[UserSession]):
             },
         )
 
-    async def touch(self, session_id: int, *, min_interval: timedelta) -> None:
-        """Record activity, skipping the write when the last record is recent enough."""
-        await self._execute(
+    async def touch(self, session: UserSession, *, min_interval: timedelta) -> None:
+        """Record activity unless the last record is recent enough or other writers are busy."""
+        cutoff = self._before_now(min_interval)
+        if (session.last_seen_at or session.issued_at) >= cutoff:
+            return
+        await self._execute_if_free(
             f"UPDATE session SET last_seen_at = ? WHERE id = ? AND {_LAST_ACTIVITY} < ?",
-            (self._now(), session_id, self._before_now(min_interval)),
+            (self._now(), session.id, cutoff),
         )
 
     async def remember_environment(self, session_id: int, environment_id: int | None) -> None:
         """Store the environment the sidebar last showed, writing nothing when it is unchanged.
 
-        Nothing is written for an environment that does not exist.
+        Nothing is written for an environment that does not exist, or while other writers are busy.
         """
-        await self._execute(
+        await self._execute_if_free(
             "UPDATE session SET nav_environment_id = ? "
             "WHERE id = ? AND nav_environment_id IS NOT ? "
             "AND (? IS NULL OR EXISTS (SELECT 1 FROM environment WHERE id = ?))",

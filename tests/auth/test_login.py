@@ -17,7 +17,7 @@ from app.auth.providers import (
     default_registry,
 )
 from app.auth.services import AuthRuntime, AuthServices, build_services
-from app.auth.throttle import username_subject
+from app.auth.throttle import REPEAT_SECONDS, username_subject
 from app.config import Settings
 from app.db.engine import Session
 from app.db.repositories.login_throttle import LoginThrottleRepository
@@ -35,7 +35,7 @@ from tests.auth_support import (
     FakeClock,
     read_events,
 )
-from tests.support import MAX_LOGIN_FAILURES, TRUSTED_PROXY_ENV
+from tests.support import DIRECT_CLIENTS_ENV, MAX_LOGIN_FAILURES, TRUSTED_PROXY_ENV
 
 AGENT = "test-agent"
 UNKNOWN_USERNAME = "nobody-here"
@@ -321,10 +321,16 @@ async def test_a_username_lock_across_addresses_marks_the_limit_reaching_attempt
     assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES - 1) + [True]
 
 
-class TestBehindATrustedProxy:
-    @pytest.fixture
-    def env(self, env: dict[str, str]) -> dict[str, str]:
-        return env | TRUSTED_PROXY_ENV
+class TestWhereAnAddressIsOneClient:
+    @pytest.fixture(
+        params=[
+            pytest.param(TRUSTED_PROXY_ENV, id="trusted-proxy"),
+            pytest.param(DIRECT_CLIENTS_ENV, id="direct-clients"),
+        ]
+    )
+    def env(self, env: dict[str, str], request: pytest.FixtureRequest) -> dict[str, str]:
+        setting: dict[str, str] = request.param
+        return env | setting
 
     async def test_many_usernames_from_one_address_mark_the_limit_reaching_attempt_locked(
         self, services: AuthServices, db: Session
@@ -550,6 +556,25 @@ async def test_a_successful_login_takes_back_the_count_made_before_the_check(
     assert address.failure_count == 0
 
 
+async def test_repeated_refusals_are_recorded_once_a_minute_with_the_number_held_back(
+    services: AuthServices, db: Session, runtime: AuthRuntime
+) -> None:
+    moment = [0.0]
+    runtime.refusals.__init__(clock=lambda: moment[0])  # type: ignore[misc]
+    await _fail(services, ADMIN_USERNAME, CLIENT_ADDRESS, MAX_LOGIN_FAILURES)
+    for _ in range(3):
+        with pytest.raises(LockedOut):
+            await _login(services)
+    moment[0] = REPEAT_SECONDS
+    with pytest.raises(LockedOut):
+        await _login(services)
+
+    refused = [event["detail"] for event in (await read_events(db))[MAX_LOGIN_FAILURES:]]
+
+    assert [detail["reason"] for detail in refused] == ["locked_out"] * 2
+    assert [detail.get("suppressed") for detail in refused] == [None, 2]
+
+
 async def test_attempts_refused_for_lack_of_hashing_capacity_are_recorded_and_never_lock_anyone(
     db: Session, settings: Settings, runtime: AuthRuntime
 ) -> None:
@@ -566,8 +591,6 @@ async def test_attempts_refused_for_lack_of_hashing_capacity_are_recorded_and_ne
     events = await read_events(db)
     result = await _login(services)
 
-    assert [event["detail"]["reason"] for event in events] == ["server_busy"] * (
-        MAX_LOGIN_FAILURES + 1
-    )
-    assert _lock_marks(events) == [False] * (MAX_LOGIN_FAILURES + 1)
+    assert [event["detail"]["reason"] for event in events] == ["server_busy"]
+    assert _lock_marks(events) == [False]
     assert result.principal.user_id == ADMIN_ID

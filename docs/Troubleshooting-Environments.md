@@ -181,6 +181,11 @@ Warnings that do not block saving appear on the environment page after the save:
 | `That tag already exists.` | Tag names are unique, ignoring case | [Tags](Usage-Environments#tags) |
 | `Select at least one environment.`, `Select at most 50 environments.` | The deletion selection is empty or over 50 | Select 1 to 50 environments |
 | `An automation is running against this environment. Try again when it ends.` | A run of one of the environment's jobs is in progress | Wait for the run to end |
+| `It is already being deleted.` | Another deletion of the environment has not ended | Wait for its result |
+| `Your account may no longer delete it.` | The account was disabled or lost the administrator role during the deletion | Sign in as an administrator and delete it again |
+| `dockmin is shutting down, so it was not deleted.` | dockmin stopped during the deletion | Delete it again after the start |
+| `N activity entries are already detached from it. Delete it again to finish.` | Ends a message above when the deletion was refused after its history was detached | Delete it again |
+| `Too many jobs are running` | A deletion with a long activity history exceeds the job limits | Wait for a job to end |
 | `It could not be deleted.` | An environment failed to delete for another reason | [Deleting an environment](Usage-Environments#deleting-an-environment). The server log carries the line `environment_delete_failed` with the environment id and the error type |
 
 ## Adopt everything messages

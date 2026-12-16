@@ -15,7 +15,10 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.logging import LOG_INTERVAL_SECONDS
+from app.web.admission import mark_anonymous
 from app.web.limits import (
+    ANONYMOUS_MESSAGE_SECONDS,
+    ANONYMOUS_TOTAL_SECONDS,
     BODY_MESSAGE_SECONDS,
     BODY_TOTAL_SECONDS,
     MAX_BODY_BYTES,
@@ -118,6 +121,37 @@ async def test_a_body_is_counted_as_it_arrives_whether_or_not_it_declares_a_leng
     sent, _ = await drive(app, chunks(*sizes))
 
     assert status_of(sent) == status
+
+
+def without_credential(app: ASGIApp) -> ASGIApp:
+    async def marked(scope: Scope, receive: Receive, send: Send) -> None:
+        mark_anonymous(scope)
+        await app(scope, receive, send)
+
+    return marked
+
+
+@pytest.mark.parametrize("path", ["/", "/restore/archive", "/environments/1/volumes/-/import"])
+async def test_a_stalled_body_without_a_credential_has_its_own_shorter_deadline_on_every_route(
+    path: str,
+) -> None:
+    reader = Starlette(routes=[Route(path, read_body, methods=["POST"])])
+    app = without_credential(BodySizeLimitMiddleware(reader, anonymous_message_seconds=0))
+
+    stalled, _ = await drive(app, stalls_after(1), path=path)
+    prompt, _ = await drive(app, chunks(1, 1), path=path)
+
+    assert (status_of(stalled), status_of(prompt)) == (REQUEST_TIMEOUT, 200)
+    assert header_of(stalled, b"connection") == b"close"
+
+
+async def test_the_whole_body_deadline_without_a_credential_is_shorter_too() -> None:
+    limiter = BodySizeLimitMiddleware(reading_app(), anonymous_total_seconds=0)
+
+    anonymous, _ = await drive(without_credential(limiter), stalls())
+
+    assert status_of(anonymous) == REQUEST_TIMEOUT
+    assert (ANONYMOUS_MESSAGE_SECONDS, ANONYMOUS_TOTAL_SECONDS) == (5.0, 10.0)
 
 
 async def test_a_declared_length_over_the_cap_is_refused_before_anything_is_read() -> None:

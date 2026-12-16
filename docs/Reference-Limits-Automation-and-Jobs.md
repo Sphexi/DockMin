@@ -9,7 +9,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 
 - At a limit the request answers `429` and shows the review (create) or the confirmation (recreate) with the message. No job starts and no row is written.
 - A job reloads its starter when it begins and rechecks every 5 seconds while it pulls. A disabled account, or an administrator who is no longer one, ends the job with `You no longer have permission for this action.` at the start or when the pull finishes, before anything is created or changed.
-- Review jobs of adoption and of bind unbound images share the same slots ([Environments](Reference-Limits-Environments#adoption-review), [Credential bindings](Reference-Limits-Images-and-Registries#credential-bindings)).
+- Deletions of environments with a long activity history ([Environments](Reference-Limits-Environments#names-and-lists)), and review jobs of adoption and of bind unbound images, share the same slots ([Environments](Reference-Limits-Environments#adoption-review), [Credential bindings](Reference-Limits-Images-and-Registries#credential-bindings)).
 
 ## Jobs
 
@@ -86,7 +86,7 @@ Limits on transfer jobs, scheduled jobs, automations and the run caps of each su
 |---|---|---|---|
 |Calls per webhook|Bucket of 6, refilled one every 10 seconds. A call with a valid token spends one, whatever its answer|`webhook-receiver`|The call is refused with `Retry-After`|
 |Pending webhook calls|1|`webhook-receiver`|A call while one is waiting is answered `already_pending` and counted in it|
-|Calls per address|Bucket of 60, refilled one a second, counting every call|`webhook-receiver`|Refused where client addresses are per-client|
+|Calls per address|Bucket of 60, refilled one a second, counting every call|`webhook-receiver`|Refused when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true`|
 |Webhook call body|256 KiB|`webhook-receiver`|Refused|
 |Pending call count|1,000,000|`webhook-receiver`|The count stops|
 

@@ -21,7 +21,7 @@ A blank value is treated as follows.
 - Unset: `DOCKMIN_SECRET_KEY`, `DOCKMIN_SECRET_KEY_FILE`, `DOCKMIN_PREVIOUS_SECRET_KEY`, `DOCKMIN_PREVIOUS_SECRET_KEY_FILE`, `DOCKMIN_COMPOSE_BINARY`, `DOCKMIN_BUILDX_BINARY`, `DOCKMIN_ACTIVITY_RETENTION_DAYS`, `DOCKMIN_TLS_CERT_FILE`, `DOCKMIN_TLS_KEY_FILE`, `DOCKMIN_HTTPS_PUBLIC_PORT`, `DOCKMIN_HTTP_MODE`, `DOCKMIN_JWT_HEADER`, `DOCKMIN_JWT_ISSUER`, `DOCKMIN_JWT_AUDIENCE`, `DOCKMIN_JWT_JWKS_URL`, `DOCKMIN_JWT_KEY_FILE` and `DOCKMIN_JWT_USERNAME_CLAIM`.
 - The default: `DOCKMIN_HTTPS_PORT`, `DOCKMIN_SECRET_KEY_DIR`, `DOCKMIN_MAX_CONCURRENT_REQUESTS`, `DOCKMIN_JWT_ALGORITHMS`, `DOCKMIN_JWT_IDENTITY_CLAIM`, `DOCKMIN_JWT_MAX_AGE` and `DOCKMIN_JWT_PASSWORD_SIGN_IN`.
 - `true`: `DOCKMIN_COOKIE_SECURE` and `DOCKMIN_TLS_SELF_SIGNED`.
-- `false`: `DOCKMIN_ALLOW_KEY_ROTATION`, `DOCKMIN_DEVELOPMENT_CHECKS`, `DOCKMIN_ACCESS_LOG` and `DOCKMIN_JWT_CREATE_USERS`.
+- `false`: `DOCKMIN_ALLOW_KEY_ROTATION`, `DOCKMIN_DEVELOPMENT_CHECKS`, `DOCKMIN_ACCESS_LOG`, `DOCKMIN_DIRECT_CLIENTS` and `DOCKMIN_JWT_CREATE_USERS`.
 - An empty list: every list variable.
 
 ## Listeners and network
@@ -38,6 +38,7 @@ A blank value is treated as follows.
 | `DOCKMIN_HTTP_MODE` | one of `serve`, `redirect`, `off` | unset | — | What the plain listener does. Unset: `redirect` with TLS, `serve` without ([HTTP modes](Reference-Deployment#http-modes)) |
 | `DOCKMIN_MAX_CONCURRENT_REQUESTS` | integer | `256` | 8–4096 | Requests and WebSocket sessions in flight across both listeners ([Limits](Reference-Limits-Requests-and-Engine-Replies#request-limits)) |
 | `DOCKMIN_TRUSTED_PROXIES` | list (comma-separated) | empty | — | Addresses, networks or `*` whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed ([Reverse proxy](Getting-Started-Installation-Reverse-Proxy)) |
+| `DOCKMIN_DIRECT_CLIENTS` | boolean | `false` | — | `true`: the peer address of a connection is one client's, so per-address limits refuse ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)) |
 | `DOCKMIN_TRUSTED_ORIGINS` | list (comma-separated) | empty | — | Public origins such as `https://dockmin.example.com` ([Reverse proxy](Getting-Started-Installation-Reverse-Proxy)) |
 | `DOCKMIN_PERMITTED_INTERNAL_NETWORKS` | list (comma-separated) | empty | — | Addresses or networks that operator-named endpoints may use although they are internal ([Address policy](Reference-Security#address-policy)) |
 
@@ -52,8 +53,12 @@ A blank value is treated as follows.
   - Unset means `redirect` with TLS (supplied files or a self-signed certificate) and `serve` without.
   - `redirect` and `off` are refused without TLS, that is, with `DOCKMIN_TLS_SELF_SIGNED` `false` and no files.
   - Case and surrounding blanks are ignored.
-- `DOCKMIN_MAX_CONCURRENT_REQUESTS`: above the limit, HTTP requests receive `503`.
+- `DOCKMIN_MAX_CONCURRENT_REQUESTS`: above the limit, HTTP requests receive `503`. A quarter of the value, rounded down, is kept for signed-in requests ([Concurrency](Reference-Limits-Requests-and-Engine-Replies#concurrency)).
 - `DOCKMIN_TRUSTED_PROXIES`: an empty list ignores both headers from every peer, loopback included.
+- `DOCKMIN_DIRECT_CLIENTS`:
+  - Set `true` only when clients connect without a proxy and `login` events in the activity log carry each client's own `address`.
+  - Leave `false` behind a proxy that is not listed, behind Docker's userland proxy, and with rootless Docker: every client has the same address there.
+  - It is not needed when `DOCKMIN_TRUSTED_PROXIES` is set.
 - `DOCKMIN_TRUSTED_ORIGINS`: each entry is `http` or `https`, a host and an optional port. An entry with a path, query, fragment or user name is refused.
 - `DOCKMIN_PERMITTED_INTERNAL_NETWORKS`: a bare address is a single-address network. An entry that is neither an address nor a network is a configuration error.
 
@@ -221,7 +226,7 @@ Sign-in from a trusted access platform's token is off while `DOCKMIN_JWT_HEADER`
 
 | Passed | How |
 |---|---|
-| `DOCKMIN_PORT`, `DOCKMIN_SESSION_LIFETIME`, `DOCKMIN_COOKIE_SECURE`, `DOCKMIN_LOG_LEVEL`, `DOCKMIN_DB_BUSY_TIMEOUT_MS`, `DOCKMIN_SNAPSHOT_INTERVAL_SECONDS`, `DOCKMIN_ACTIVITY_RETENTION_DAYS`, `DOCKMIN_MAX_CONCURRENT_REQUESTS`, `DOCKMIN_PERMITTED_INTERNAL_NETWORKS`, `DOCKMIN_TRUSTED_PROXIES`, `DOCKMIN_TRUSTED_ORIGINS` | From the shell or `.env`, with the default shown in the tables above |
+| `DOCKMIN_PORT`, `DOCKMIN_SESSION_LIFETIME`, `DOCKMIN_COOKIE_SECURE`, `DOCKMIN_LOG_LEVEL`, `DOCKMIN_DB_BUSY_TIMEOUT_MS`, `DOCKMIN_SNAPSHOT_INTERVAL_SECONDS`, `DOCKMIN_ACTIVITY_RETENTION_DAYS`, `DOCKMIN_MAX_CONCURRENT_REQUESTS`, `DOCKMIN_PERMITTED_INTERNAL_NETWORKS`, `DOCKMIN_TRUSTED_PROXIES`, `DOCKMIN_DIRECT_CLIENTS`, `DOCKMIN_TRUSTED_ORIGINS` | From the shell or `.env`, with the default shown in the tables above |
 | `DOCKMIN_HOST`, `DOCKMIN_DATA_DIR`, `DOCKMIN_SECRET_KEY_FILE`, `DOCKMIN_TLS_SELF_SIGNED` | Fixed values: `0.0.0.0`, `/data`, `/run/secrets/dockmin_secret_key`, `false` |
 | `DOCKMIN_TLS_CERT_FILE`, `DOCKMIN_TLS_KEY_FILE`, `DOCKMIN_HTTPS_PORT`, `DOCKMIN_HTTPS_PUBLIC_PORT`, `DOCKMIN_HTTP_MODE` | By `examples/direct-https/compose.yaml` only |
 

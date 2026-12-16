@@ -12,7 +12,7 @@ from app.auth.providers import (
     ProviderRegistry,
 )
 from app.auth.sessions import IssuedSession, SessionService
-from app.auth.throttle import SUBJECT_MAX, LoginThrottleService
+from app.auth.throttle import SUBJECT_MAX, LoginThrottleService, RepeatGate
 from app.db.engine import Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.user import UserRepository
@@ -52,6 +52,7 @@ class LoginService:
         throttle: LoginThrottleService,
         activity: ActivityRecorder,
         sessions: SessionService,
+        refusals: RepeatGate,
     ) -> None:
         self._db = db
         self._registry = registry
@@ -60,6 +61,7 @@ class LoginService:
         self._throttle = throttle
         self._activity = activity
         self._sessions = sessions
+        self._refusals = refusals
 
     async def login(
         self,
@@ -214,9 +216,17 @@ class LoginService:
         logger.warning("login_failed", extra=extra)
 
     async def _record_refusal(self, username: str, remote_address: str, reason: str) -> None:
+        """Record an attempt that was not judged; repeats are counted on the next record."""
+        held_back = self._refusals.take(reason, remote_address)
+        if held_back is None:
+            return
         existing = await self._users.get_by_username(username)
         await self._record_attempt_failure(
-            None if existing is None else existing.id, username, remote_address, reason
+            None if existing is None else existing.id,
+            username,
+            remote_address,
+            reason,
+            held_back=held_back,
         )
         extra: dict[str, object] = {
             "reason": reason,
@@ -236,6 +246,7 @@ class LoginService:
         reason: str,
         *,
         locked: bool = False,
+        held_back: int = 0,
     ) -> None:
         detail: dict[str, DetailValue] = {
             "address": remote_address,
@@ -245,6 +256,8 @@ class LoginService:
         }
         if locked:
             detail["locked"] = True
+        if held_back:
+            detail["suppressed"] = held_back
         await retry_busy(
             partial(
                 self._activity.record_event,

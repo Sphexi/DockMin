@@ -28,6 +28,7 @@ from app.selfcheck import (
     from_config_error,
     log_check_failure,
 )
+from app.serving.http_protocol import HeaderDeadlineProtocol
 from app.serving.plain_guard import PlainSignInGuard
 from app.serving.redirect import REDIRECT_LISTENER, HttpsRedirectApp
 from app.tls import (
@@ -51,6 +52,8 @@ LAST_RESORT_SECONDS: Final = 15.0
 STARTUP_POLL_SECONDS: Final = 0.05
 WILDCARD_PROXY: Final = "*"
 SOCKET_STALL_TIMEOUT_MS: Final = 120_000
+# uvicorn counts idle connections too and answers 503 on every path, the health probe included.
+CONNECTION_HEADROOM: Final = 4096
 PLAIN_GUARDED_PATHS: Final = frozenset(
     {LOGIN_PATH, LOGIN_CONTINUE_PATH, SETUP_PATH, ACCOUNT_PATH, ACCOUNT_PASSWORD_PATH}
 )
@@ -145,11 +148,13 @@ def _config(settings: Settings, app: ASGIApp, *, port: int, **overrides: Any) ->
         app,
         host=settings.host,
         port=port,
+        http=HeaderDeadlineProtocol,
         ws_max_size=WS_MAX_SIZE,
         log_config=None,
         access_log=False,
         server_header=False,
         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+        limit_concurrency=settings.max_concurrent_requests + CONNECTION_HEADROOM,
         **options,
     )
 

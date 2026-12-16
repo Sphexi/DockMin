@@ -1,12 +1,14 @@
 """Tests for app/auth/sessions.py."""
 
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.auth.principal import Principal
-from app.auth.sessions import SessionService, hash_token
-from app.db.engine import Session
+from app.auth.sessions import TOUCH_INTERVAL, SessionService, hash_token
+from app.db.engine import Database, Session
+from app.db.repositories import base
 from app.db.repositories.clocked import format_timestamp
 from app.db.repositories.user import UserRepository
 from app.db.repositories.user_session import UserSessionRepository
@@ -197,3 +199,41 @@ async def test_count_for_user_leaves_out_revoked_and_idle_rows_that_are_not_yet_
     await _revoke(db, clock, revoked.session_id)
 
     assert await sessions.count_for_user(ADMIN_ID) == 1
+
+
+async def test_resolving_again_within_the_touch_interval_runs_no_write_statement(
+    db: Session, sessions: SessionService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await _issue(sessions)
+    write = AsyncMock()
+    monkeypatch.setattr(db, "execute", write)
+
+    principal = await sessions.resolve(token)
+
+    assert principal is not None
+    write.assert_not_awaited()
+
+
+async def test_a_due_touch_is_dropped_while_another_writer_is_busy_and_made_up_later(
+    database: Database,
+    db: Session,
+    clock: FakeClock,
+    sessions: SessionService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(base, "BUSY_PATIENCE_SECONDS", 0.0)
+    issued = await sessions.issue(ADMIN_ID, user_agent=AGENT, remote_address=ADDRESS)
+    clock.advance(TOUCH_INTERVAL + SECOND)
+
+    async with database.session() as writer, writer.transaction():
+        during = await sessions.resolve(issued.token)
+    skipped = await UserSessionRepository(db, clock).get(issued.session_id)
+    after = await sessions.resolve(issued.token)
+    touched = await UserSessionRepository(db, clock).get(issued.session_id)
+
+    assert during is not None
+    assert after is not None
+    assert skipped is not None
+    assert skipped.last_seen_at == skipped.issued_at
+    assert touched is not None
+    assert touched.last_seen_at == format_timestamp(clock())

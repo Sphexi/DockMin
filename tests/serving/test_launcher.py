@@ -127,6 +127,7 @@ def test_every_listener_has_the_fixed_hardening_options(
         assert config.log_config is None
         assert config.timeout_graceful_shutdown == GRACEFUL_SECONDS
         assert config.log_level != "trace"
+        assert config.limit_concurrency == settings.max_concurrent_requests + 4096
 
 
 def test_without_trusted_proxies_forwarded_headers_are_not_believed(env: dict[str, str]) -> None:

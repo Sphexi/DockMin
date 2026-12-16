@@ -15,6 +15,7 @@ from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.services.activity import ActivityRecorder, SubsystemActor
 from app.services.assembly import JobServices
 from app.services.automation_rules import RULE_BUSY, RuleBusy
+from app.services.history_detach import HistoryDetacher, detached_note
 from app.services.jobs import JobNotRunnable
 from tests.auth_support import STANDARD_ID
 from tests.conftest import AttachApp
@@ -38,6 +39,8 @@ OTHER_STANDARD = Principal(user_id=STANDARD_ID + 50, username="other", role="sta
 NEVER = "2999-01-01T00:00:00.000Z"
 FAILURES_TO_DISABLE = 5
 IDLE_SECONDS = 20
+SMALL_BATCH = 2
+LONG_HISTORY = 5
 
 
 @pytest.fixture
@@ -251,6 +254,58 @@ async def test_a_rule_with_a_run_in_flight_cannot_be_deleted_until_the_run_ends(
         ("automation_rule_deleted", "success"),
     ]
     assert json.loads(recorded[0]["detail"])["reason"] == "rule_running"
+
+
+async def test_a_rule_with_a_long_history_is_checked_again_after_the_detach_and_keeps_its_events(
+    started_app: FastAPI, seeded: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started_app.state.engine.detach_batch = SMALL_BATCH
+    async with job_services(started_app) as services:
+        rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id, name="old"))
+        other = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id, name="b"))
+        await execute(
+            started_app,
+            "INSERT INTO job_run (id, scheduled_job_id, trigger, started_at, finished_at, outcome) "
+            "SELECT id + 1000, id, 'manual', '2026-01-01', '2026-01-01', 'success' "
+            "FROM scheduled_job WHERE rule_id IS NOT NULL",
+        )
+        await execute(
+            started_app,
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) "
+            "INSERT INTO activity_event (category, actor_type, actor_subsystem, rule_id, "
+            "job_run_id, environment_id, target_type, action, result, occurred_at) "
+            "SELECT 'automation', 'subsystem', 'stack-restarter', j.rule_id, j.id + 1000, "
+            "j.environment_id, 'stack', 'stack_restarted', 'success', '2026-01-01' "
+            "FROM n JOIN scheduled_job AS j ON j.rule_id IS NOT NULL",
+            (LONG_HISTORY,),
+        )
+        mark = await last_event_id(started_app)
+        detach = HistoryDetacher.detach
+
+        async def renamed_meanwhile(detacher: HistoryDetacher, *args: Any) -> int:
+            changed = await detach(detacher, *args)
+            await execute(
+                started_app, "UPDATE automation_rule SET name = 'new' WHERE id = ?", (rule.id,)
+            )
+            return changed
+
+        monkeypatch.setattr(HistoryDetacher, "detach", renamed_meanwhile)
+        with pytest.raises(ValidationFailed) as refused:
+            await services.rules.delete(ADMIN, rule.id, expected_name="old")
+        kept = await services.rules.get(ADMIN, rule.id)
+        await services.rules.delete(ADMIN, rule.id, expected_name="new")
+
+    assert kept.name == "new"
+    assert refused.value.fields["name"].endswith(detached_note(LONG_HISTORY))
+    restarts = [e for e in await events(started_app) if e["action"] == "stack_restarted"]
+    assert len(restarts) == 2 * LONG_HISTORY
+    links = {(e["rule_id"], e["job_run_id"] is None, e["environment_id"]) for e in restarts}
+    assert links == {(None, True, seeded.remote_id), (other.id, False, seeded.remote_id)}
+    recorded = await events(started_app, since=mark)
+    assert [(e["action"], e["result"]) for e in recorded] == [
+        ("automation_rule_deleted", "failure"),
+        ("automation_rule_deleted", "success"),
+    ]
 
 
 Call = Callable[[JobServices, Principal, int], Awaitable[Any]]

@@ -28,6 +28,8 @@ Success: Docker prints the container id. The first run pulls the image, which ne
 | `-v dockmin-data:/data` | Named volume: database, stack files and the generated certificate. Without it the database is kept in the container's writable layer and is lost when the container is replaced |
 | `-v dockmin-key:/key` | Named volume: the generated encryption key. Separate from the data volume |
 
+To refuse repeated failed sign-ins and request floods by client address, add `-e DOCKMIN_DIRECT_CLIENTS=true` when clients reach port 8443 directly and the activity log shows each client's own address ([Configuration](Reference-Configuration#listeners-and-network)).
+
 Docker creates both volumes at the first start. The image owns `/data` and `/key` as uid 10001 with mode `0700`, and a new named volume takes that owner and mode.
 
 At the first start dockmin:
@@ -105,7 +107,7 @@ Failures:
 | `The password must not be the same as the username.` | The password equals the username, ignoring case |
 | `Mix at least <n> of: lower case, upper case, digits, symbols.` | `DOCKMIN_PASSWORD_REQUIRED_CLASSES` is set and the password spans fewer classes |
 | `That username is taken.` | The username exists |
-| Panel `Setup is paused`, with a wait time | Wrong setup values from one address reached `DOCKMIN_LOGIN_MAX_FAILURES` (default 5) within `DOCKMIN_LOGIN_LOCKOUT_WINDOW` (default 15 minutes). The address lock applies when dockmin serves HTTPS itself or `DOCKMIN_TRUSTED_PROXIES` is set |
+| Panel `Setup is paused`, with a wait time | Wrong setup values from one address reached `DOCKMIN_LOGIN_MAX_FAILURES` (default 5) within `DOCKMIN_LOGIN_LOCKOUT_WINDOW` (default 15 minutes). The address lock applies when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true` |
 
 A rejected setup value is recorded in the activity log as a failed `bootstrap` event with the reason `bad_setup_token` ([Activity](Administration-Activity)). Settings: [Configuration](Reference-Configuration#accounts-and-sessions).
 

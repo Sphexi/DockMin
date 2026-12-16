@@ -83,12 +83,12 @@ def test_only_the_repository_and_migrations_name_the_activity_table() -> None:
     assert files_naming_the_table(APP) == []
 
 
-def test_the_repository_holds_one_insert_one_delete_and_no_other_write() -> None:
+def test_the_repository_holds_one_insert_one_update_and_one_delete() -> None:
     source = (ROOT / REPOSITORY).read_text(encoding="utf-8")
 
     kinds = [kind for text in string_constants(source) for kind in statement_kinds(text)]
 
-    assert sorted(kinds) == ["delete", "insert"]
+    assert sorted(kinds) == ["delete", "insert", "update"]
 
 
 def test_no_migration_writes_activity_event_rows() -> None:

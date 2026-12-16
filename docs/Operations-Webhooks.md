@@ -145,7 +145,7 @@ curl -fsS -X POST -H "Authorization: Bearer <webhook-token>" https://<dockmin-ad
 | Webhook runs at once | 3 across all webhooks |
 | Runs at once per owner | 2 ([Jobs](Administration-Jobs)) |
 | Run slots | A due call that finds no free slot waits; the call has already been accepted |
-| Calls per address | A bucket of 60, refilled one a second. Counts every call, whatever the token. Applies only where client addresses are per-client ([Rate limit](Reference-Deployment#serving)) |
+| Calls per address | A bucket of 60, refilled one a second. Counts every call, whatever the token. Refuses only when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true` ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)) |
 | Body | Over 256 KiB, refused |
 | Pending count | Up to 1,000,000 |
 

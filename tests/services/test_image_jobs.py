@@ -611,7 +611,7 @@ async def test_the_running_count_drops_when_a_job_finishes() -> None:
 
 
 CONTAINER_KINDS = ("container_create", "container_recreate")
-FRESH_CONTEXT_KINDS = (*CONTAINER_KINDS, "onboarding_review")
+FRESH_CONTEXT_KINDS = (*CONTAINER_KINDS, "onboarding_review", "environment_delete")
 CANCELLED_MESSAGE = "The pull was cancelled. Nothing was created."
 
 

@@ -91,7 +91,12 @@ def show_result(request: Request, template: str, context: Mapping[str, Any]) -> 
         raise PermissionDenied
     store: ResultStore = request.app.state.results
     token = store.put(principal.user_id, template, context)
-    return no_store(redirect(request, str(request.app.url_path_for("action_result", token=token))))
+    return no_store(redirect(request, result_path(request, token)))
+
+
+def result_path(request: Request, token: str) -> str:
+    """Return the path of the page that shows a stored result."""
+    return str(request.app.url_path_for("action_result", token=token))
 
 
 @router.get("/results/{token}", response_class=HTMLResponse, name="action_result")

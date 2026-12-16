@@ -10,15 +10,15 @@ from httpx import AsyncClient
 from starlette.requests import HTTPConnection
 from starlette.types import Message
 
+from app.client_address import bucket_key
 from app.config import Settings, load_settings
-from app.paths import HEALTH_PATH, READY_PATH
+from app.paths import FAVICON_PATH, HEALTH_PATH, HOOKS_PATH, READY_PATH
 from app.tls import TLS_LISTENER_SCOPE_KEY, served_over_tls
 from app.web.rate_limit import (
     ANONYMOUS_BURST,
     ANONYMOUS_REFILL_PER_SECOND,
     MAX_TRACKED_ADDRESSES,
     AddressRateLimiter,
-    bucket_key,
     unenforced_listener,
 )
 from tests.auth_support import ADMIN_SESSION_TOKEN, Browsers
@@ -28,6 +28,8 @@ from tests.tls_support import write_server_files
 TOO_MANY = 429
 FORBIDDEN = 403
 OK = 200
+PERMANENT_REDIRECT = 308
+ACTIVITY_API = "/api/v1/activity"
 ADDRESS = "198.51.100.7"
 OTHER_ADDRESS = "198.51.100.8"
 
@@ -156,23 +158,16 @@ def settings_for(env: dict[str, str], tmp_path: Path) -> Any:
 @pytest.mark.parametrize(
     ("overrides", "listener"),
     [
-        pytest.param({}, "http", id="plain-listener-serving-without-proxies"),
+        pytest.param({}, "http", id="plain-only"),
+        pytest.param({"tls": "1"}, "https", id="tls-with-a-redirecting-plain-listener"),
+        pytest.param({"tls": "1", "DOCKMIN_HTTP_MODE": "serve"}, "both", id="tls-and-plain"),
+        pytest.param({"tls": "1", "DOCKMIN_HTTP_MODE": "off"}, "https", id="tls-only"),
         pytest.param({"DOCKMIN_TRUSTED_PROXIES": "10.0.0.0/8"}, None, id="behind-a-proxy"),
-        pytest.param({"tls": "1"}, None, id="tls-with-a-redirecting-plain-listener"),
-        pytest.param(
-            {"tls": "1", "DOCKMIN_HTTP_MODE": "serve"},
-            "http",
-            id="tls-and-a-serving-plain-listener",
-        ),
-        pytest.param({"tls": "1", "DOCKMIN_HTTP_MODE": "off"}, None, id="tls-only"),
-        pytest.param(
-            {"tls": "1", "DOCKMIN_HTTP_MODE": "serve", "DOCKMIN_TRUSTED_PROXIES": "*"},
-            None,
-            id="serving-plain-listener-behind-proxies",
-        ),
+        pytest.param({"DOCKMIN_DIRECT_CLIENTS": "true"}, None, id="direct-clients"),
+        pytest.param({"tls": "1", "DOCKMIN_DIRECT_CLIENTS": "true"}, None, id="direct-over-tls"),
     ],
 )
-def test_a_listener_that_sees_no_per_client_address_is_named(
+def test_the_listener_that_serves_without_per_address_limits_is_named(
     settings_for: Any, overrides: dict[str, str], listener: str | None
 ) -> None:
     assert unenforced_listener(settings_for(**overrides)) == listener
@@ -183,14 +178,31 @@ def tls_scope(path: str = "/login", **extra: Any) -> dict[str, Any]:
     return http_scope(path=path, host="testserver", **options)
 
 
+class CountingLimiter(AddressRateLimiter):
+    def __init__(self) -> None:
+        super().__init__(clock=Clock())
+        self.taken = 0
+
+    def take(self, address: str) -> float | None:
+        self.taken += 1
+        return super().take(address)
+
+
 @pytest.fixture
-def frozen_limiter(started_app: FastAPI) -> AddressRateLimiter:
-    limiter = AddressRateLimiter(clock=Clock())
+def frozen_limiter(started_app: FastAPI) -> CountingLimiter:
+    limiter = CountingLimiter()
     started_app.state.rate_limiter = limiter
     return limiter
 
 
-@pytest.mark.usefixtures("frozen_limiter")
+@pytest.fixture
+def direct_clients(started_app: FastAPI) -> None:
+    started_app.state.settings = started_app.state.settings.model_copy(
+        update={"direct_clients": True}
+    )
+
+
+@pytest.mark.usefixtures("frozen_limiter", "direct_clients")
 async def test_anonymous_requests_beyond_the_burst_are_refused_with_retry_after(
     started_app: FastAPI,
 ) -> None:
@@ -203,7 +215,7 @@ async def test_anonymous_requests_beyond_the_burst_are_refused_with_retry_after(
     assert refused.headers["x-content-type-options"] == "nosniff"
 
 
-@pytest.mark.usefixtures("frozen_limiter")
+@pytest.mark.usefixtures("frozen_limiter", "direct_clients")
 async def test_requests_failing_the_form_token_check_are_counted_and_then_refused(
     started_app: FastAPI,
 ) -> None:
@@ -234,13 +246,68 @@ async def test_signed_in_requests_are_not_counted(
     assert {r.status_code for r in responses} == {OK}
 
 
-@pytest.mark.parametrize("path", [HEALTH_PATH, READY_PATH])
-async def test_the_probe_endpoints_are_exempt_however_many_times_they_are_called(
-    started_app: FastAPI, path: str
+@pytest.mark.usefixtures("direct_clients")
+async def test_probes_static_files_and_the_icon_are_not_counted(
+    started_app: FastAPI, frozen_limiter: CountingLimiter
 ) -> None:
-    answers = [await call(started_app, tls_scope(path=path)) for _ in range(ANONYMOUS_BURST + 5)]
+    paths = (HEALTH_PATH, READY_PATH, "/static/icons/favicon.svg", FAVICON_PATH)
 
-    assert {a.status for a in answers} == {OK}
+    answers = [await call(started_app, tls_scope(path=path)) for path in paths]
+
+    assert [a.status for a in answers] == [OK, OK, OK, PERMANENT_REDIRECT]
+    assert frozen_limiter.taken == 0
+
+
+async def test_a_request_is_counted_once_unless_its_credential_resolves(
+    started_app: FastAPI, browsers: Browsers, frozen_limiter: CountingLimiter
+) -> None:
+    async def counted(client: AsyncClient, method: str, path: str, **options: Any) -> int:
+        before = frozen_limiter.taken
+        await client.request(method, path, **options)
+        return frozen_limiter.taken - before
+
+    nobody = browsers.open()
+    forged = browsers.open(session_token="Z" * 43)
+    header = {"Authorization": "Bearer not-a-token"}
+
+    counts = {
+        "nothing": await counted(nobody, "GET", "/login"),
+        "a-form": await counted(nobody, "POST", "/login", data={"username": "a"}),
+        "a-forged-cookie": await counted(forged, "GET", "/login"),
+        "a-forged-cookie-with-a-form": await counted(forged, "POST", "/login", data={"a": "b"}),
+        "a-forged-token": await counted(nobody, "GET", ACTIVITY_API, headers=header),
+        "a-webhook-path": await counted(nobody, "POST", f"{HOOKS_PATH}/x"),
+        "a-webhook-header": await counted(nobody, "POST", HOOKS_PATH, headers=header),
+        "a-session": await counted(
+            browsers.open(session_token=ADMIN_SESSION_TOKEN), "GET", "/users"
+        ),
+    }
+
+    assert counts == dict.fromkeys(counts, 1) | {"a-session": 0}
+
+
+@pytest.mark.usefixtures("direct_clients")
+async def test_a_refused_request_without_a_credential_is_answered_before_its_body_is_read(
+    started_app: FastAPI, frozen_limiter: CountingLimiter
+) -> None:
+    scope = http_scope(
+        method="POST",
+        path="/login",
+        extra_headers=((b"content-type", b"application/x-www-form-urlencoded"),),
+    )
+    for _ in range(ANONYMOUS_BURST):
+        frozen_limiter.take(scope["client"][0])
+    sent: list[Message] = []
+
+    async def never() -> Message:
+        raise AssertionError("the body was read")
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await started_app(scope, never, send)
+
+    assert sent[0]["status"] == TOO_MANY
 
 
 @pytest.mark.usefixtures("frozen_limiter")
@@ -257,6 +324,15 @@ async def test_nothing_is_refused_without_per_client_addresses_but_the_excess_is
 
 
 @pytest.mark.usefixtures("frozen_limiter")
+async def test_arriving_on_the_https_listener_alone_refuses_nothing(
+    started_app: FastAPI,
+) -> None:
+    answers = [await call(started_app, tls_scope()) for _ in range(ANONYMOUS_BURST + 3)]
+
+    assert {a.status for a in answers} == {OK}
+
+
+@pytest.mark.usefixtures("frozen_limiter")
 async def test_behind_trusted_proxies_the_limit_applies_without_the_listener_mark(
     started_app: FastAPI, anonymous_client: AsyncClient
 ) -> None:
@@ -269,6 +345,7 @@ async def test_behind_trusted_proxies_the_limit_applies_without_the_listener_mar
     assert responses[-1].status_code == TOO_MANY
 
 
+@pytest.mark.usefixtures("direct_clients")
 async def test_a_websocket_handshake_from_an_exhausted_address_is_closed_before_it_is_accepted(
     started_app: FastAPI, frozen_limiter: AddressRateLimiter
 ) -> None:

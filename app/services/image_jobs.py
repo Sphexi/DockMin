@@ -1,4 +1,4 @@
-"""In-process pull, push, container and onboarding review jobs: the registry and their progress."""
+"""In-process pull, push, container, review and deletion jobs: the registry and progress."""
 
 import asyncio
 import contextvars
@@ -59,6 +59,7 @@ type JobKind = Literal[
     "container_recreate",
     "onboarding_review",
     "bulk_binding_review",
+    "environment_delete",
 ]
 type JobState = Literal["running", "succeeded", "failed", "cancelled"]
 type LayerStage = Literal[
@@ -94,7 +95,8 @@ _STAGES: Final[Mapping[str, LayerStage]] = {
 _MOUNTED_PREFIX: Final = "Mounted from"
 _CONTAINER_KINDS: Final = frozenset({"container_create", "container_recreate"})
 _REVIEW_KINDS: Final = frozenset({"onboarding_review", "bulk_binding_review"})
-_FRESH_CONTEXT_KINDS: Final = _CONTAINER_KINDS | _REVIEW_KINDS
+_DELETION_KINDS: Final = frozenset({"environment_delete"})
+_FRESH_CONTEXT_KINDS: Final = _CONTAINER_KINDS | _REVIEW_KINDS | _DELETION_KINDS
 _PULL_STAGE: Final = "pull"
 _DONE: Final = frozenset({"complete", "exists", "pushed", "mounted"})
 _TRANSFERRING: Final = frozenset({"downloading", "pushing"})
@@ -138,6 +140,8 @@ class ProgressView:
     current_bytes: int
     total_bytes: int
     stages: tuple[str, ...] = ()
+    items_done: int = 0
+    items_total: int = 0
 
     @property
     def percent(self) -> int | None:
@@ -188,6 +192,9 @@ _CANCELLED: Final = JobOutcome(
 _REVIEW_CANCELLED: Final = JobOutcome(
     False, "The review was cancelled. Nothing was written.", "cancelled"
 )
+_DELETION_INTERRUPTED: Final = JobOutcome(
+    False, "The deletion was interrupted. Delete what is still listed again.", "interrupted"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,16 +233,17 @@ class JobProgress:
     """Collects layer progress and stages for display; it never decides whether a job succeeded.
 
     `cancellable` says whether a cancel request may stop the job now. A `pull_only` collector is
-    cancellable only while the stage is the pull.
+    cancellable only while the stage is the pull, and one built with `cancellable=False` never is.
     """
 
-    def __init__(self, *, pull_only: bool = False) -> None:
+    def __init__(self, *, pull_only: bool = False, cancellable: bool = True) -> None:
         self._layers: dict[str, _Layer] = {}
         self._stages: list[str] = []
         self._untracked = 0
+        self._items = (0, 0)
         self._pull_only = pull_only
         self.version = 0
-        self.cancellable = not pull_only
+        self.cancellable = cancellable and not pull_only
         self.cancel_requested = False
 
     def on_pull(self, event: PullProgress) -> None:
@@ -249,6 +257,11 @@ class JobProgress:
         self._stages.append(stage)
         if self._pull_only:
             self.cancellable = stage == _PULL_STAGE
+        self.version += 1
+
+    def on_items(self, done: int, total: int) -> None:
+        """Take how many of a known number of items are done."""
+        self._items = (done, total)
         self.version += 1
 
     def on_push(self, event: PushProgress) -> None:
@@ -268,6 +281,8 @@ class JobProgress:
             current_bytes=sum(layer.current for layer in layers if layer.total > 0),
             total_bytes=sum(layer.total for layer in layers),
             stages=tuple(self._stages),
+            items_done=self._items[0],
+            items_total=self._items[1],
         )
 
     def _take(self, layer_id: str | None, status: str, detail: ProgressDetail) -> None:
@@ -351,11 +366,17 @@ def outcome_of(error: Exception, kind: JobKind | None = None) -> JobOutcome:
             return JobOutcome(False, str(error), "failed")
         case _:
             logger.error("image_job_crashed", extra={"error": type(error).__name__}, exc_info=error)
-            text = "The review failed." if kind in _REVIEW_KINDS else "The transfer failed."
+            text = "The transfer failed."
+            if kind in _REVIEW_KINDS:
+                text = "The review failed."
+            elif kind in _DELETION_KINDS:
+                text = "The deletion failed."
             return JobOutcome(False, text, "failed")
 
 
 def _cancelled_for(job: _Job) -> JobOutcome:
+    if job.kind in _DELETION_KINDS:
+        return _DELETION_INTERRUPTED
     return _REVIEW_CANCELLED if job.kind in _REVIEW_KINDS else _CANCELLED
 
 
@@ -404,13 +425,13 @@ class ImageJobRegistry:
         """Start a job and return its id; TooManyJobs when the user or the process is at its limit.
 
         `run` receives the progress collector, and its failure or cancellation is the job's
-        outcome. It must be called inside a running event loop. A container or onboarding job runs
+        outcome. It must be called inside a running event loop. Any job but a pull or a push runs
         in a context of its own, so nothing the caller has open, such as an audit scope, reaches it.
         """
         if self._closed:
             raise RuntimeError("the job registry is closed")
         self._evict()
-        noun = "jobs" if kind in _REVIEW_KINDS else "transfers"
+        noun = "jobs" if kind in _REVIEW_KINDS | _DELETION_KINDS else "transfers"
         running = [job for job in self._jobs.values() if job.state == "running"]
         reserved = 0 if owner.is_administrator else 1
         if len(running) >= max(self._per_process - reserved, 0):
@@ -425,7 +446,9 @@ class ImageJobRegistry:
             environment_id,
             reference,
             self._clock(),
-            JobProgress(pull_only=kind in _CONTAINER_KINDS),
+            JobProgress(
+                pull_only=kind in _CONTAINER_KINDS, cancellable=kind not in _DELETION_KINDS
+            ),
             owner.is_administrator,
         )
         self._jobs[job_id] = job
@@ -459,7 +482,7 @@ class ImageJobRegistry:
         """Cancel a running job started by the caller, or any job for an administrator.
 
         The Engine stream is closed, which makes the daemon stop the transfer. Cancelling a
-        finished job, or a container job that has finished pulling, does nothing.
+        finished job, a deletion, or a container job that has finished pulling, does nothing.
         ResourceNotFound for anyone else's job.
         """
         job = self._visible(job_id, principal)

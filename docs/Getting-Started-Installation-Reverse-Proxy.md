@@ -12,7 +12,7 @@ dockmin reads the client address and the request scheme from `X-Forwarded-For` a
 |---|---|
 | Client address | Send `X-Forwarded-For` with the client's address |
 | Scheme | Send `X-Forwarded-Proto: https`. dockmin then treats the request as HTTPS and sends `Strict-Transport-Security` |
-| `Host` | Preserve the public host, or list the public origin in `DOCKMIN_TRUSTED_ORIGINS` ([Streams and terminals](#streams-and-terminals)) |
+| `Host` | Send one `Host` with a host and an optional port; anything else answers `400` ([`Host` header](Reference-Deployment#host-header)). Preserve the public host, or list the public origin in `DOCKMIN_TRUSTED_ORIGINS` ([Streams and terminals](#streams-and-terminals)) |
 | Request bodies | Allow at least 256 KiB. Larger bodies are for the uploads in [Request and upload limits](#request-and-upload-limits) only |
 | Security headers | dockmin sends its own ([Security headers](Reference-Deployment#security-headers)). A header the proxy adds is sent in addition |
 | TLS and renewal | The proxy's |
@@ -24,9 +24,9 @@ dockmin reads the client address and the request scheme from `X-Forwarded-For` a
 If the proxy is not listed, every client appears to come from the proxy's address. dockmin then:
 
 - counts failed sign-ins per address and records the address in the activity log, but does not refuse a sign-in because of an address's count. Lockout by username applies in every case;
-- counts anonymous requests per address, but does not refuse any ([Serving](Reference-Deployment#serving)).
+- counts anonymous requests per address, but does not refuse any ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)).
 
-Per-address lockout and the rate limit turn on when `DOCKMIN_TRUSTED_PROXIES` is set, and on requests that arrive on dockmin's own HTTPS listener.
+This holds on both listeners, so also for a proxy that connects to port 8443. Per-address lockout and the rate limit turn on when `DOCKMIN_TRUSTED_PROXIES` is set. `DOCKMIN_DIRECT_CLIENTS=true` turns them on as well; do not set it behind a proxy that is not listed, where one client's failures would lock out every client.
 
 Docker's published ports can also hide the client address. A container reached through a published port may see the Docker gateway as the peer; list that address as well, or run the proxy on the same Docker network and list the proxy.
 
@@ -176,14 +176,14 @@ A webhook call is `POST /api/v1/hooks/<webhook-token>`, or `POST /api/v1/hooks` 
 | Requirement | Detail |
 |---|---|
 | Scheme | Forward `X-Forwarded-Proto: https` from a proxy listed in `DOCKMIN_TRUSTED_PROXIES`. With a certificate on dockmin, a call over plain HTTP is refused unless the proxy is trusted and sets the header. A proxy that connects over HTTPS needs nothing more |
-| Client address | Forward `X-Forwarded-For` from a listed proxy. Otherwise the address recorded as `caller_address` is the proxy's, and the per-address limit does not refuse ([Serving](Reference-Deployment#serving)) |
+| Client address | Forward `X-Forwarded-For` from a listed proxy. Otherwise the address recorded as `caller_address` is the proxy's, and the per-address limit does not refuse ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)) |
 | Query string | Do not add one |
 | `Authorization` | Pass it unchanged. The header form carries the token in it |
 | Path | Pass `/api/v1/hooks` and `/api/v1/hooks/<webhook-token>` unchanged |
 | Access log | The request path of the path form holds the token. Leave the path of `/api/v1/hooks/` out of the proxy's access log, or have senders use the header form. The access log of `examples/reverse-proxy/nginx` records the path |
 | Body size | A call carries no body. The proxy limit of 256 KiB or more applies as for any request; a body over 256 KiB is refused |
 
-- The client address recorded for a call is the address dockmin sees as the peer, up to 64 characters. The per-address limit is a bucket of 60 calls, refilled one a second, and refuses only where client addresses are per-client.
+- The client address recorded for a call is the address dockmin sees as the peer, up to 64 characters. The per-address limit is a bucket of 60 calls, refilled one a second, and refuses only when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true`.
 - A proxy that terminates TLS and reaches dockmin on the plain listener with `DOCKMIN_TLS_SELF_SIGNED=false` has no certificate on dockmin, so the scheme check does not apply ([Automation](Operations-Automation)).
 - In any dockmin log line, including the access log, the secret part of a webhook token is replaced with `[REDACTED]`.
 

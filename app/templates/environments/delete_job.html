@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "environments/_delete_job.html" import job_panel with context %}
+{% from "partials/page_header.html" import page_header %}
+{% block title %}Deleting environments - dockmin{% endblock %}
+{% set crumb_page = "Deleting environments" %}
+
+{% block head_extra %}
+{% if job.running %}
+<noscript><meta http-equiv="refresh" content="5"></noscript>
+{% endif %}
+{% endblock %}
+{% block content %}
+{% call page_header("Deleting environments", job.reference) %}
+<a class="btn" href="{{ route_path('index') }}">Back to environments</a>
+{% endcall %}
+
+{{ job_panel(job, job_href, result_href) }}
+{% endblock %}

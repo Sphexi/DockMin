@@ -70,7 +70,7 @@ To clear the `data_dir_writable_by_others` warning for a data directory on the h
 | 2a | New runs, jobs, creates and recreates are refused. An image pull of a create or recreate is stopped |
 | 2b | The update dispatcher, the health event watchers, the container identification watch and the notification poker are stopped |
 | 2c | Scheduler runs, image jobs and stack jobs are cancelled together. Every running run is recorded `interrupted`, reason `shutdown`. Each group waits up to 10 s |
-| 2d | Work that must not be cut short is waited for, up to the [time allowed](#time-allowed-for-a-stop): creates, recreates, stack jobs and runs still ending |
+| 2d | Work that must not be cut short is waited for, up to the [time allowed](#time-allowed-for-a-stop): creates, recreates, stack jobs and runs still ending, and the current batch of a [deletion](Usage-Environments#long-activity-history) |
 | 2e | What is still open is written down: an open create as `container_created`. A recreate has been recorded since before its first change |
 | 3 | Compose |
 | 4 | Registries, Docker Engine access |

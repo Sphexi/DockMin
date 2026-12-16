@@ -61,6 +61,9 @@ Limits on environment connection tests, snapshot refresh, TLS material, environm
 | Host name | 253 characters; labels 1 to 63 characters | Remote environment | `The host is not a valid host name.` |
 | Tags in a filter | 10 | Environment list | `Filter on at most 10 tags.` |
 | Environments deleted at once | 50 | Environment delete | `Select at most 50 environments.` |
+| Activity entries detached in one transaction | 2,000 | Environment delete | A longer history is detached in several transactions, by a background job |
+| Deletion jobs running | 2 per user and 8 in the process, shared with pull, push, container and review jobs | Environment delete with a longer history | The page `Too many jobs are running`. Nothing is changed |
+| Finished deletion job kept | 15 minutes; its result 10 minutes | Environment delete with a longer history | — |
 | Group name, tag name | 64 characters | Environment groups and tags | Group: `Use 1 to 64 printable characters.` Tag: `Use 1 to 64 letters, digits, spaces, dots, underscores or hyphens.` |
 | Group description | 256 characters | Environment group | `Use at most 256 printable characters.` |
 | Environments added to a group at once | 50 | Environment group | `Select at most 50 environments.` |

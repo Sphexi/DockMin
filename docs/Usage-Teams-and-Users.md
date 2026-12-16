@@ -169,7 +169,7 @@ The page `API tokens` states: `A token stops working when you or an administrato
 |---|---|
 | Failures that lock a username | `DOCKMIN_LOGIN_MAX_FAILURES`, default 5 |
 | Window and lock time | `DOCKMIN_LOGIN_LOCKOUT_WINDOW`, default 15 minutes |
-| Lock by address | Refused only where client addresses are per-client: `DOCKMIN_TRUSTED_PROXIES` is set, or the request arrived on dockmin's own HTTPS listener. Evaluated for each request ([Trusted proxy and headers](Getting-Started-Installation-Reverse-Proxy#trusted-proxy-and-headers)) |
+| Lock by address | Refused only when `DOCKMIN_TRUSTED_PROXIES` is set or `DOCKMIN_DIRECT_CLIENTS` is `true`. Otherwise failures are counted by address and refuse nothing ([Trusted proxy and headers](Getting-Started-Installation-Reverse-Proxy#trusted-proxy-and-headers)) |
 | Counted | A wrong password at sign-in, a wrong current password on the change-password form, and a wrong password on the reveal form of a secret stack variable |
 | Not counted | A token from an access platform that is refused or names no account |
 | Sign-in while locked | Refused with the header `Retry-After` and the message `Too many failed attempts. Try again later.` |
@@ -257,7 +257,7 @@ The command lifts any lock held on that username or that address and records `lo
 | `DOCKMIN_PASSWORD_MIN_LENGTH`, `DOCKMIN_PASSWORD_REQUIRED_CLASSES` | Password rules |
 | `DOCKMIN_LOGIN_MAX_FAILURES`, `DOCKMIN_LOGIN_LOCKOUT_WINDOW` | [Sign-in lock](#sign-in-lock) |
 | `DOCKMIN_SESSION_LIFETIME`, `DOCKMIN_SESSION_IDLE_TIMEOUT` | Session length |
-| `DOCKMIN_TRUSTED_PROXIES` | Whether the address lock refuses a sign-in |
+| `DOCKMIN_TRUSTED_PROXIES`, `DOCKMIN_DIRECT_CLIENTS` | Whether the address lock refuses a sign-in |
 | `DOCKMIN_JWT_*` | [Access platform sign-in](Usage-Teams-and-Users-Access-Platform) |
 
 All settings: [Configuration](Reference-Configuration).

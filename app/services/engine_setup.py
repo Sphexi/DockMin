@@ -19,6 +19,7 @@ from app.services.environment_snapshots import (
     EnvironmentSnapshotService,
     SnapshotPokes,
 )
+from app.services.history_detach import DETACH_BATCH
 from app.services.host_read_stash import HostReadStash
 from app.services.image_jobs import ImageJobRegistry
 from app.services.imported_volumes import ImportedVolumes
@@ -64,6 +65,7 @@ class EngineRuntime:
     prepared_containers: PreparedContainerStore = field(default_factory=PreparedContainerStore)
     instance_name: str = DEFAULT_INSTANCE_NAME
     sections: CriticalSections = field(default_factory=CriticalSections)
+    detach_batch: int = DETACH_BATCH
 
     @property
     def stale_after(self) -> timedelta:

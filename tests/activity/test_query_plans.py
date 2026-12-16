@@ -10,8 +10,13 @@ from typing import Any
 
 import pytest
 
-from app.db.engine import connect
-from app.db.repositories.activity_event import ActivityEventRepository, ActivityFilter
+from app.db.engine import WriteResult, connect
+from app.db.repositories.activity_event import (
+    HISTORY_LINKS,
+    ActivityEventRepository,
+    ActivityFilter,
+    HistoryOwner,
+)
 from app.db.repositories.pagination import CursorPosition, encode_cursor
 from tests.activity.support import RecordingSession
 
@@ -140,6 +145,15 @@ FOREIGN_KEY_LOOKUPS = [
 ]
 
 
+HISTORY_PLANS = [
+    pytest.param("environment", 0, ENVIRONMENT, id="environment"),
+    pytest.param("environment", 1, RULE, id="environment-rules"),
+    pytest.param("environment", 2, JOB_RUN, id="environment-runs"),
+    pytest.param("rule", 0, RULE, id="rule"),
+    pytest.param("rule", 1, JOB_RUN, id="rule-runs"),
+]
+
+
 @pytest.fixture(scope="module")
 def plans(
     migrated_template: Path, tmp_path_factory: pytest.TempPathFactory
@@ -152,7 +166,7 @@ def plans(
     connection.close()
 
 
-def explain(connection: sqlite3.Connection, sql: str, params: list[object]) -> str:
+def explain(connection: sqlite3.Connection, sql: str, params: Any) -> str:
     rows = connection.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
     return "\n".join(row["detail"] for row in rows)
 
@@ -284,4 +298,32 @@ def test_deleting_a_parent_row_finds_its_events_through_an_index(
 ) -> None:
     plan = explain(plans, statement, [1])
 
+    assert f"SEARCH activity_event USING COVERING INDEX {index}" in plan
+
+
+@pytest.mark.parametrize(("owner", "position", "index"), HISTORY_PLANS)
+async def test_a_batch_of_detached_history_is_found_through_an_index_with_no_sort(
+    plans: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    recording: RecordingSession,
+    owner: HistoryOwner,
+    position: int,
+    index: str,
+) -> None:
+    written: list[tuple[str, Any]] = []
+
+    async def execute(sql: str, params: Any = ()) -> WriteResult:
+        written.append((sql, params))
+        return WriteResult(0, None)
+
+    monkeypatch.setattr(recording, "execute", execute)
+    await ActivityEventRepository(recording).detach_batch(  # type: ignore[arg-type]
+        owner, 1, HISTORY_LINKS[owner][position], limit=PAGE
+    )
+    [(sql, params)] = written
+
+    plan = explain(plans, sql, params)
+
+    assert "SCAN" not in plan
+    assert "USE TEMP B-TREE" not in plan
     assert f"SEARCH activity_event USING COVERING INDEX {index}" in plan

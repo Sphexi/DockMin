@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import State
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import HTTPConnection
 
 from app.api import activity as activity_api
 from app.api import containers as containers_api
@@ -31,6 +32,7 @@ from app.api import swarm as swarm_api
 from app.api import swarm_stacks as swarm_stacks_api
 from app.auth.bearer import is_api_path
 from app.auth.bootstrap import announce_setup_token, issue_setup_token
+from app.auth.credentials import credential_is_valid
 from app.auth.dependencies import gate_setup, resolve_principal
 from app.auth.errors import (
     NotFound,
@@ -192,6 +194,7 @@ from app.web import (
 )
 from app.web.csrf import enforce_csrf
 from app.web.flash import FLASH_KEY_BYTES
+from app.web.host_check import HostHeaderMiddleware
 from app.web.limits import (
     BodySizeLimitMiddleware,
     ConcurrencyLimitMiddleware,
@@ -200,7 +203,13 @@ from app.web.limits import (
 from app.web.navigation import no_store
 from app.web.problems import ErrorCopy, error_copy
 from app.web.queued_cookies import QueuedCookiesMiddleware
-from app.web.rate_limit import AddressRateLimiter, limit_anonymous, unenforced_listener
+from app.web.rate_limit import (
+    AddressRateLimiter,
+    AnonymousRequestMiddleware,
+    counted_address,
+    limit_anonymous,
+    unenforced_listener,
+)
 from app.web.security_headers import STARTUP_FAILURE_ATTRIBUTE, DockminApp
 from app.web.sidebar import resolve_navigation
 from app.web.templating import (
@@ -930,10 +939,16 @@ def build_app(options: AppOptions) -> FastAPI:
     )
 
     app.add_middleware(BodySizeLimitMiddleware, respond=_error_response)
+    app.add_middleware(AnonymousRequestMiddleware, respond=_error_response)
     app.add_middleware(RestoreGateMiddleware)
     app.add_middleware(
-        ConcurrencyLimitMiddleware, limit=options.max_concurrent_requests, respond=_error_response
+        ConcurrencyLimitMiddleware,
+        limit=options.max_concurrent_requests,
+        is_signed_in=lambda scope: credential_is_valid(HTTPConnection(scope)),
+        address_of=counted_address,
+        respond=_error_response,
     )
+    app.add_middleware(HostHeaderMiddleware, respond=_error_response)
     app.add_middleware(SendIdleTimeoutMiddleware)
     if options.access_log:
         app.add_middleware(AccessLogMiddleware)

@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, WebSocketException
 from starlette.requests import HTTPConnection
 
 from app.auth.bearer import bearer_credentials, is_api_path, is_bearer_request
+from app.auth.credentials import EXCHANGE_METHODS, password_session_restricted
 from app.auth.errors import RedirectRequired
 from app.auth.login import PASSWORD_METHOD
 from app.auth.platform_signin import JWT_METHOD, PlatformIdentity, PlatformSession
@@ -30,17 +31,17 @@ from app.db.engine import Database, DatabaseClosed, Session, get_session
 from app.db.repositories.user import UserRepository
 from app.paths import FAVICON_PATH, HEALTH_PATH, READY_PATH
 from app.services.activity import ActivityRecorder
-from app.tls import served_over_tls
+from app.web.admission import mark_signed_in
 from app.web.csrf import attach_csrf_cookie, is_webhook_call, new_token
 from app.web.queued_cookies import queue_cookie
 from app.web.templating import is_htmx_request
 
 LOGIN_PATH = "/login"
 SETUP_PATH = "/setup"
+_PATH_SAFE = "/:@!$&'()*+,;="
 
 # Reachable while no administrator exists: orchestrator probes, the setup form and the icon it uses.
 SETUP_EXEMPT_PATHS = frozenset({HEALTH_PATH, READY_PATH, SETUP_PATH, FAVICON_PATH})
-EXCHANGE_METHODS = frozenset({"GET", "HEAD"})
 PASSWORD_SIGN_IN_DISABLED = "password_sign_in_disabled"
 
 
@@ -59,15 +60,13 @@ async def get_activity(
 
 
 async def get_auth_services(
-    request: Request,
     db: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     runtime: Annotated[AuthRuntime, Depends(get_runtime)],
     activity: Annotated[ActivityRecorder, Depends(get_activity)],
 ) -> AuthServices:
     """Provide the authentication services bound to this request's database session."""
-    enforce_address = bool(settings.trusted_proxies) or served_over_tls(request)
-    return build_services(db, settings, runtime, activity, enforce_address=enforce_address)
+    return build_services(db, settings, runtime, activity)
 
 
 def remote_address(request: HTTPConnection) -> str:
@@ -92,7 +91,7 @@ async def gate_setup(connection: HTTPConnection) -> None:
     runtime = get_runtime(connection)
     if (
         runtime.setup.complete
-        or connection.url.path in SETUP_EXEMPT_PATHS
+        or connection.scope["path"] in SETUP_EXEMPT_PATHS
         or is_webhook_call(connection)
     ):
         return
@@ -129,7 +128,7 @@ async def resolve_principal(connection: HTTPConnection) -> None:
     connection.state.principal = None
     connection.state.authenticated_user_id = None
     settings: Settings = connection.app.state.settings
-    if connection.url.path in SETUP_EXEMPT_PATHS or is_webhook_call(connection):
+    if connection.scope["path"] in SETUP_EXEMPT_PATHS or is_webhook_call(connection):
         return
     runtime = get_runtime(connection)
     platform = None if is_api_path(connection) else runtime.platform
@@ -156,6 +155,7 @@ async def resolve_principal(connection: HTTPConnection) -> None:
     connection.state.principal = principal
     if principal is not None:
         connection.state.authenticated_user_id = principal.user_id
+        mark_signed_in(connection.scope)
 
 
 async def _session_principal(
@@ -172,7 +172,7 @@ async def _session_principal(
             if cookie is None
             else await build_session_service(db, settings, runtime).resolve(cookie)
         )
-    if principal is not None and _password_session_restricted(principal, settings):
+    if principal is not None and password_session_restricted(principal, settings):
         async with database.session() as db:
             login = build_platform_login(db, settings, runtime)
             if login is not None:
@@ -226,15 +226,6 @@ def accounts_may_be_created(connection: HTTPConnection) -> bool:
     return gate is None or bool(gate.phase == "open")
 
 
-def _password_session_restricted(principal: Principal, settings: Settings) -> bool:
-    return (
-        settings.jwt_enabled
-        and settings.jwt_password_sign_in == "administrators"
-        and principal.sign_in_method == PASSWORD_METHOD
-        and principal.role != "administrator"
-    )
-
-
 def _queue_session_cookies(
     connection: HTTPConnection, opened: PlatformSession, settings: Settings
 ) -> None:
@@ -265,7 +256,8 @@ def safe_next(target: str | None) -> str:
 def _unauthenticated(request: Request) -> Exception:
     if is_api_path(request):
         return HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-    target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    query = request.scope.get("query_string", b"").decode("utf-8", "replace")
+    target = quote(request.scope["path"], safe=_PATH_SAFE) + (f"?{query}" if query else "")
     destination = f"{LOGIN_PATH}?next={quote(target, safe='')}"
     if is_htmx_request(request):
         # htmx does not follow a redirect for a fragment swap; this header makes it navigate.

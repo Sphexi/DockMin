@@ -351,12 +351,15 @@ class EnvironmentConnector:
             settings = await self.settings_for(environment, stored)
         except MaterialUnavailable:
             return unavailable_result(Stage.TLS_HANDSHAKE, MATERIAL_UNAVAILABLE)
-        return await self._probes.probe(
+        result = await self._probes.probe(
             settings,
             environment_id=environment.id,
             fingerprint=connection_fingerprint(environment, stored),
             timeouts=timeouts,
         )
+        if result.failed_stage is None:
+            await self._registry.host_answered(environment.id)
+        return result
 
     async def test_proposed(
         self,

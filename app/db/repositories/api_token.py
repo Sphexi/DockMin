@@ -101,10 +101,13 @@ class ApiTokenRepository(ClockedRepository[ApiToken]):
         )
         return result.rowcount > 0
 
-    async def touch(self, token_id: int, *, min_interval: timedelta) -> None:
-        """Record use, skipping the write when the last record is recent enough."""
-        await self._execute(
+    async def touch(self, token: ApiToken, *, min_interval: timedelta) -> None:
+        """Record use unless the last record is recent enough or other writers are busy."""
+        cutoff = self._before_now(min_interval)
+        if token.last_used_at is not None and token.last_used_at >= cutoff:
+            return
+        await self._execute_if_free(
             "UPDATE api_token SET last_used_at = ? "
             "WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
-            (self._now(), token_id, self._before_now(min_interval)),
+            (self._now(), token.id, cutoff),
         )

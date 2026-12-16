@@ -9,7 +9,7 @@ from app.auth.platform_signin import PlatformIdentity, PlatformLogin
 from app.auth.policy import PasswordPolicy
 from app.auth.providers import ProviderContext, ProviderRegistry, default_registry
 from app.auth.sessions import SessionService
-from app.auth.throttle import KeyedLocks, LoginThrottleService
+from app.auth.throttle import KeyedLocks, LoginThrottleService, RepeatGate
 from app.auth.tokens import ApiTokenService
 from app.auth.users import UserService
 from app.config import Settings
@@ -33,6 +33,7 @@ class AuthRuntime:
     clock: Clock = utc_now
     locks: KeyedLocks = field(default_factory=KeyedLocks)
     platform: PlatformIdentity | None = None
+    refusals: RepeatGate = field(default_factory=RepeatGate)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "AuthRuntime":
@@ -105,14 +106,8 @@ def build_services(
     settings: Settings,
     runtime: AuthRuntime,
     activity: ActivityRecorder,
-    *,
-    enforce_address: bool | None = None,
 ) -> AuthServices:
-    """Wire the services for one request; pass the request's recorder so every service shares it.
-
-    enforce_address says whether an address lock may refuse this request; unset, it holds only
-    behind trusted proxies.
-    """
+    """Wire the services for one request; pass the request's recorder so every service shares it."""
     users = UserRepository(db, runtime.clock)
     sessions = build_session_service(db, settings, runtime)
     policy = PasswordPolicy.from_settings(settings)
@@ -122,9 +117,7 @@ def build_services(
         runtime.clock,
         max_failures=settings.login_max_failures,
         window=settings.login_lockout_window,
-        enforce_address=bool(settings.trusted_proxies)
-        if enforce_address is None
-        else enforce_address,
+        enforce_address=settings.client_addresses_enforced,
         locks=runtime.locks,
     )
     return AuthServices(
@@ -143,6 +136,7 @@ def build_services(
             throttle=throttle,
             activity=activity,
             sessions=sessions,
+            refusals=runtime.refusals,
         ),
         bootstrap=BootstrapService(
             db=db,
@@ -152,6 +146,7 @@ def build_services(
             hasher=runtime.hasher,
             policy=policy,
             throttle=throttle,
+            refusals=runtime.refusals,
         ),
         user_admin=UserService(
             db=db,

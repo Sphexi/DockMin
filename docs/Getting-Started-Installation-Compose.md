@@ -216,6 +216,7 @@ dockmin serves HTTPS itself from a certificate and key. Port 443 serves the appl
 | `DOCKMIN_HTTPS_PUBLIC_PORT` | 443. Port a redirect names |
 | `DOCKMIN_HTTPS_PORT` | `8443`. Port of the HTTPS listener inside the container |
 | `DOCKMIN_HTTP_MODE` | `redirect`. What port 80 does: `redirect`, `serve` or `off` ([Configuration](Reference-Configuration#listeners-and-network)) |
+| `DOCKMIN_DIRECT_CLIENTS` | `false`, from `compose.yaml`. `true` turns per-address limits on ([Configuration](Reference-Configuration#listeners-and-network)) |
 
 The override uses the `!override` YAML tag of Compose files and is tested with Compose v2.33.0 and v5.5.1.
 

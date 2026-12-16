@@ -769,3 +769,21 @@ def test_the_access_log_follows_its_variable_and_is_off_when_unset(
 
     assert settings.access_log is expected
     assert load_settings({SECRET_KEY_VAR: VALID_KEY}).access_log is False
+
+
+@pytest.mark.parametrize(
+    ("extra", "enforced"),
+    [
+        pytest.param({}, False, id="neither"),
+        pytest.param({"DOCKMIN_TLS_SELF_SIGNED": "true"}, False, id="https-alone"),
+        pytest.param({"DOCKMIN_DIRECT_CLIENTS": ""}, False, id="blank"),
+        pytest.param({"DOCKMIN_DIRECT_CLIENTS": "true"}, True, id="direct-clients"),
+        pytest.param({"DOCKMIN_TRUSTED_PROXIES": "10.0.0.0/8"}, True, id="trusted-proxies"),
+    ],
+)
+def test_per_address_limits_are_enforced_only_where_a_setting_says_addresses_are_clients(
+    extra: dict[str, str], enforced: bool
+) -> None:
+    settings = load_settings({SECRET_KEY_VAR: VALID_KEY} | extra)
+
+    assert settings.client_addresses_enforced is enforced

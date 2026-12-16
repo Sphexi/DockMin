@@ -1,4 +1,4 @@
-"""Repository for the activity_event table: the only insert, the reads, and the only delete."""
+"""Repository for the activity_event table: its insert, reads, history detach and delete."""
 
 import json
 import sqlite3
@@ -23,6 +23,7 @@ Category = Literal["authentication", "user_action", "automation"]
 ActorType = Literal["user", "subsystem", "anonymous"]
 Outcome = Literal["success", "failure"]
 DetailValue = str | int | bool | None
+HistoryOwner = Literal["environment", "rule"]
 
 MAX_DETAIL_KEYS = 32
 MAX_DETAIL_TEXT = 512
@@ -30,6 +31,39 @@ MAX_DETAIL_SCRUB_INPUT = 4096
 MAX_EXPORT_COUNT: Final = 100_000
 MAX_SEQUENTIAL_READ: Final = 2_000
 MAX_BY_IDS: Final = 100
+
+_OWN_RULES: Final = "SELECT id FROM automation_rule WHERE environment_id = :id"
+_OWN_RUNS: Final = (
+    "SELECT r.id FROM scheduled_job AS j JOIN job_run AS r ON r.scheduled_job_id = j.id WHERE "
+)
+
+# Oldest first, so the events that count towards a restart budget are detached last.
+HISTORY_LINKS: Final[Mapping[HistoryOwner, tuple[str, ...]]] = {
+    "environment": (
+        "environment_id = :id ORDER BY occurred_at",
+        f"rule_id IN ({_OWN_RULES})",
+        f"job_run_id IN ({_OWN_RUNS}j.environment_id = :id)",
+    ),
+    "rule": (
+        "rule_id = :id ORDER BY occurred_at",
+        f"job_run_id IN ({_OWN_RUNS}j.rule_id = :id)",
+    ),
+}
+
+_OWN_RUN: Final = (
+    "job_run_id = CASE WHEN EXISTS (SELECT 1 FROM job_run AS r JOIN scheduled_job AS j "
+    "ON j.id = r.scheduled_job_id WHERE r.id = job_run_id AND "
+)
+_DETACHED: Final[Mapping[HistoryOwner, str]] = {
+    "environment": (
+        "environment_id = nullif(environment_id, :id), "
+        f"rule_id = CASE WHEN rule_id IN ({_OWN_RULES}) THEN NULL ELSE rule_id END, "
+        f"{_OWN_RUN}j.environment_id = :id) THEN NULL ELSE job_run_id END"
+    ),
+    "rule": (
+        f"rule_id = nullif(rule_id, :id), {_OWN_RUN}j.rule_id = :id) THEN NULL ELSE job_run_id END"
+    ),
+}
 
 _SELECT = (
     "SELECT id, category, actor_type, actor_user_id, actor_subsystem, rule_id, job_run_id, "
@@ -180,7 +214,7 @@ class PruneBatch:
 
 
 class ActivityEventRepository(ClockedRepository[ActivityEvent]):
-    """Appends, reads and prunes activity events; nothing updates a row."""
+    """Appends, reads and prunes activity events; an update only clears references."""
 
     def _map_row(self, row: sqlite3.Row) -> ActivityEvent:
         values = dict(row)
@@ -499,6 +533,40 @@ class ActivityEventRepository(ClockedRepository[ActivityEvent]):
         )
         if result.rowcount != len(ids):
             raise DatabaseError("the pruned rows changed under the batch's transaction")
+
+    async def linked_count(
+        self, owner: HistoryOwner, owner_id: int, *, cap: int | None = None
+    ) -> int:
+        """Return the largest number of events tied to the owner in one way, stopping at cap.
+
+        An event is mostly tied in several ways, so the ways are not added up.
+        """
+        found = 0
+        for link in HISTORY_LINKS[owner]:
+            row = await self._session.fetch_one(
+                "SELECT count(*) AS total FROM "
+                f"(SELECT 1 FROM activity_event WHERE {link} LIMIT :cap)",
+                {"id": owner_id, "cap": -1 if cap is None else cap},
+            )
+            found = max(found, 0 if row is None else int(row["total"]))
+        return found
+
+    async def detach_batch(
+        self, owner: HistoryOwner, owner_id: int, link: str, *, limit: int
+    ) -> int:
+        """Clear every reference to the owner on up to limit events of one link; return how many.
+
+        `link` is one of the owner's HISTORY_LINKS. The references to an environment's rules and
+        to the runs of its jobs go with it, as a rule's runs go with the rule.
+        """
+        if link not in HISTORY_LINKS[owner]:
+            raise ValueError("link must be one of the owner's history links")
+        result = await self._session.execute(
+            f"UPDATE activity_event SET {_DETACHED[owner]} "
+            f"WHERE id IN (SELECT id FROM activity_event WHERE {link} LIMIT :limit)",
+            {"id": owner_id, "limit": limit},
+        )
+        return result.rowcount
 
     async def count_for_run(self, job_run_id: int) -> int:
         """Count the events recorded under one job run."""

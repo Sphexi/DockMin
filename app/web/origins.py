@@ -175,7 +175,7 @@ async def get_origin_resolver(
         actor: Principal, environment_id: int | None, key: str, reachable: bool
     ) -> OriginTarget:
         jobs = await get_job_services(
-            db, runtime, get_scheduler_runtime(request), access, activity, inspector
+            db, runtime, get_scheduler_runtime(request), access, activity, inspector, engine
         )
         return OriginTarget(await jobs.rules.origin_name(actor, int(key)), key)
 

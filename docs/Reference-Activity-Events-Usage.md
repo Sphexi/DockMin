@@ -21,6 +21,7 @@ Category `user_action`. Every action is written for success and for failure.
 | `tag_deleted` | `tag` | A tag's deletion is confirmed | `name`, `environments` |
 
 - An edit that changes neither the name nor the connection records no `environment_updated` row. An assignment or tag change that changes nothing records no row.
+- Failure reasons of `environment_deleted`: `automation_running`; `already_deleting` while another deletion of it runs; `not_permitted` when the account was disabled or lost the role meanwhile; `shutdown` when dockmin stopped during the deletion.
 - `environment_reachable` and `environment_unreachable` are written by `environment-snapshot-refresher` ([Operations events](Reference-Activity-Events-Operations#jobs-and-scheduler)).
 
 ## Adopt everything
@@ -202,7 +203,7 @@ Category `user_action` unless the table says otherwise.
 |---|---|---|---|
 | `login` | Sign-in | `user` | `address`, `method` (`password` or `jwt`). Failures: `reason`, `username` or `identity`, and `locked` `true` on the failed attempt that places a lockout |
 | `logout` | Sign-out; an access platform session ended | `user` | `address`. Platform end also: `method` `jwt`, `reason` (`platform_assertion_ended`, `platform_identity_changed`, `session_replaced` or `password_sign_in_disabled`) |
-| `bootstrap` | First-run setup. Category `authentication` | `user`, the new administrator | `address`. Failure by an anonymous actor: `address`, `reason` (`bad_setup_token` or `validation_failed`) and, for `validation_failed`, `fields` |
+| `bootstrap` | First-run setup. Category `authentication` | `user`, the new administrator | `address`. Failure by an anonymous actor: `address`, `reason` (`bad_setup_token` or `validation_failed`), for `validation_failed` also `fields`, and `suppressed` |
 | `lockout_cleared` | `Lift the lock`; the `clear-lockout` command | `user` | `name`, `locks_lifted` (`0` when there was no lock), `address`; the command records `source`, `subject` and `locks_lifted` |
 | `password_change` | Own password change | The actor | `tokens_revoked`, `webhook_tokens_revoked`, `address`. Failures: `reason` `bad_current_password` or `locked_out` |
 | `password_reset` | Administrator reset | `user` | `name`, `tokens_revoked`, `webhook_tokens_revoked`, `address` |
@@ -231,8 +232,8 @@ Category `user_action` unless the table says otherwise.
 | `unknown_user` | No account has the name |
 | `bad_password` | The password is wrong |
 | `account_disabled` | The account is disabled |
-| `locked_out` | A lockout is in force |
-| `server_busy` | Too many sign-ins were being checked |
+| `locked_out` | A lockout is in force. One row a minute for each address; the next row counts the others in `suppressed` |
+| `server_busy` | Too many sign-ins were being checked. Recorded as `locked_out` is |
 | `commit_failed` | The session could not be written |
 | `password_sign_in_disabled` | Password sign-in of a standard user while `DOCKMIN_JWT_PASSWORD_SIGN_IN` is `administrators` |
 

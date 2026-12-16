@@ -173,6 +173,9 @@ A dry run reports what a run would do and changes no container, stack or automat
 | Replaced images waiting | For `container-updater`, the confirmation states how many: `N replaced images waiting for removal are kept on the host and will not be removed.` ([Removal of replaced images](Operations-Automation-Container-Updater-Holds-and-Cleanup#removal-of-replaced-images)) |
 | While a run is in progress | Refused: `This automation is running. Try again when the run ends.` |
 | Renamed meanwhile | Nothing is deleted: `The automation changed since you reviewed it; nothing was deleted.` |
+| Deletion running | A second deletion is refused: `It is already being deleted.` |
+| More than 2,000 activity events | They are detached 2,000 at a time before the automation is deleted. The page answers when it is done |
+| Refused after events were detached | The automation stays. The message ends `N activity entries are already detached from it. Delete it again to finish.` Detached restarts no longer count towards a restart budget |
 
 The confirmation for an `activity-log-exporter` automation adds `Activity held for export`: how many activity events the automation holds back from retention, and that deleting it ends the hold, so retention may then remove them ([Activity](Administration-Activity)). Its cursor is deleted with it.
 

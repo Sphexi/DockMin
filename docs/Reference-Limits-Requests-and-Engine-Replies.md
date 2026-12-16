@@ -2,7 +2,7 @@ Limits on HTTP requests, WebSocket messages, streamed responses, Docker Engine r
 
 ## Request limits
 
-Request limits apply in front of routing, outermost first: security headers, request id, send idle bound, concurrency, restore gate, body size, rate limit. The rate limit runs after the signed-in user is resolved ([Rate limit](#rate-limit)).
+Request limits apply in front of routing, outermost first: security headers, request id, send idle bound, [`Host` header](Reference-Deployment#host-header), concurrency, restore gate, rate limit, body size. The rate limit of a request that carries a session cookie or an API token runs after the user is resolved ([Rate limit](#rate-limit)).
 
 ### Body size
 
@@ -11,6 +11,7 @@ Request limits apply in front of routing, outermost first: security headers, req
 | Body cap | 256 KiB | Every HTTP request with a body, whatever the method and content type | A declared `Content-Length` over the cap: `413`, nothing read |
 | Body cap, no declared length | 256 KiB | A chunked body, counted as received | The read stops at the first message that passes the cap: `413` |
 | Slow body | 15 s without a body message; 30 s for the whole body | Every request under the cap | `408` with `Connection: close`. After the response has started, the same conditions end the request as a client disconnect |
+| Slow body, no credential | 5 s without a body message; 10 s for the whole body | A request with no session cookie and no bearer token under `/api`, on every route, uploads included | As above |
 |Restore archive upload|Exempt from the cap; the body is read as a stream|Restore from an archive|Limits: [Backups and restore](Reference-Limits-Administration#backups-and-restore)|
 |Build context upload|16 MiB and 64 KiB; 300 s|Stack build context upload|Own caps in place of the body cap and the 30 s deadline|
 |Import upload|7 GiB and 64 KiB; 3,600 s|Volume, stack, Swarm stack and container import|Own cap in place of the body cap and deadline. Limits: [Import limits](Reference-Limits-Export-and-Import#import-limits)|
@@ -22,8 +23,14 @@ Request limits apply in front of routing, outermost first: security headers, req
 |Limit|Value|Applies to|What happens at the limit|
 |---|---|---|---|
 |Requests in flight|`DOCKMIN_MAX_CONCURRENT_REQUESTS`, default 256, 8 to 4096|HTTP requests and WebSocket sessions across both listeners, until finished. A stream counts while it is open|HTTP: `503` with `Retry-After: 1`. WebSocket: the handshake is refused before it is accepted, with close code 1013. Logged as `concurrency_limit_reached` with `limit`, at most once a minute|
+|Requests not shown to be signed in|Three quarters of the limit: the limit less a quarter of it, rounded down. 192 of 256|Every request, until its user is resolved|As above, unless the request carries a valid session cookie or API token and the limit itself is not reached|
+|Requests not shown to be signed in, from one address|An eighth of those places, at least 8. 24 of 192. An IPv6 address counts by its `/64`|Only where [per-address limits](#rate-limit) are enforced|As the row above|
+|Check of the cookie or token for a remaining place|2 s, the wait for it included|A request that finds no other place|As the first row|
+|Request headers|10 s from the opening of the connection, or from the first byte of a later request|Every listener|The connection is closed without an answer|
 
-- `/api/health` is exempt. `/api/ready` is counted.
+- The remaining quarter serves signed-in requests only. A session cookie or token that is expired, revoked, unknown or of a disabled user does not count as signed in.
+- A request leaves the three quarters once its user is resolved, so a signed-in user's terminals and streams do not use them up.
+- `/api/health` is exempt. `/api/ready` and static files are counted.
 - The redirect listener is not counted.
 
 ### Send idle bound
@@ -53,7 +60,10 @@ Request limits apply in front of routing, outermost first: security headers, req
 |Reply size|64 KiB|Action reply; API version negotiation; an Engine error body parsed for a message|Not read further|
 |Event stream line|256 KiB|One line of the event stream|Not read further|
 |Decoded list size|128 MiB, estimated|A list reply|The list is not shown|
-|List replies at once|2 per process|Lists read and decoded|—|
+|List reads at once|2 per environment|Lists, from the request until decoded|Further lists of that environment wait|
+|List decodes at once|2 per process|Lists already read|Further lists wait|
+|Connection attempts at once|1 per environment|Pages and automations that need a connection|All of them share the attempt and its result|
+|Failed connection remembered|5 s|An unreachable host. Not the connection test; a test that succeeds clears it|The same failure is shown without a new attempt|
 |Docker error text|300 characters, one line|Refusals shown to administrators for container create, duplicate and recreate, Swarm service actions, volume create and other refused volume actions|The text is cut to 300 characters|
 
 A list over a limit reads `This host reports more <kind> data than can be listed here (limit N MiB).` No partial list is shown. The Swarm list message ends after `here.` without the limit.
@@ -71,22 +81,24 @@ Limits on the Engine replies a feature reads for itself are on that feature's li
 |Tracked addresses|At most 10,000|Rate limit buckets|The least recently used is dropped|
 
 - Each counted request takes one token from the address's bucket. A webhook call is counted whatever its token.
-- Not counted: authenticated requests; static files; `/api/health` and `/api/ready`; a request that matches no route (`404`) or whose body fails to parse (`422`).
+- Not counted: authenticated requests; static files and the icon; `/api/health` and `/api/ready`; a request refused by the concurrency limit or the offline gate.
 - Key: the client address. An IPv6 address is keyed by its `/64`; an IPv4-mapped IPv6 address by its IPv4 address.
-- Order: setup gate, sign-in resolution, rate limit, CSRF. A request refused for CSRF has been counted.
+- A request with no session cookie and no bearer token is counted before its body is read and before routing, so one that matches no route (`404`) or fails to parse (`422`) is counted.
+- A request whose cookie or token resolves to no user is counted once, after the body is read and before the CSRF check. One that matches no route or fails to parse is not counted.
+- A header of an access platform on a `GET` or `HEAD` of a page is treated as a cookie is.
 
-The limit refuses requests only where client addresses are per-client:
+The limit, and the sign-in lock by address, refuse only where a setting says that an address is one client:
 
 |Deployment|Refuses|
 |---|---|
 |`DOCKMIN_TRUSTED_PROXIES` set|Yes, on both listeners|
-|No trusted proxies, request on dockmin's own HTTPS listener|Yes|
-|No trusted proxies, request on the plain listener serving the application (`DOCKMIN_HTTP_MODE=serve`, or no TLS)|No|
+|`DOCKMIN_DIRECT_CLIENTS` is `true`|Yes, on both listeners|
+|Neither|No, on either listener|
 |Redirect listener|Not applicable: it serves no application|
 
 - Where it does not refuse, the bucket is still counted. An empty bucket is logged as `rate_limit_exceeded` with `enforced: false`, at most once a minute.
-- At start, `rate_limit_not_enforced` with `listener: "http"` is logged when the plain listener serves the application and no proxy is trusted.
-- Where every client reaches the HTTPS listener from one address, such as Docker's userland proxy or rootless Docker, all anonymous clients share one bucket and an empty bucket refuses all of them. No setting turns the limit off on the HTTPS listener.
+- At start, `rate_limit_not_enforced` is logged when neither is set. `listener` names the listener that serves the application: `http`, `https` or `both`.
+- With `DOCKMIN_DIRECT_CLIENTS` `true` where every client reaches dockmin from one address, such as an unlisted proxy, Docker's userland proxy or rootless Docker, all anonymous clients share one bucket and one sign-in lock.
 
 ## Access platform tokens
 

@@ -730,19 +730,23 @@ async def test_a_process_start_clears_stale_work_but_a_runtime_restart_leaves_a_
 def test_the_middleware_stack_is_ordered_outermost_first(app: FastAPI) -> None:
     from app.logging import RequestIdMiddleware
     from app.services.restore_gate import RestoreGateMiddleware
+    from app.web.host_check import HostHeaderMiddleware
     from app.web.limits import (
         BodySizeLimitMiddleware,
         ConcurrencyLimitMiddleware,
         SendIdleTimeoutMiddleware,
     )
     from app.web.queued_cookies import QueuedCookiesMiddleware
+    from app.web.rate_limit import AnonymousRequestMiddleware
 
     assert [layer.cls for layer in app.user_middleware] == [  # type: ignore[comparison-overlap]
         RequestIdMiddleware,
         QueuedCookiesMiddleware,
         SendIdleTimeoutMiddleware,
+        HostHeaderMiddleware,
         ConcurrencyLimitMiddleware,
         RestoreGateMiddleware,
+        AnonymousRequestMiddleware,
         BodySizeLimitMiddleware,
     ]
 
@@ -800,6 +804,7 @@ async def test_the_address_policy_is_set_from_the_settings_before_anything_conne
     [
         pytest.param({}, "http", id="plain-listener-without-proxies"),
         pytest.param({"DOCKMIN_TRUSTED_PROXIES": "10.0.0.0/8"}, None, id="behind-proxies"),
+        pytest.param({"DOCKMIN_DIRECT_CLIENTS": "true"}, None, id="direct-clients"),
     ],
 )
 async def test_a_start_that_cannot_tell_clients_apart_logs_which_listener_it_is(

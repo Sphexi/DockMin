@@ -100,15 +100,16 @@ An error under `/api` is JSON, whatever its cause.
 
 | Status | Cause |
 |---|---|
-| 400 | Invalid cursor or parameter value, or a stack the checks refuse |
+| 400 | Invalid cursor or parameter value, a stack the checks refuse, or a malformed `Host` header ([Deployment](Reference-Deployment#host-header)) |
 | 401 | Missing or invalid token. Carries `WWW-Authenticate: Bearer` |
 | 403 | The role or access level is not enough |
 | 404 | The object does not exist, or the token's user may not see it. The two are indistinguishable |
 | 409 | Conflict, or the object is busy. A domain conflict carries `error.reason` |
+| 408 | The body arrives too slowly ([Limits](Reference-Limits-Requests-and-Engine-Replies#body-size)) |
 | 413 | A request body over 256 KiB |
 | 422 | A parameter or field outside its bounds |
 | 429 | An address's anonymous bucket is empty, a webhook's call limit is reached, or the stack operation limit is reached. `Retry-After` gives the seconds where it applies |
-| 502, 503 | The Docker host rejected or could not answer the request; the instance is offline for a restore; the concurrency limit is reached, with `Retry-After: 1` |
+| 502, 503 | The Docker host rejected or could not answer the request; the instance is offline for a restore; the concurrency limit is reached, with `Retry-After: 1`. A quarter of the places is kept for requests with a valid token or session |
 
 - While an offline gate is engaged for a restore or a re-encryption of stored secrets, a request under `/api` that changes something receives `{"error": {"status": 503, "message": "…"}}`.
 - During a restore swap only `GET` and `HEAD` of `/api/health` are admitted. With a failed restore gate `/api/health` answers `503` as well.
@@ -125,7 +126,7 @@ An error under `/api` is JSON, whatever its cause.
 - `/api/health` and `/api/ready` answer before the first administrator exists and are not rate-limited. `/api/ready` counts toward the concurrency limit; `/api/health` does not ([Limits](Reference-Limits-Requests-and-Engine-Replies#request-limits)).
 - Before the first administrator exists, every other API path is refused with `503`. The health and readiness routes and the favicon are exempt.
 - `checks` holds `data_dir`, and `database` once the database has opened at start. A check that raises is reported `down` and logged as `readiness_check_failed` with `check` ([Log format](Reference-Log-Format#application-log-lines)).
-- `/api/settings/public` carries those two fields and no others. `instance_name` is `DOCKMIN_INSTANCE_NAME` ([Configuration](Reference-Configuration#accounts-and-sessions)). The route is rate-limited per address when the limit is enforced.
+- `/api/settings/public` carries those two fields and no others. `instance_name` is `DOCKMIN_INSTANCE_NAME` ([Configuration](Reference-Configuration#accounts-and-sessions)). The route is rate-limited per address when the limit is enforced ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)).
 
 ## Swarm
 
@@ -215,7 +216,7 @@ A webhook call starts the run of a webhook-triggered automation ([Webhooks](Oper
 | Request | No body, query string or parameters. A body over 256 KiB answers `413`. A query string answers `400` |
 | CSRF and cookies | No CSRF token is required; no cookie is read or set |
 | Transport | With TLS enabled, a call that did not arrive over HTTPS answers `400` |
-| Rate | Six calls, refilled one every 10 seconds, per webhook. The anonymous per-address limit applies as well ([Limits](Reference-Limits-Requests-and-Engine-Replies#request-limits)) |
+| Rate | Six calls, refilled one every 10 seconds, per webhook. The anonymous per-address limit applies as well when it is enforced ([Rate limit](Reference-Limits-Requests-and-Engine-Replies#rate-limit)) |
 
 - An accepted call answers `202` with `{"status": "accepted"}`, or `{"status": "already_pending"}` when a call was already waiting.
 - An unknown, malformed, revoked or rotated-out token, an API token, a deleted webhook and a disabled or missing owner answer `404`, the same as an unknown `/api` path.

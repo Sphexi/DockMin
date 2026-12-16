@@ -124,11 +124,14 @@ class WriteGate:
         self._guard = threading.Lock()
 
     @asynccontextmanager
-    async def held(self) -> AsyncIterator[None]:
-        """Hold the gate; sqlite3.OperationalError if it stays held past the timeout."""
+    async def held(self, patience: float | None = None) -> AsyncIterator[None]:
+        """Hold the gate; sqlite3.OperationalError if it stays held past the timeout.
+
+        `patience` replaces the timeout for this caller.
+        """
         lock = self._lock_for_loop()
         try:
-            async with asyncio.timeout(self._timeout):
+            async with asyncio.timeout(self._timeout if patience is None else patience):
                 await lock.acquire()
         except TimeoutError:
             raise sqlite3.OperationalError("database is locked") from None
@@ -208,14 +211,19 @@ class Session:
 
         return await self._run(work)
 
-    async def execute(self, sql: str, params: Params = ()) -> WriteResult:
-        """Run a write statement; outside a transaction it commits immediately."""
+    async def execute(
+        self, sql: str, params: Params = (), *, patience: float | None = None
+    ) -> WriteResult:
+        """Run a write statement; outside a transaction it commits immediately.
+
+        `patience` shortens the wait for other writers, in seconds.
+        """
 
         def work(connection: sqlite3.Connection) -> WriteResult:
             cursor = connection.execute(sql, params)
             return WriteResult(cursor.rowcount, cursor.lastrowid)
 
-        return await self._write(work)
+        return await self._write(work, patience)
 
     async def fetch_written(self, sql: str, params: Params = ()) -> sqlite3.Row | None:
         """Run a write statement with a RETURNING clause and return its first row, or None."""
@@ -376,10 +384,12 @@ class Session:
 
         await asyncio.shield(work())
 
-    async def _write[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+    async def _write[T](
+        self, work: Callable[[sqlite3.Connection], T], patience: float | None = None
+    ) -> T:
         if self._in_transaction:
             return await self._run(work)
-        async with self._write_gate.held():
+        async with self._write_gate.held(patience):
             return await self._run(work)
 
     async def _run[T](self, work: Callable[[sqlite3.Connection], T]) -> T:

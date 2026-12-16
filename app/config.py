@@ -107,10 +107,9 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     # NoDecode keeps pydantic-settings from demanding JSON for a comma-separated list.
     trusted_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # Addresses or networks whose forwarded-client headers are believed. Empty means client
-    # addresses are not known to be per-client, so a failed login is counted against an address
-    # but never refused on its account.
+    # Addresses or networks whose forwarded-client headers are believed.
     trusted_proxies: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    direct_clients: bool = False
     login_max_failures: int = Field(default=5, ge=1, le=1000)
     login_lockout_window: timedelta = Field(default=timedelta(minutes=15), gt=timedelta(0))
     password_min_length: int = Field(default=12, ge=8, le=128)
@@ -329,7 +328,9 @@ class Settings(BaseSettings):
             raise ValueError("must be text without control characters")
         return value
 
-    @field_validator("allow_key_rotation", "development_checks", "access_log", mode="before")
+    @field_validator(
+        "allow_key_rotation", "development_checks", "access_log", "direct_clients", mode="before"
+    )
     @classmethod
     def _blank_is_off(cls, value: object) -> object:
         return False if isinstance(value, str) and not value.strip() else value
@@ -542,6 +543,15 @@ class Settings(BaseSettings):
         if self.http_mode is not None:
             return self.http_mode
         return "redirect" if self.tls_enabled else "serve"
+
+    @property
+    def client_addresses_enforced(self) -> bool:
+        """Report whether a peer address is one client's, so a refusal may depend on it.
+
+        Arriving on the HTTPS listener proves nothing: a proxy or a Docker gateway may connect
+        there for every client.
+        """
+        return bool(self.trusted_proxies) or self.direct_clients
 
     @property
     def redirect_port(self) -> int:

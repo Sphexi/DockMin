@@ -3,12 +3,16 @@
 import asyncio
 import math
 import sqlite3
-from collections.abc import AsyncIterator
+import time
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
+from typing import Final
 
+from app.client_address import bucket_key
 from app.db.engine import retry_busy
 from app.db.repositories.clocked import Clock, parse_timestamp
 from app.db.repositories.login_throttle import (
@@ -21,6 +25,8 @@ from app.logging import get_logger
 logger = get_logger(__name__)
 
 SUBJECT_MAX = 128
+REPEAT_SECONDS: Final = 60.0
+MAX_REPEAT_KEYS: Final = 10_000
 
 LockKey = tuple[ThrottleKind, str]
 
@@ -65,6 +71,27 @@ class KeyedLocks:
                     del self._entries[key]
 
 
+class RepeatGate:
+    """Lets one record of a repeated refusal through a minute per key and counts the rest."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._seen: OrderedDict[tuple[str, str], tuple[float, int]] = OrderedDict()
+
+    def take(self, reason: str, address: str) -> int | None:
+        """Return how many were held back since the last record, or None to hold this one back."""
+        key = (reason, bucket_key(address))
+        now = self._clock()
+        recorded_at, held_back = self._seen.pop(key, (None, 0))
+        if recorded_at is not None and now - recorded_at < REPEAT_SECONDS:
+            self._seen[key] = (recorded_at, held_back + 1)
+            return None
+        self._seen[key] = (now, 0)
+        if len(self._seen) > MAX_REPEAT_KEYS:
+            self._seen.popitem(last=False)
+        return held_back
+
+
 class LoginThrottleService:
     """Locks a subject out for the window once it accumulates the allowed number of failures.
 
@@ -90,8 +117,10 @@ class LoginThrottleService:
         self._locks = locks
 
     def guard(self, username: str | None, address: str | None) -> AbstractAsyncContextManager[None]:
-        """Serialise every attempt that shares a username or an address with this one."""
-        return self._locks.hold(*(self._subjects(username, address)))
+        """Serialise every attempt that shares a username or an enforced address with this one."""
+        return self._locks.hold(
+            *(self._subjects(username, address if self._enforce_address else None))
+        )
 
     async def retry_after(self, username: str | None, address: str | None) -> int:
         """Return seconds until the stricter applicable lock lifts, or 0 when none holds."""

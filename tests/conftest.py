@@ -33,6 +33,7 @@ from app.main import AppOptions, attach_state, build_app, create_app
 from app.services import assembly, environment_snapshots, export_unlock
 from app.services.terminals import TerminalLimits, TerminalService
 from app.subsystems.base import SubsystemFactory
+from app.web.admission import Admissions
 from app.web.limits import ConcurrencyLimitMiddleware
 from app.web.templating import build_templates
 from tests.auth_support import (
@@ -328,7 +329,7 @@ def attach_app(shared_app: SharedApp, log_stream: io.StringIO) -> Iterator[Attac
     limiter = concurrency_limiter(shared_app.app)
     in_flight = 0 if limiter is None else limiter.active
     if limiter is not None:
-        limiter._active = 0
+        limiter._admissions = Admissions()
     assert in_flight == 0, "a request was still in flight after the test"
 
 
@@ -480,7 +481,7 @@ def module_app_guard(module_started_app: FastAPI, module_settings: Settings) -> 
     limiter = concurrency_limiter(module_started_app)
     in_flight = 0 if limiter is None else limiter.active
     if limiter is not None:
-        limiter._active = 0
+        limiter._admissions = Admissions()
     assert in_flight == 0, "a request was still in flight after the test"
 
 

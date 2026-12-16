@@ -1,8 +1,9 @@
 """Request limits applied in front of routing: body size, requests in flight, and send idle time."""
 
 import asyncio
+import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from http import HTTPStatus
 from typing import Final, Protocol
 
@@ -16,6 +17,7 @@ from app.logging import LOG_INTERVAL_SECONDS, get_logger
 from app.paths import HEALTH_PATH
 from app.services.stack_import_archive import MAX_UPLOAD_BYTES as MAX_STACK_UPLOAD_BYTES
 from app.services.volume_import_archive import MAX_UPLOAD_BYTES as MAX_VOLUME_UPLOAD_BYTES
+from app.web.admission import SLOT_KEY, Admissions, Slot, is_anonymous
 from app.web.csrf import (
     STREAMED_UPLOAD_ROUTES,
     is_container_import_upload,
@@ -28,6 +30,8 @@ MAX_BODY_BYTES: Final = 256 * 1024
 CONTEXT_UPLOAD_BODY_BYTES: Final = MAX_CONTEXT_UPLOAD_BYTES + 64 * 1024
 BODY_MESSAGE_SECONDS: Final = 15.0
 BODY_TOTAL_SECONDS: Final = 30.0
+ANONYMOUS_MESSAGE_SECONDS: Final = 5.0
+ANONYMOUS_TOTAL_SECONDS: Final = 10.0
 CONTEXT_UPLOAD_TOTAL_SECONDS: Final = 300.0
 VOLUME_IMPORT_BODY_BYTES: Final = MAX_VOLUME_UPLOAD_BYTES + 64 * 1024
 VOLUME_IMPORT_TOTAL_SECONDS: Final = 3600.0
@@ -36,6 +40,13 @@ STACK_IMPORT_TOTAL_SECONDS: Final = 3600.0
 CONTAINER_IMPORT_BODY_BYTES: Final = MAX_STACK_UPLOAD_BYTES + 64 * 1024
 CONTAINER_IMPORT_TOTAL_SECONDS: Final = 3600.0
 SEND_IDLE_SECONDS: Final = 60.0
+# One request in this many is kept for callers that are signed in.
+RESERVE_DIVISOR: Final = 4
+CREDENTIAL_CHECKS_AT_ONCE: Final = 8
+CREDENTIAL_CHECK_SECONDS: Final = 2.0
+# One address may hold one in this many of the places open to everyone, and at least the minimum.
+ADDRESS_DIVISOR: Final = 8
+ADDRESS_MINIMUM: Final = 8
 CLOSE_TRY_AGAIN_LATER: Final = 1013
 CLOSE_CONNECTION: Final = {"Connection": "close"}
 
@@ -57,7 +68,7 @@ def plain_error(
     return PlainTextResponse(HTTPStatus(status_code).phrase, status_code, headers)
 
 
-async def _refuse(
+async def refuse_request(
     respond: ErrorResponder,
     scope: Scope,
     receive: Receive,
@@ -65,6 +76,7 @@ async def _refuse(
     status_code: int,
     headers: Mapping[str, str] | None = None,
 ) -> None:
+    """Send the error response, as plain text when it cannot be rendered."""
     try:
         response = respond(Request(scope, receive), status_code, headers)
     except Exception as error:
@@ -84,6 +96,8 @@ class BodySizeLimitMiddleware:
     or takes too long overall is answered 408 and the connection is closed. Once a response has
     started the same conditions end the request as a disconnect. It must sit below every reader of
     the body, so the framework's form parsing is bounded too.
+
+    A request marked as carrying no credential has the anonymous deadlines on every route.
     """
 
     def __init__(
@@ -102,6 +116,8 @@ class BodySizeLimitMiddleware:
         stack_import_total_seconds: float = STACK_IMPORT_TOTAL_SECONDS,
         container_import_max_bytes: int = CONTAINER_IMPORT_BODY_BYTES,
         container_import_total_seconds: float = CONTAINER_IMPORT_TOTAL_SECONDS,
+        anonymous_message_seconds: float = ANONYMOUS_MESSAGE_SECONDS,
+        anonymous_total_seconds: float = ANONYMOUS_TOTAL_SECONDS,
     ) -> None:
         self.app = app
         self._max_bytes = max_bytes
@@ -116,14 +132,23 @@ class BodySizeLimitMiddleware:
         self._stack_import_total_seconds = stack_import_total_seconds
         self._container_import_max_bytes = container_import_max_bytes
         self._container_import_total_seconds = container_import_total_seconds
+        self._anonymous_message_seconds = anonymous_message_seconds
+        self._anonymous_total_seconds = anonymous_total_seconds
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Pass the request on with a bounded receive channel, or refuse it."""
-        if scope["type"] != "http" or (scope["method"], scope["path"]) in STREAMED_UPLOAD_ROUTES:
+        anonymous = is_anonymous(scope)
+        streamed = (
+            scope["type"] == "http" and (scope["method"], scope["path"]) in STREAMED_UPLOAD_ROUTES
+        )
+        if scope["type"] != "http" or (streamed and not anonymous):
             await self.app(scope, receive, send)
             return
         max_bytes, total_seconds = self._max_bytes, self._total_seconds
-        if is_context_upload(scope["method"], scope["path"]):
+        message_seconds = self._message_seconds
+        if streamed:
+            max_bytes = sys.maxsize
+        elif is_context_upload(scope["method"], scope["path"]):
             max_bytes, total_seconds = self._upload_max_bytes, self._upload_total_seconds
         elif is_volume_import_upload(scope["method"], scope["path"]):
             max_bytes = self._volume_import_max_bytes
@@ -134,9 +159,14 @@ class BodySizeLimitMiddleware:
         elif is_container_import_upload(scope["method"], scope["path"]):
             max_bytes = self._container_import_max_bytes
             total_seconds = self._container_import_total_seconds
+        if anonymous:
+            message_seconds = min(message_seconds, self._anonymous_message_seconds)
+            total_seconds = min(total_seconds, self._anonymous_total_seconds)
         declared = Headers(scope=scope).get("content-length", "")
         if declared.isdigit() and int(declared) > max_bytes:
-            await _refuse(self._respond, scope, receive, send, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            await refuse_request(
+                self._respond, scope, receive, send, HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+            )
             return
         received = 0
         complete = False
@@ -157,7 +187,7 @@ class BodySizeLimitMiddleware:
             if deadline is None:
                 deadline = now + total_seconds
             try:
-                async with asyncio.timeout(min(self._message_seconds, max(0.0, deadline - now))):
+                async with asyncio.timeout(min(message_seconds, max(0.0, deadline - now))):
                     message = await receive()
             except TimeoutError:
                 return refuse(HTTPStatus.REQUEST_TIMEOUT)
@@ -184,6 +214,11 @@ class ConcurrencyLimitMiddleware:
 
     A request counts until its response, or its socket, is finished, so streams hold a place for
     as long as they are open. The liveness endpoint is neither counted nor refused.
+
+    A quarter of the places is kept for signed-in callers. A request starts among the others, and
+    leaves them once its principal is resolved. When the others are taken, `is_signed_in` decides
+    whether a request may have one of the kept places. `address_of` names the address whose share
+    of the others is bounded, or None where addresses are not one client's.
     """
 
     def __init__(
@@ -191,20 +226,50 @@ class ConcurrencyLimitMiddleware:
         app: ASGIApp,
         *,
         limit: int,
+        is_signed_in: Callable[[Scope], Awaitable[bool]] | None = None,
+        address_of: Callable[[Scope], str | None] = lambda scope: None,
         respond: ErrorResponder = plain_error,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.app = app
         self._limit = limit
+        self._open_limit = limit - limit // RESERVE_DIVISOR
+        self._address_limit = max(ADDRESS_MINIMUM, self._open_limit // ADDRESS_DIVISOR)
+        self._is_signed_in = is_signed_in
+        self._address_of = address_of
+        self._checks = asyncio.Semaphore(CREDENTIAL_CHECKS_AT_ONCE)
         self._respond = respond
         self._clock = clock
-        self._active = 0
+        self._admissions = Admissions()
         self._logged_at: float | None = None
 
     @property
     def active(self) -> int:
         """Return how many counted requests are in flight."""
-        return self._active
+        return self._admissions.active
+
+    @property
+    def open(self) -> int:
+        """Return how many of them have not been shown to come from a signed-in caller."""
+        return self._admissions.open
+
+    async def _admit(self, scope: Scope) -> Slot | None:
+        if self.active >= self._limit:
+            return None
+        address = self._address_of(scope)
+        held = 0 if address is None else self._admissions.open_by_address[address]
+        if self.open < self._open_limit and held < self._address_limit:
+            return self._admissions.admit(signed_in=False, address=address)
+        if self._is_signed_in is None:
+            return None
+        try:
+            async with asyncio.timeout(CREDENTIAL_CHECK_SECONDS), self._checks:
+                signed_in = await self._is_signed_in(scope)
+        except TimeoutError:
+            return None
+        if not signed_in or self.active >= self._limit:
+            return None
+        return self._admissions.admit(signed_in=True)
 
     def _note_refusal(self) -> None:
         now = self._clock()
@@ -219,13 +284,14 @@ class ConcurrencyLimitMiddleware:
         if kind not in ("http", "websocket") or scope["path"] == HEALTH_PATH:
             await self.app(scope, receive, send)
             return
-        if self._active >= self._limit:
+        slot = await self._admit(scope)
+        if slot is None:
             self._note_refusal()
             if kind == "websocket":
                 await receive()
                 await send({"type": "websocket.close", "code": CLOSE_TRY_AGAIN_LATER})
                 return
-            await _refuse(
+            await refuse_request(
                 self._respond,
                 scope,
                 receive,
@@ -234,11 +300,11 @@ class ConcurrencyLimitMiddleware:
                 {"Retry-After": "1"},
             )
             return
-        self._active += 1
+        scope.setdefault("state", {})[SLOT_KEY] = slot
         try:
             await self.app(scope, receive, send)
         finally:
-            self._active -= 1
+            slot.release()
 
 
 class SendIdleTimeoutMiddleware:

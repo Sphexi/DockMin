@@ -28,7 +28,7 @@ async def clear_lockout(settings: Settings, subject: str) -> int:
                 utc_now,
                 max_failures=settings.login_max_failures,
                 window=settings.login_lockout_window,
-                enforce_address=bool(settings.trusted_proxies),
+                enforce_address=settings.client_addresses_enforced,
                 locks=KeyedLocks(),
             )
             async with db.transaction():

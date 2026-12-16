@@ -4,9 +4,9 @@ import re
 import sqlite3
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Final
 
-from app.db.engine import Params, Session, WriteResult
+from app.db.engine import Params, Session, WriteResult, is_busy_error
 from app.db.repositories.pagination import (
     CursorPosition,
     Page,
@@ -15,6 +15,11 @@ from app.db.repositories.pagination import (
     encode_cursor,
     validate_limit,
 )
+from app.logging import get_logger
+
+BUSY_PATIENCE_SECONDS: Final = 0.25
+
+logger = get_logger(__name__)
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 
@@ -50,6 +55,15 @@ class Repository[T](ABC):
 
     async def _execute(self, sql: str, params: Params = ()) -> WriteResult:
         return await self._session.execute(sql, params)
+
+    async def _execute_if_free(self, sql: str, params: Params = ()) -> None:
+        """Run a write that may be lost: it is dropped when other writers hold the database."""
+        try:
+            await self._session.execute(sql, params, patience=BUSY_PATIENCE_SECONDS)
+        except sqlite3.OperationalError as error:
+            if not is_busy_error(error):
+                raise
+            logger.debug("optional_write_skipped")
 
     async def _page(
         self,

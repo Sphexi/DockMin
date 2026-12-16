@@ -51,6 +51,7 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 COUNT_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_CONCURRENT_LIST_DECODES = 2
+MAX_LIST_READS_PER_CLIENT = 2
 _MAX_ENGINE_MESSAGE_CHARS = 200
 _MAX_ENGINE_ERROR_BODY_BYTES = 64 * 1024
 NEGOTIATION_REPLY_BYTES = 64 * 1024
@@ -188,6 +189,7 @@ class EngineHttp:
         self._closed = False
         self._settings = settings
         self._hijacks: dict[int, EngineHijack] = {}
+        self._list_reads = asyncio.Semaphore(MAX_LIST_READS_PER_CLIENT)
 
     def __repr__(self) -> str:
         return f"EngineHttp(environment_id={self.environment_id})"
@@ -397,16 +399,18 @@ class EngineHttp:
     ) -> list[M]:
         """GET a path and validate its JSON array against a model, decoding off the event loop.
 
-        At most two list reads run at once in the process, the gate covering the body read as
-        well as the decode. `prepare` reshapes the decoded document in the worker thread before
-        validation. Raises ResponseTooLarge past `max_bytes` or when the decoded document would
-        exceed `MAX_DECODE_ESTIMATE_BYTES`; a null body is an empty list.
+        At most two list reads run at once per client and two decodes at once in the process, so
+        a host that stalls holds up only its own lists. `prepare` reshapes the decoded document
+        in the worker thread before validation. Raises ResponseTooLarge past `max_bytes` or when
+        the decoded document would exceed `MAX_DECODE_ESTIMATE_BYTES`; a null body is an empty list.
         """
-        async with _list_decode_gate():
+        # The read slot is kept through the decode, which bounds the bodies waiting for it.
+        async with self._list_reads:
             response = await self.request(
                 "GET", path, params=params, timeouts=timeouts, max_bytes=max_bytes
             )
-            return await asyncio.to_thread(self._decode_models, model, response, path, prepare)
+            async with _list_decode_gate():
+                return await asyncio.to_thread(self._decode_models, model, response, path, prepare)
 
     async def get_ids(
         self,
@@ -418,12 +422,13 @@ class EngineHttp:
     ) -> frozenset[str]:
         """GET a path and return the `key` string of each entry of its JSON array, unvalidated.
 
-        Shares the list-read limit. Raises ResponseTooLarge past `max_bytes` or when the decoded
-        document would exceed `MAX_DECODE_ESTIMATE_BYTES`.
+        Shares the limits of `get_parsed_list`. Raises ResponseTooLarge past `max_bytes` or when
+        the decoded document would exceed `MAX_DECODE_ESTIMATE_BYTES`.
         """
-        async with _list_decode_gate():
+        async with self._list_reads:
             response = await self.request("GET", path, params=params, max_bytes=max_bytes)
-            return await asyncio.to_thread(self._decode_ids, response, path, key)
+            async with _list_decode_gate():
+                return await asyncio.to_thread(self._decode_ids, response, path, key)
 
     def _decode_model[M: BaseModel](
         self,

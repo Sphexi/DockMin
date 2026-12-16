@@ -4,10 +4,13 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
+from starlette.types import Receive, Scope, Send
 
 from app.docker_engine import EngineClientRegistry, VersionUnsupported
+from app.docker_engine.errors import EnvironmentUnreachable
+from app.docker_engine.registry import FAILURE_MEMORY_SECONDS
 from app.docker_engine.transport import ConnectionSettings, TransportBundle, UnixSocketSettings
-from tests.docker_engine.fake_engine import Ending, FakeEngine, Reply, Stream
+from tests.docker_engine.fake_engine import Ending, FakeEngine, Refuse, Reply, Stream
 from tests.docker_engine.helpers import (
     ENV_ID,
     HANG_GUARD_SECONDS,
@@ -244,3 +247,126 @@ async def test_client_for_accepts_an_asynchronous_factory(
     client = await registry.client_for(ENV_ID, FIRST_PRINT, factory)
 
     assert client.environment_id == ENV_ID
+
+
+class HeldEngine(FakeEngine):
+    """An engine whose first ping waits until the test lets it through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached = asyncio.Event()
+        self.released = asyncio.Event()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self.reached.set()
+        await self.released.wait()
+        await super().__call__(scope, receive, send)
+
+
+class Monotonic:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def _unreachable(registry: EngineClientRegistry, fingerprint: str = FIRST_PRINT) -> None:
+    with pytest.raises(EnvironmentUnreachable):
+        await registry.client_for(ENV_ID, fingerprint, lambda: SETTINGS)
+
+
+async def test_callers_of_an_unreachable_host_share_one_attempt_and_its_failure() -> None:
+    engine = FakeEngine()
+    engine.route("GET", "/_ping", Refuse())
+    clock = Monotonic()
+    registry = EngineClientRegistry(lambda _settings: engine.bundle(), monotonic=clock)
+
+    await asyncio.gather(*(_unreachable(registry) for _ in range(10)))
+    clock.now += FAILURE_MEMORY_SECONDS - 1
+    await _unreachable(registry)
+    shared = len(engine.transports)
+    clock.now += 1
+    await _unreachable(registry)
+
+    assert shared == 1
+    assert len(engine.transports) == 2
+
+
+async def test_a_remembered_failure_ends_with_a_changed_connection_or_a_good_test() -> None:
+    engine = FakeEngine()
+    engine.route("GET", "/_ping", Refuse())
+    registry = EngineClientRegistry(lambda _settings: engine.bundle(), monotonic=Monotonic())
+    await _unreachable(registry)
+    await _unreachable(registry, SECOND_PRINT)
+    engine.route("GET", "/_ping", Reply(headers={"Api-Version": "1.51"}))
+
+    await registry.host_answered(ENV_ID)
+    client = await registry.client_for(ENV_ID, SECOND_PRINT, lambda: SETTINGS)
+
+    assert not client.closed
+    assert len(engine.transports) == 3
+    await registry.aclose()
+
+
+async def test_a_cancelled_caller_leaves_the_shared_attempt_to_the_others() -> None:
+    engine = HeldEngine()
+    registry = EngineClientRegistry(lambda _settings: engine.bundle())
+    first = asyncio.create_task(registry.client_for(ENV_ID, FIRST_PRINT, lambda: SETTINGS))
+    second = asyncio.create_task(registry.client_for(ENV_ID, FIRST_PRINT, lambda: SETTINGS))
+    await engine.reached.wait()
+
+    first.cancel()
+    await asyncio.wait({first})
+    engine.released.set()
+    client = await second
+
+    assert first.cancelled()
+    assert not client.closed
+    assert len(engine.transports) == 1
+    await registry.aclose()
+
+
+async def test_changing_the_connection_ends_an_attempt_in_progress_for_its_callers() -> None:
+    engine = HeldEngine()
+    registry = EngineClientRegistry(lambda _settings: engine.bundle())
+    waiting = asyncio.create_task(_unreachable(registry))
+    await engine.reached.wait()
+
+    await registry.invalidate(ENV_ID)
+    await waiting
+
+    assert [transport.closed for transport in engine.transports] == [True]
+
+
+async def test_a_good_test_restarts_a_stalled_attempt_for_the_callers_waiting_on_it() -> None:
+    stalled, healthy = HeldEngine(), FakeEngine()
+    engines = iter([stalled, healthy])
+    registry = EngineClientRegistry(lambda _settings: next(engines).bundle())
+    waiting = asyncio.create_task(registry.client_for(ENV_ID, FIRST_PRINT, lambda: SETTINGS))
+    await stalled.reached.wait()
+
+    await registry.host_answered(ENV_ID)
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
+        client = await waiting
+
+    assert not client.closed
+    assert [transport.closed for transport in stalled.transports] == [True]
+    await registry.aclose()
+
+
+async def test_a_caller_with_an_outdated_fingerprint_does_not_fail_the_current_ones() -> None:
+    stalled, healthy = HeldEngine(), FakeEngine()
+    engines = iter([stalled, healthy, healthy])
+    registry = EngineClientRegistry(lambda _settings: next(engines).bundle())
+    current = asyncio.create_task(registry.client_for(ENV_ID, SECOND_PRINT, lambda: SETTINGS))
+    await stalled.reached.wait()
+
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
+        await registry.client_for(ENV_ID, FIRST_PRINT, lambda: SETTINGS)
+        client = await current
+
+    assert not client.closed
+    await registry.aclose()

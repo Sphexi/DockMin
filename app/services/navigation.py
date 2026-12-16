@@ -88,8 +88,7 @@ async def remember_navigation(
     else:
         return
     try:
-        async with db.transaction():
-            await UserSessionRepository(db).remember_environment(actor.session_id, target)
+        await UserSessionRepository(db).remember_environment(actor.session_id, target)
     except (sqlite3.IntegrityError, sqlite3.OperationalError) as error:
         logger.debug("navigation_not_remembered", extra={"error": type(error).__name__})
 

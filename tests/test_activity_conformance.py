@@ -76,6 +76,9 @@ NOT_AUDITED: Mapping[str, str] = {
         "audited operation, and writes a failed event for each it does not act on"
     ),
     "app/services/navigation.py:remember_navigation": ("display preference; grants nothing"),
+    "app/services/history_detach.py:HistoryDetacher.detach": (
+        "runs inside the audited deletion of an environment or a rule, whose row reports it"
+    ),
     "app/services/bulk_bindings.py:BulkBindingService.apply": (
         "binds each confirmed reference through bind_verified, one audited image_bound "
         "operation each"

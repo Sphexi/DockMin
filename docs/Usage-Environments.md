@@ -251,12 +251,30 @@ Open `Delete` on the environment page (header, beside `Edit` and `Back to enviro
 | Stack files | The working copies of the environment's stack files are removed from the data directory |
 | Automation | The environment's rules, their jobs and the jobs' runs are deleted. The activity events they wrote stay and keep `rule_id` and `rule_name` in their detail |
 | Automation running | The environment is not deleted while a run of one of its jobs is in progress. The result reports `Failed` |
+| Deletion running | A second deletion of the same environment is refused: `It is already being deleted.` |
 
 - The confirmation carries each environment's id and name. An environment whose name differs at deletion is left alone and reported `Changed`. An environment that no longer exists is reported `Not found`.
 - Each environment is deleted in its own recorded operation. A batch is not atomic.
 - Selecting none, or more than 50, is refused.
 - The result page, titled `Deletion result`, reports `Deleted`, `Not found`, `Changed` or `Failed` for each environment.
 - Messages: [Troubleshooting](Troubleshooting-Environments).
+
+### Long activity history
+
+When a selected environment has more than 2,000 activity entries, the selection is deleted by a background job and the page `Deleting environments` opens.
+
+| Item | Behaviour |
+|---|---|
+| Order | The entries are detached 2,000 at a time, then the environment is deleted. Other changes are saved in between |
+| Progress | Detached entries of about how many. The page updates itself and opens the result. Without script it reloads every 5 s and links the result |
+| Leaving the page | The job goes on. Only the administrator who started it can open the page. It cannot be cancelled |
+| Checks | The name, the account's rights and running automations are checked before the first entry and again at the deletion |
+| Automations | They keep running until the deletion |
+| Refused at the deletion | The environment stays. The message ends `N activity entries are already detached from it. Delete it again to finish.` |
+| dockmin stops meanwhile | The environment stays, with part of its entries detached. Delete it again |
+
+- Detached entries stay on the Activity page and in exports. They no longer match the environment filter.
+- While an environment stays with detached entries, `container-health-checker` does not count the detached restarts towards a restart budget.
 
 ## Related settings
 
