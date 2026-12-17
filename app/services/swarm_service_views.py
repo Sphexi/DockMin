@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from app.auth.errors import (
+    Category,
     ProductError,
     ValidationFailed,
 )
@@ -88,12 +89,16 @@ _UPDATE_FAILURES: Final = {
 class ServiceGone(ProductError):
     """The service vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self) -> None:
         super().__init__("The service no longer exists.")
 
 
 class ServiceNameInUse(ValidationFailed):
     """A service with the requested name already exists."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"name": "A service with this name already exists."})
@@ -102,6 +107,8 @@ class ServiceNameInUse(ValidationFailed):
 class ServiceChangedSinceReview(ValidationFailed):
     """The service is no longer the one the caller reviewed; nothing was changed."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__({"service": CHANGED_SINCE_REVIEW})
 
@@ -109,12 +116,16 @@ class ServiceChangedSinceReview(ValidationFailed):
 class NotReplicated(ProductError):
     """Only a replicated service has a replica count to change."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__("Only a service in replicated mode can be scaled.")
 
 
 class NoPreviousSpec(ProductError):
     """The service has no earlier configuration to return to."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__("This service has no previous configuration to roll back to.")
@@ -125,6 +136,8 @@ class ServiceRefused(ProductError):
 
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
+
+    category = Category.REFUSED
 
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__("Docker refused this service configuration.")

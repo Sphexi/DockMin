@@ -105,6 +105,7 @@ from app.services.stack_build_runs import (
     check_bases,
     run_builds,
 )
+from app.services.stack_candidates import validation_request
 from app.services.stack_common import (
     changed_since_deploy,
     copy_stack_control,
@@ -128,13 +129,10 @@ from app.services.stack_deploy import (
     require_build_rights,
 )
 from app.services.stack_document import STACK_NAME, CompanionFile, VariableInput
-from app.services.stack_queries import (
-    SERVICE_LABEL,
-    StackQueryService,
-    read_project_containers,
-    stack_key,
-    validation_request,
-)
+from app.services.stack_gate import StackGate
+from app.services.stack_inputs import StackInputs
+from app.services.stack_name_checks import StackNameChecks
+from app.services.stack_projects import SERVICE_LABEL, read_project_containers, stack_key
 from app.services.stack_run_lifecycle import (
     Detail,
     Pull,
@@ -402,7 +400,9 @@ class StackRunner:
         database: Database,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        gate: StackGate,
+        inputs: StackInputs,
+        names: StackNameChecks,
         stacks: StackRepository,
         environments: EnvironmentRepository,
         controls: ResourceControlService,
@@ -422,7 +422,9 @@ class StackRunner:
         self._authoriser = authoriser
         self._inspector = inspector
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._gate = gate
+        self._inputs = inputs
+        self._names = names
         self._stacks = stacks
         self._validator = validator
         self._tls = tls
@@ -606,7 +608,7 @@ class StackRunner:
             if isinstance(actor, AutomationAuthority):
                 environment_id, row = await self.automation_stack(actor, environment_id, name)
             else:
-                environment_id, row = await self._queries.reach_stack(
+                environment_id, row = await self._gate.reach_stack(
                     actor, environment_id, name, "write"
                 )
             audit.target_id = row.name
@@ -618,7 +620,7 @@ class StackRunner:
                     "invalid",
                 )
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(actor_of(actor), holder_label(actor), operation)
@@ -661,7 +663,7 @@ class StackRunner:
                 if not allow_builds:
                     await refuse_builds_over_json(text)
                 await require_build_rights(content_actor, text)
-                values = await self._queries.variable_set(row, variables)
+                values = await self._inputs.variable_set(row, variables)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -673,7 +675,7 @@ class StackRunner:
                     and containers_digest([c.id for c in project_containers]) != expected_containers
                 ):
                     raise ChangedSinceReview
-                companions = await self._queries.stored_files(row)
+                companions = await self._inputs.stored_files(row)
                 if snapshot is not None:
                     companions = merged_with_snapshot(companions, snapshot)
                 project = (
@@ -682,7 +684,7 @@ class StackRunner:
                             self._runtime.files.project(row.name, row.project_directory),
                             text,
                             companions,
-                            builds=await self._queries.build_check(row, content_actor),
+                            builds=await self._inputs.build_check(row, content_actor),
                         )
                     )
                 ).project
@@ -703,7 +705,7 @@ class StackRunner:
                             choices=choices,
                             collisions=check_collisions,
                             files=companions,
-                            builds=await self._queries.build_inputs(row, rebuild=rebuild),
+                            builds=await self._inputs.build_inputs(row, rebuild=rebuild),
                         ),
                         hold=partial(self._hold_volumes, held, environment_id, holder),
                     )
@@ -766,15 +768,13 @@ class StackRunner:
     ) -> StackOutcome:
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             if operation == "stop":
                 self.refuse_self(environment_id, row.name)
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, operation)
@@ -783,7 +783,7 @@ class StackRunner:
                     hold_all(self._locks, [stack_key(environment_id, row.name)], holder)
                 )
                 row = await self.reread(environment_id, row.name)
-                values = await self._queries.variable_set(row, None)
+                values = await self._inputs.variable_set(row, None)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -799,8 +799,8 @@ class StackRunner:
                         self._runtime.files.materialise(
                             self._runtime.files.project(row.name, row.project_directory),
                             row.compose_file,
-                            await self._queries.stored_files(row),
-                            builds=await self._queries.build_check(row),
+                            await self._inputs.stored_files(row),
+                            builds=await self._inputs.build_check(row),
                         )
                     )
                 ).project
@@ -1224,7 +1224,7 @@ class StackRunner:
         for volume_name in plan.volumes:
             await self._remove_volume(plan, volume_name, run)
         await self._observe(plan, run)
-        run.keeps_control = await self._queries.namespace_taken(
+        run.keeps_control = await self._names.namespace_taken(
             plan.environment_id, plan.stack.name, plan.client
         )
         run.finished = True

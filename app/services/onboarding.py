@@ -2,7 +2,7 @@
 
 from typing import Final
 
-from app.auth.errors import ProductError, ValidationFailed
+from app.auth.errors import Category, ProductError, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Session
 from app.db.repositories.image_binding import ImageBindingRepository
@@ -53,7 +53,7 @@ from app.services.pull_credentials import CredentialChoice
 from app.services.resource_controls import ControlChanged, ControlSpec, ResourceControlService
 from app.services.stack_deploy import ChangedSinceReview, StackNameInUse, StackRejected
 from app.services.stack_host_read import HostListing, StackHostReader
-from app.services.stack_queries import StackQueryService
+from app.services.stack_list_queries import StackListQueries
 from app.services.stacks import StackService
 from app.services.swarm_stack_adopt import SwarmStackAdopter
 from app.services.swarm_stacks import SwarmStackQueries
@@ -74,6 +74,7 @@ _PROTECTED_ORDER: Final = ("stack", "container", "volume", "network", "service",
 class OnboardingChanged(ValidationFailed):
     """The plan no longer matches the one the caller confirmed; nothing was changed."""
 
+    category = Category.CONFLICT
     reason = "changed_since_review"
 
     def __init__(self) -> None:
@@ -111,7 +112,7 @@ class OnboardingService:
         stacks: StackService,
         swarm_stacks: SwarmStackAdopter,
         reader: StackHostReader,
-        stack_queries: StackQueryService,
+        stack_lists: StackListQueries,
         swarm_queries: SwarmStackQueries,
         scanner: BindingCandidateScanner,
         bindings: ImageBindingService,
@@ -129,7 +130,7 @@ class OnboardingService:
         self._stacks = stacks
         self._swarm_stacks = swarm_stacks
         self._reader = reader
-        self._stack_queries = stack_queries
+        self._stack_lists = stack_lists
         self._swarm_queries = swarm_queries
         self._scanner = scanner
         self._bindings = bindings
@@ -290,7 +291,7 @@ class OnboardingService:
         unknown = self._objects.swarm_unknown(environment_id)
         targets: list[StackTarget] = []
         protected: list[ProtectedObject] = []
-        projects, dismissed = await self._stack_queries.undismissed_unmanaged(actor, environment_id)
+        projects, dismissed = await self._stack_lists.undismissed_unmanaged(actor, environment_id)
         shared: list[HostListing | None] = []
 
         async def listing() -> HostListing | None:
@@ -365,7 +366,7 @@ class OnboardingService:
     async def _unmanaged(
         self, actor: Principal, environment_id: int, environment_type: str | None
     ) -> set[tuple[str, str]]:
-        projects, _ = await self._stack_queries.undismissed_unmanaged(actor, environment_id)
+        projects, _ = await self._stack_lists.undismissed_unmanaged(actor, environment_id)
         found = {("compose", project.name) for project in projects}
         if environment_type == "swarm":
             page = await self._swarm_queries.page(actor, environment_id, show_dismissed=False)

@@ -97,7 +97,7 @@ from app.services.stack_document import (
     swarm_stack_name,
 )
 from app.services.stack_file_views import secret_file_names
-from app.services.stack_queries import StackQueryService
+from app.services.stack_inputs import StackInputs
 from app.services.stack_run_lifecycle import (
     Detail,
     Pull,
@@ -302,7 +302,7 @@ class SwarmStackActions(SwarmStackFiles):
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
         planner: SwarmStackPlanner,
-        queries: StackQueryService,
+        inputs: StackInputs,
         stacks: StackRepository,
         environments: EnvironmentRepository,
         controls: ResourceControlService,
@@ -326,7 +326,7 @@ class SwarmStackActions(SwarmStackFiles):
         self._inspector = inspector
         self._hosts = inspector.hosts
         self._planner = planner
-        self._queries = queries
+        self._inputs = inputs
         self._stacks = stacks
         self._dismissals = StackDismissalRepository(db, clock)
         self._environments = environments
@@ -439,9 +439,9 @@ class SwarmStackActions(SwarmStackFiles):
             checked = _checked_name(name)
             audit.target_id = checked
             audit.detail["kind"] = "swarm"
-            await self._queries.ready()
+            await self._inputs.ready()
             environment = await self._hosts.environment(environment_id)
-            values = await self._queries.variable_set(None, variables)
+            values = await self._inputs.variable_set(None, variables)
             await audited_client(self._hosts, environment_id)
             holder = LockHolder(UserActor.of(actor), actor.username, "create")
             directories = self._runtime.files
@@ -579,7 +579,7 @@ class SwarmStackActions(SwarmStackFiles):
             environment = await self._hosts.environment(environment_id)
             audit.target_id = row.name
             audit.detail.update(kind="swarm", stack_id=row.id)
-            await self._queries.ready()
+            await self._inputs.ready()
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
             async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
                 row = await self._reread(environment_id, row.name)
@@ -590,7 +590,7 @@ class SwarmStackActions(SwarmStackFiles):
                     raise ChangedSinceReview
                 self._require_inputs(row, expected_inputs_digest)
                 text = row.compose_file if compose_text is None else compose_text
-                values = await self._queries.variable_set(row, variables)
+                values = await self._inputs.variable_set(row, variables)
                 report = await self._planner.validate(
                     actor,
                     environment_id,
@@ -936,7 +936,7 @@ class SwarmStackActions(SwarmStackFiles):
             )
             audit.target_id = row.name
             audit.detail.update(kind="swarm", stack_id=row.id, remove_orphans=remove_orphans)
-            await self._queries.ready()
+            await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             holder = LockHolder(actor_of(actor), holder_label(actor), operation)
             async with AsyncExitStack() as held:

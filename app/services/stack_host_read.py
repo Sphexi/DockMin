@@ -35,12 +35,9 @@ from app.services.stack_common import (
 )
 from app.services.stack_deploy import StackRejected, in_project
 from app.services.stack_document import ComposeDocumentRejected, swarm_stack_name
-from app.services.stack_queries import (
-    StackQueryService,
-    host_projects,
-    read_project_containers,
-    stack_key,
-)
+from app.services.stack_inputs import StackInputs
+from app.services.stack_name_checks import StackNameChecks
+from app.services.stack_projects import host_projects, read_project_containers, stack_key
 from app.services.stack_read_result import (
     HostReadResult,
     NeedsFile,
@@ -124,7 +121,8 @@ class StackHostReader:
         *,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        names: StackNameChecks,
+        inputs: StackInputs,
         planner: SwarmStackPlanner,
         locks: ObjectLockRegistry,
         activity: ActivityRecorder,
@@ -133,7 +131,8 @@ class StackHostReader:
     ) -> None:
         self._authoriser = authoriser
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._names = names
+        self._inputs = inputs
         self._planner = planner
         self._locks = locks
         self._activity = activity
@@ -195,7 +194,7 @@ class StackHostReader:
             client = await audited_client(self._hosts, environment_id)
             holder = LockHolder(UserActor.of(actor), actor.username, "read")
             async with hold_all(self._locks, [stack_key(environment_id, name)], holder):
-                await self._queries.require_adoptable(
+                await self._names.require_adoptable(
                     environment_id,
                     name,
                     client,
@@ -241,7 +240,7 @@ class StackHostReader:
         )
 
     async def _merge(self, name: str, texts: Sequence[str]) -> str:
-        cli = await self._queries.ready()
+        cli = await self._inputs.ready()
         return await cli.merged_config(name, texts)
 
     async def _generated(

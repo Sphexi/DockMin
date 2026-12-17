@@ -845,7 +845,7 @@ class TestNamesAcrossKinds:
         client = await rig.inspector.hosts.client(passed(ENV_A))
 
         with pytest.raises(StackNameInUse):
-            await rig.fresh().queries.require_free(ENV_A, "taken", client)
+            await rig.parts().names.require_free(ENV_A, "taken", client)
 
     async def test_a_failed_namespace_read_means_the_name_is_not_free(
         self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
@@ -856,7 +856,7 @@ class TestNamesAcrossKinds:
         client = await swarm_stack_rig.inspector.hosts.client(passed(ENV_A))
 
         with pytest.raises(EnvironmentUnavailable):
-            await swarm_stack_rig.fresh().queries.require_free(ENV_A, "anything", client)
+            await swarm_stack_rig.parts().names.require_free(ENV_A, "anything", client)
         assert await count(swarm_stack_rig, "stack") == 0
 
 

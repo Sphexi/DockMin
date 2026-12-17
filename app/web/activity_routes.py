@@ -727,7 +727,7 @@ async def _stack_link(request: Request, actor: Principal, environment_id: int, n
     kind: StackKind = "compose"
     async with app_stack_services(runtime_of(request)) as stacks:
         try:
-            managed = await stacks.queries.managed_names(
+            managed = await stacks.lists.managed_names(
                 actor, environment_id, q=name, limit=MAX_PAGE_SIZE
             )
         except ResourceNotFound:
@@ -760,7 +760,7 @@ async def _target_links(
         return links
     async with app_stack_services(runtime_of(request)) as services:
         for environment_id, named in stacks.items():
-            managed = await services.queries.managed_stacks(actor, environment_id, named.values())
+            managed = await services.lists.managed_stacks(actor, environment_id, named.values())
             for event_id, name in named.items():
                 if name in managed:
                     stored, kind = managed[name]

@@ -2,12 +2,15 @@
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.docker_engine.registry import EngineClientRegistry
+from app.services.automation_rule_panels import AutomationRulePanels
+from app.services.automation_rule_views import PanelRules
 from app.web.results import ResultStore
 from tests.auth_support import STANDARD_ID
 from tests.docker_engine.container_engine import ContainerEngine
@@ -34,6 +37,20 @@ def result_clock(started_app: FastAPI) -> Ticker:
     ticker = Ticker(start=0.0)
     started_app.state.runtime.results = ResultStore(clock=ticker)
     return ticker
+
+
+@pytest.fixture
+def panel_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The kind of object of every automation panel built."""
+    kinds: list[str] = []
+    build = AutomationRulePanels.for_object
+
+    async def counted(self: AutomationRulePanels, *args: Any, **kwargs: Any) -> PanelRules:
+        kinds.append(kwargs["kind"])
+        return await build(self, *args, **kwargs)
+
+    monkeypatch.setattr(AutomationRulePanels, "for_object", counted)
+    return kinds
 
 
 @pytest.fixture

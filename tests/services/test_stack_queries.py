@@ -27,6 +27,7 @@ from app.services.stack_collisions import (
 )
 from app.services.stack_deploy import StackNameInUse, StackRejected
 from app.services.stack_views import RestrictedOption
+from app.wiring.stacks import StackServices
 from tests.access_support import (
     ADMIN,
     ENV_A,
@@ -99,16 +100,16 @@ async def seed_listed_stacks(rig: Rig) -> None:
     await control(rig.access, stack_key("gamma"), level="read", users=(MEMBER.user_id,))
 
 
-async def refusals(queries: Any, name: str) -> list[ResourceNotFound]:
+async def refusals(services: StackServices, name: str) -> list[ResourceNotFound]:
     """Ask the standard user PEER for every stack read of `name` and collect each refusal."""
     caught: list[ResourceNotFound] = []
     for call in (
-        queries.detail(PEER, ENV_A, name),
-        queries.edit_context(PEER, ENV_A, name),
-        queries.git_source(PEER, ENV_A, name),
-        queries.redeploy_confirmation(PEER, ENV_A, name),
-        queries.remove_confirmation(PEER, ENV_A, name),
-        queries.busy(PEER, ENV_A, name),
+        services.details.detail(PEER, ENV_A, name),
+        services.details.edit_context(PEER, ENV_A, name),
+        services.details.git_source(PEER, ENV_A, name),
+        services.confirmations.redeploy_confirmation(PEER, ENV_A, name),
+        services.confirmations.remove_confirmation(PEER, ENV_A, name),
+        services.gate.busy(PEER, ENV_A, name),
     ):
         with pytest.raises(ResourceNotFound) as raised:
             await call
@@ -123,13 +124,13 @@ async def test_the_list_shows_each_role_only_the_stacks_it_may_see_and_pages_by_
     await seed_listed_stacks(rig)
     project_box(rig.host, 1, "Ext")
 
-    admin = await rig.fresh().queries.page(ADMIN, ENV_A)
-    standard = await rig.fresh().queries.page(STANDARD, ENV_A)
-    member = await rig.fresh().queries.page(MEMBER, ENV_A)
-    peer = await rig.fresh().queries.page(PEER, ENV_A)
-    first = await rig.fresh().queries.page(ADMIN, ENV_A, limit=PAGE_OF_TWO)
-    rest = await rig.fresh().queries.page(ADMIN, ENV_A, limit=PAGE_OF_TWO, cursor=first.next_cursor)
-    found = await rig.fresh().queries.page(ADMIN, ENV_A, q="ET")
+    admin = await rig.fresh().lists.page(ADMIN, ENV_A)
+    standard = await rig.fresh().lists.page(STANDARD, ENV_A)
+    member = await rig.fresh().lists.page(MEMBER, ENV_A)
+    peer = await rig.fresh().lists.page(PEER, ENV_A)
+    first = await rig.fresh().lists.page(ADMIN, ENV_A, limit=PAGE_OF_TWO)
+    rest = await rig.fresh().lists.page(ADMIN, ENV_A, limit=PAGE_OF_TWO, cursor=first.next_cursor)
+    found = await rig.fresh().lists.page(ADMIN, ENV_A, q="ET")
 
     assert [r.name for r in admin.items] == ["alpha", "beta", "gamma"]
     assert [r.name for r in standard.items] == ["alpha"]
@@ -153,12 +154,12 @@ async def test_a_bad_page_request_is_refused_and_the_unmanaged_read_can_be_skipp
     project_box(rig.host, 1, "Ext")
     before = len(rig.host.requests)
 
-    skipped = await rig.fresh().queries.page(ADMIN, ENV_A, include_unmanaged=False)
+    skipped = await rig.fresh().lists.page(ADMIN, ENV_A, include_unmanaged=False)
 
     assert skipped.unmanaged == () and not skipped.unmanaged_unavailable
     assert len(rig.host.requests) == before
     with pytest.raises(ValidationFailed):
-        await rig.fresh().queries.page(ADMIN, ENV_A, cursor=BAD_CURSOR)
+        await rig.fresh().lists.page(ADMIN, ENV_A, cursor=BAD_CURSOR)
 
 
 async def recorded_running(rig: Rig, name: str) -> None:
@@ -180,9 +181,9 @@ async def test_the_list_and_the_detail_show_the_status_the_hosts_containers_show
     project_box(rig.host, 3, "half", "web")
     project_box(rig.host, 4, "half", "worker", state="exited")
 
-    admin = await rig.fresh().queries.page(ADMIN, ENV_A)
-    recorded = await rig.fresh().queries.page(ADMIN, ENV_A, include_unmanaged=False, live=False)
-    detail = await rig.fresh().queries.detail(ADMIN, ENV_A, "halted")
+    admin = await rig.fresh().lists.page(ADMIN, ENV_A)
+    recorded = await rig.fresh().lists.page(ADMIN, ENV_A, include_unmanaged=False, live=False)
+    detail = await rig.fresh().details.detail(ADMIN, ENV_A, "halted")
 
     assert {r.name: r.shown_status for r in admin.items} == {
         "fresh": "unknown",
@@ -205,8 +206,8 @@ async def test_a_list_whose_host_cannot_be_read_shows_the_recorded_status(
     project_box(rig.host, 1, "halted", "web", state="exited")
     rig.host.listing_status = ENGINE_ERROR_STATUS
 
-    admin = await rig.fresh().queries.page(ADMIN, ENV_A)
-    member = await rig.fresh().queries.page(MEMBER, ENV_A)
+    admin = await rig.fresh().lists.page(ADMIN, ENV_A)
+    member = await rig.fresh().lists.page(MEMBER, ENV_A)
 
     assert [r.shown_status for r in admin.items] == ["active"]
     assert [r.shown_status for r in member.items] == ["active"]
@@ -218,11 +219,11 @@ async def test_a_missing_stack_and_a_stack_the_caller_may_not_see_are_indistingu
 ) -> None:
     rig = stack_rig
     await seed_listed_stacks(rig)
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
-    hidden = await refusals(queries, "alpha")
-    absent = await refusals(queries, "missing")
-    malformed = await refusals(queries, "Alpha")
+    hidden = await refusals(services, "alpha")
+    absent = await refusals(services, "missing")
+    malformed = await refusals(services, "Alpha")
 
     assert [str(e) for e in hidden] == [str(e) for e in absent] == [str(e) for e in malformed]
 
@@ -259,9 +260,9 @@ async def test_a_detail_lists_services_and_visible_containers_and_counts_the_hid
         administrators_only=True,
     )
 
-    owner = await rig.fresh().queries.detail(STANDARD, ENV_A, SHOP)
-    reader = await rig.fresh().queries.detail(MEMBER, ENV_A, SHOP)
-    admin = await rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    owner = await rig.fresh().details.detail(STANDARD, ENV_A, SHOP)
+    reader = await rig.fresh().details.detail(MEMBER, ENV_A, SHOP)
+    admin = await rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
 
     def services(detail: Any) -> dict[str, tuple[bool, int, int]]:
         return {s.name: (s.declared, len(s.containers), s.hidden) for s in detail.services}
@@ -302,7 +303,7 @@ async def test_a_detail_whose_health_reads_fail_lists_its_containers_without_hea
     box = project_box(rig.host, 1, SHOP, "web", health="healthy")
     rig.host.health_listing_status = 500
 
-    detail = await rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    detail = await rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
 
     assert [(c.name, c.health) for s in detail.services for c in s.containers] == [(box.name, None)]
     assert detail.containers_available
@@ -320,13 +321,13 @@ async def test_a_read_holder_cannot_open_the_editor_or_the_access_panel_but_an_a
         expected_digest=await digest_of(rig.access, stack_key(SHOP)),
     )
 
-    panel = await rig.fresh().queries.access_panel(ADMIN, ENV_A, SHOP)
-    editable = await rig.fresh().queries.edit_context(ADMIN, ENV_A, SHOP)
-    reader = await rig.fresh().queries.detail(MEMBER, ENV_A, SHOP)
+    panel = await rig.fresh().details.access_panel(ADMIN, ENV_A, SHOP)
+    editable = await rig.fresh().details.edit_context(ADMIN, ENV_A, SHOP)
+    reader = await rig.fresh().details.detail(MEMBER, ENV_A, SHOP)
     with pytest.raises(PermissionDenied):
-        await rig.fresh().queries.access_panel(MEMBER, ENV_A, SHOP)
+        await rig.fresh().details.access_panel(MEMBER, ENV_A, SHOP)
     with pytest.raises(PermissionDenied):
-        await rig.fresh().queries.edit_context(MEMBER, ENV_A, SHOP)
+        await rig.fresh().details.edit_context(MEMBER, ENV_A, SHOP)
 
     assert panel.key == stack_key(SHOP) and panel.control is not None
     assert panel.control.user_ids == (MEMBER.user_id,)
@@ -345,9 +346,9 @@ async def test_an_externally_created_project_is_listed_as_unmanaged_and_can_be_a
     project_box(rig.host, 4, "has space")
     rig.host.add_network("netonly_default", 0x77, Labels={PROJECT_LABEL: "NetOnly"})
 
-    listed = await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
-    context = await rig.fresh().queries.adopt_context(ADMIN, ENV_A, "EXT")
-    page = await rig.fresh().queries.page(ADMIN, ENV_A)
+    listed = await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
+    context = await rig.fresh().lists.adopt_context(ADMIN, ENV_A, "EXT")
+    page = await rig.fresh().lists.page(ADMIN, ENV_A)
 
     by_name = {p.name: p for p in listed}
     assert sorted(by_name) == ["ext", "has space", "netonly"]
@@ -359,11 +360,11 @@ async def test_an_externally_created_project_is_listed_as_unmanaged_and_can_be_a
     assert context == ext
     assert page.unmanaged == listed
     with pytest.raises(PermissionDenied):
-        await rig.fresh().queries.unmanaged(STANDARD, ENV_A)
+        await rig.fresh().lists.unmanaged(STANDARD, ENV_A)
     with pytest.raises(PermissionDenied):
-        await rig.fresh().queries.adopt_context(STANDARD, ENV_A, "ext")
+        await rig.fresh().lists.adopt_context(STANDARD, ENV_A, "ext")
     with pytest.raises(ResourceNotFound):
-        await rig.fresh().queries.adopt_context(ADMIN, ENV_A, "nothere")
+        await rig.fresh().lists.adopt_context(ADMIN, ENV_A, "nothere")
 
 
 async def test_the_unmanaged_list_and_the_name_check_agree_on_a_project_that_differs_in_case(
@@ -372,13 +373,13 @@ async def test_the_unmanaged_list_and_the_name_check_agree_on_a_project_that_dif
     rig = stack_rig
     project_box(rig.host, 1, "Ext")
 
-    listed = await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
+    listed = await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
     with pytest.raises(StackNameInUse):
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             ADMIN, ENV_A, name="ext", compose_text=TWO_SERVICES, variables=None
         )
     await seed_stack_row(rig, ENV_A, "ext", TWO_SERVICES)
-    after = await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
+    after = await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
 
     assert [p.name for p in listed] == ["ext"]
     assert after == ()
@@ -392,7 +393,7 @@ async def test_the_unmanaged_list_fails_as_unavailable_when_the_host_cannot_list
     rig.host.listing_status = ENGINE_ERROR_STATUS
 
     with pytest.raises(EnvironmentUnavailable) as unavailable:
-        await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
+        await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
 
     assert type(unavailable.value) is EnvironmentUnavailable
     assert unavailable.value.kind == "engine"
@@ -405,14 +406,14 @@ async def test_the_environment_gate_and_the_busy_view_follow_the_callers_standin
     await seed_stack_row(rig, ENV_A, SHOP, TWO_SERVICES, owner_user_id=STANDARD.user_id)
     await EnvironmentAccessRepository(rig.db).remove_user("environment", ENV_A, LEADER.user_id)
     holder = LockHolder(UserActor.of(ADMIN), ADMIN.username, "redeploy")
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
-    await queries.require_environment(STANDARD, ENV_A)
-    idle = await queries.busy(STANDARD, ENV_A, SHOP)
+    await services.gate.require_environment(STANDARD, ENV_A)
+    idle = await services.gate.busy(STANDARD, ENV_A, SHOP)
     async with rig.engine.locks.hold(ObjectKey(ENV_A, "stack", SHOP), holder):
         rig.clock.advance(timedelta(seconds=5))
-        as_owner = await queries.busy(STANDARD, ENV_A, SHOP)
-        as_admin = await queries.busy(ADMIN, ENV_A, SHOP)
+        as_owner = await services.gate.busy(STANDARD, ENV_A, SHOP)
+        as_admin = await services.gate.busy(ADMIN, ENV_A, SHOP)
 
     assert idle is None
     assert (present(as_owner).holder, present(as_owner).held_by_you, present(as_owner).action) == (
@@ -422,11 +423,11 @@ async def test_the_environment_gate_and_the_busy_view_follow_the_callers_standin
     )
     assert (present(as_admin).holder, present(as_admin).held_by_you) == (ADMIN.username, True)
     with pytest.raises(ResourceNotFound):
-        await queries.require_environment(ADMIN, MISSING_ENVIRONMENT)
+        await services.gate.require_environment(ADMIN, MISSING_ENVIRONMENT)
     with pytest.raises(ResourceNotFound):
-        await queries.require_environment(LEADER, ENV_A)
+        await services.gate.require_environment(LEADER, ENV_A)
     with pytest.raises(ResourceNotFound):
-        await queries.page(LEADER, ENV_A)
+        await services.lists.page(LEADER, ENV_A)
 
 
 async def test_a_report_for_an_administrator_names_each_restricted_option_by_a_phrase(
@@ -434,7 +435,7 @@ async def test_a_report_for_an_administrator_names_each_restricted_option_by_a_p
 ) -> None:
     rig = stack_rig
 
-    report = await rig.fresh().queries.validate(
+    report = await rig.fresh().candidates.validate(
         ADMIN, ENV_B, name=SHOP, compose_text=RESTRICTED_BY_ADMIN, variables=None
     )
 
@@ -457,7 +458,7 @@ async def test_validating_a_change_to_a_stack_runs_in_a_throwaway_directory_and_
     directory = rig.compose.files.base / token
     runs_before = len(record.read_text().splitlines())
 
-    await rig.fresh().queries.validate(
+    await rig.fresh().candidates.validate(
         ADMIN, ENV_B, name=SHOP, compose_text=text + "# edit\n", variables=None, existing=True
     )
 
@@ -473,15 +474,15 @@ async def test_validating_a_new_stack_stores_nothing_and_a_refused_file_is_rejec
 ) -> None:
     rig = stack_rig
 
-    await rig.fresh().queries.validate(
+    await rig.fresh().candidates.validate(
         ADMIN, ENV_B, name=SHOP, compose_text=compose_doc(), variables=None
     )
     with pytest.raises(StackRejected) as refused:
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             ADMIN, ENV_B, name="Not A Name", compose_text=compose_doc(), variables=None
         )
     with pytest.raises(StackRejected) as variable:
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             ADMIN,
             ENV_B,
             name=SHOP,
@@ -540,7 +541,7 @@ def mapping(port: int, host_ip: str | None = None) -> dict[str, Any]:
 async def collision_check(
     rig: Rig, text: str, *, who: Any = ADMIN, name: str = SHOP, existing: bool = True
 ) -> Any:
-    return await rig.fresh().queries.validate(
+    return await rig.fresh().candidates.validate(
         who,
         ENV_A,
         name=name,
@@ -566,7 +567,7 @@ async def test_a_container_name_held_outside_the_project_refuses_and_the_project
         await collision_check(
             rig, file_of(web={"container_name": FIXED}), name="other", existing=False
         )
-    unchecked = await rig.fresh().queries.validate(
+    unchecked = await rig.fresh().candidates.validate(
         ADMIN,
         ENV_A,
         name=SHOP,
@@ -706,11 +707,11 @@ async def test_the_redeploy_confirmation_lists_what_running_holders_hold_and_war
     )
     await seed_stack_row(rig, ENV_A, BROKEN_STORED, file_of(web={}) + "x-fake:\n  config: fail\n")
 
-    checked = await rig.fresh().queries.redeploy_confirmation(
+    checked = await rig.fresh().confirmations.redeploy_confirmation(
         ADMIN, ENV_A, SHOP, check_collisions=True
     )
-    unchecked = await rig.fresh().queries.redeploy_confirmation(ADMIN, ENV_A, SHOP)
-    unreadable = await rig.fresh().queries.redeploy_confirmation(
+    unchecked = await rig.fresh().confirmations.redeploy_confirmation(ADMIN, ENV_A, SHOP)
+    unreadable = await rig.fresh().confirmations.redeploy_confirmation(
         ADMIN, ENV_A, BROKEN_STORED, check_collisions=True
     )
 

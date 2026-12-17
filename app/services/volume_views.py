@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Final, Literal, Protocol
 
 from app.auth.errors import (
+    Category,
     ProductError,
     ValidationFailed,
 )
@@ -101,12 +102,16 @@ type VolumeBatchStatus = Literal[
 class VolumeGone(ProductError):
     """The volume vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self) -> None:
         super().__init__("The volume no longer exists.")
 
 
 class VolumeInUse(ProductError):
     """Containers use the volume; the message and count are the product's own."""
+
+    category = Category.CONFLICT
 
     def __init__(self, containers: int) -> None:
         super().__init__("The volume is used by one or more containers.")
@@ -119,6 +124,8 @@ class VolumeRefused(ProductError):
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
 
+    category = Category.REFUSED
+
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__("Docker refused this volume configuration.")
         self.engine_detail = engine_detail
@@ -127,12 +134,16 @@ class VolumeRefused(ProductError):
 class VolumeChangedSinceReview(ValidationFailed):
     """The volume is no longer the one the caller reviewed; nothing was changed."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__({"volume": CHANGED_SINCE_REVIEW})
 
 
 class VolumeNameInUse(ValidationFailed):
     """A volume with the requested name already exists."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"name": "A volume with this name already exists."})
@@ -158,6 +169,8 @@ class ForceRefused(ProductError):
     `running` are the listed containers that must be stopped first, `unwritable` counts the
     containers the caller may not change, and `too_many` is set past the per-run limit.
     """
+
+    category = Category.CONFLICT
 
     def __init__(
         self, running: tuple[ForceContainer, ...], unwritable: int, *, too_many: bool = False

@@ -14,9 +14,8 @@ from app.services.stack_dismissals import MAX_DISMISSED_OBJECTS, NotLeftoversOnl
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import DigestField, Failure, redirect, route, unavailable_page
-from app.web.stack_routes import UNAVAILABLE as COMPOSE_UNAVAILABLE
+from app.web.problems import HOST_FAILURES
 from app.web.stack_routes import list_response as compose_list_response
-from app.web.swarm_routes import UNAVAILABLE as SWARM_UNAVAILABLE
 from app.web.swarm_routes import swarm_path, swarm_router
 from app.web.swarm_stack_routes import list_response as swarm_list_response
 from app.wiring.providers.hosts import Environments, StackDismissals, Stacks, Swarm
@@ -100,7 +99,7 @@ async def dismiss_unmanaged(
     _administrators_only(actor)
     try:
         await dismissals.dismiss(actor, environment_id, "compose", project, expected_objects)
-    except COMPOSE_UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Dismiss entry",
@@ -164,7 +163,7 @@ async def dismiss_unmanaged_namespace(
     list_href = swarm_path(request, "stack_list", environment_id=environment_id)
     try:
         await dismissals.dismiss(actor, environment_id, "swarm", namespace, expected_objects)
-    except SWARM_UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Dismiss entry",

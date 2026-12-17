@@ -9,22 +9,21 @@ from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import (
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    SelfProtected,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.container_actions import ContainerGone, ContainerStateConflict, EngineRefused
-from app.services.containers import ContainerListTooLarge
+from app.services.container_actions import ContainerStateConflict
 from app.services.environments import EnvironmentSummary
-from app.services.host_objects import (
-    DEFAULT_PAGE_SIZE,
-    MAX_PRUNE,
-    USAGE_FILTERS,
-    NetworkListTooLarge,
-    ServiceListTooLarge,
-)
+from app.services.host_objects import DEFAULT_PAGE_SIZE, MAX_PRUNE, USAGE_FILTERS
 from app.services.network_addressing import OFFERED_DRIVERS, STANDARD_OPTIONS, PluginDrivers
-from app.services.network_attachments import AttachInvalid, AttachRefused, DetachRefused
+from app.services.network_attachments import AttachInvalid
 from app.services.networks import (
     DRIVER_FILTERS,
     KIND_FILTERS,
@@ -40,8 +39,6 @@ from app.services.networks import (
     NetworkRefused,
     NetworkRow,
 )
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
-from app.services.object_locks import ObjectBusy
 from app.web.flash import Flash, FlashLevel
 from app.web.identifiers import PathId
 from app.web.object_pages import (
@@ -53,7 +50,6 @@ from app.web.object_pages import (
     ROW_KINDS,
     AccessData,
     DigestField,
-    Failure,
     Field,
     Filter,
     Region,
@@ -62,7 +58,7 @@ from app.web.object_pages import (
     apply_access,
     bind_digest,
     blank_to_none,
-    busy_message,
+    failure_of,
     fragment_response,
     page_response,
     problem_page,
@@ -77,7 +73,7 @@ from app.web.object_pages import (
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, Titles, unreachable_copy
 from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
@@ -160,60 +156,15 @@ NetworkId = Annotated[str, Depends(_canonical_network_id)]
 ContainerId = Annotated[str, Depends(_canonical_container_id)]
 
 
-def _failure_of(error: Exception, networks: NetworkServices, actor: Principal) -> Failure:
-    """Map an error a network action can raise to the notice the caller is shown."""
-    if isinstance(error, ObjectBusy):
-        busy = networks.actions.describe_busy(error, actor)
-        return Failure(409, "This object is busy", busy_message(busy, "it"))
-    if isinstance(error, NetworkChangedSinceReview | NetworkNameInUse):
-        return Failure(409, "The network changed", "; ".join(error.fields.values()))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, NetworkInUse):
-        return Failure(409, "The network is in use", str(error))
-    if isinstance(error, NetworkPredefined):
-        return Failure(409, "The network cannot be removed", str(error))
-    if isinstance(error, SelfProtected):
-        return Failure(409, "This container is protected", str(error))
-    if isinstance(error, ContainerStateConflict):
-        return Failure(409, "The container cannot do that now", str(error))
-    if isinstance(error, NetworkGone):
-        return Failure(404, "The network no longer exists", str(error))
-    if isinstance(error, ContainerGone):
-        return Failure(404, "The container no longer exists", str(error))
-    if isinstance(error, NetworkRefused | AttachRefused | DetachRefused | EngineRefused):
-        return Failure(
-            502, "Docker refused the action", str(error), administrator_detail(error, actor)
-        )
-    return Failure(503, *unreachable_copy(error))
-
-
-ACTION_ERRORS: Final = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    NetworkInUse,
-    NetworkPredefined,
-    ContainerStateConflict,
-    NetworkGone,
-    ContainerGone,
-    NetworkRefused,
-    AttachRefused,
-    DetachRefused,
-    EngineRefused,
-    EnvironmentUnavailable,
-    NetworkListTooLarge,
-    ContainerListTooLarge,
-    ServiceListTooLarge,
-    ObjectTooLarge,
-)
-UNAVAILABLE: Final = (
-    EnvironmentUnavailable,
-    NetworkListTooLarge,
-    ContainerListTooLarge,
-    ServiceListTooLarge,
-    ObjectTooLarge,
-)
+TITLES: Final[Titles] = {
+    ContainerStateConflict: "The container cannot do that now",
+    NetworkChangedSinceReview: "The network changed",
+    NetworkGone: "The network no longer exists",
+    NetworkInUse: "The network is in use",
+    NetworkNameInUse: "The network changed",
+    NetworkPredefined: "The network cannot be removed",
+    SelfProtected: "This container is protected",
+}
 
 
 def _list_path(request: Request, environment_id: int) -> str:
@@ -296,7 +247,7 @@ async def list_networks(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         rows = list(result.page.items)
@@ -522,7 +473,7 @@ async def create_network(
                 administrator_detail(refused, actor),
             ),
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _form_page(
             request,
             environment,
@@ -552,7 +503,7 @@ async def prune_form(
     environment = (await environments.environments.get(actor, environment_id)).summary
     try:
         plan = await networks.queries.prune_plan(actor, environment_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Prune networks",
@@ -600,11 +551,11 @@ async def run_prune(
         result = await networks.actions.run_prune(
             actor, environment_id, _prune_targets(target or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Prune networks",
-            failure=_failure_of(error, networks, actor),
+            failure=failure_of(error, actor, TITLES, networks.actions.describe_busy),
             back_href=_list_path(request, environment_id),
             back_label="Back to networks",
             review_href=route(request, "environment_network_prune", environment_id=environment_id),
@@ -643,7 +594,7 @@ async def _detail_response(
             if not detail.can_manage_access:
                 raise PermissionDenied("administrator role required")
             panel = await networks.queries.access_panel(actor, environment_id, network_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Network",
@@ -711,7 +662,7 @@ async def remove_confirm(
     detail_href = _detail_path(request, environment_id, network_id)
     try:
         impact = await networks.queries.remove_impact(actor, environment_id, network_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Remove network", unavailable, detail_href, "Back", region=None
         )
@@ -760,11 +711,11 @@ async def run_remove(
             expected_name=expected_name,
             expected_in_use=in_use,
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Remove network",
-            failure=_failure_of(error, networks, actor),
+            failure=failure_of(error, actor, TITLES, networks.actions.describe_busy),
             back_href=detail_href,
             back_label="Back to the network",
             review_href=route(
@@ -797,7 +748,7 @@ async def save_access(
     """Create or replace the resource control over one network; administrators only."""
     try:
         panel = await networks.queries.access_panel(actor, environment_id, network_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await apply_access(actor, access.controls, networks.queries, panel, data)
     if refusal is not None:
@@ -836,7 +787,7 @@ async def delete_access(
     """Remove the resource control over one network; administrators only."""
     try:
         panel = await networks.queries.access_panel(actor, environment_id, network_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await remove_access(actor, access.controls, panel, expected_digest)
     if refusal is not None:
@@ -892,7 +843,7 @@ async def _connect_response(
         offer: AttachOffer = await networks.queries.attach_offer(
             actor, environment_id, container_id
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Attach to a network", unavailable, back_href, "Back", region=None
         )
@@ -963,8 +914,8 @@ async def run_connect(
         return await _connect_response(
             request, networks, actor, environment_id, container_id, values, invalid.fields, 400
         )
-    except ACTION_ERRORS as error:
-        failure = _failure_of(error, networks, actor)
+    except ProductError as error:
+        failure = failure_of(error, actor, TITLES, networks.actions.describe_busy)
         return await _connect_response(
             request,
             networks,
@@ -1010,7 +961,7 @@ async def disconnect_confirm(
         impact = await networks.attachments.disconnect_impact(
             actor, environment_id, container_id, network_id
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         if is_htmx_request(request):
             return fragment_response(
                 request,
@@ -1049,8 +1000,8 @@ async def run_disconnect(
         outcome = await networks.attachments.disconnect(
             actor, environment_id, container_id, network_id
         )
-    except ACTION_ERRORS as error:
-        failure = _failure_of(error, networks, actor)
+    except ProductError as error:
+        failure = failure_of(error, actor, TITLES, networks.actions.describe_busy)
         review_href = route(
             request,
             "environment_container_network_disconnect",

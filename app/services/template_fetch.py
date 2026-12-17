@@ -10,7 +10,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 import httpx
 
 from app import netpolicy
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.net_transport import policy_transport
 from app.registry_client.tls import system_trust_context
 
@@ -42,6 +42,8 @@ GENERIC_FAILURE_TEXT: Final = "The catalogue could not be refreshed."
 
 class CatalogueFetchError(ProductError):
     """A refresh that failed; `code` is a product code and the message quotes no remote text."""
+
+    category = Category.REFUSED
 
     def __init__(self, code: str) -> None:
         super().__init__(FAILURE_TEXT.get(code, GENERIC_FAILURE_TEXT))

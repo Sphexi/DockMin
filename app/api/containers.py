@@ -1,6 +1,6 @@
 """JSON routes for containers, authenticated by bearer token only."""
 
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine
 from dataclasses import asdict
 from datetime import datetime
 from http import HTTPStatus
@@ -24,28 +24,15 @@ from app.api.openapi_metadata import (
     operation,
 )
 from app.auth.dependencies import require_token_user
-from app.auth.errors import (
-    NotFound,
-    ProductError,
-    ResourceNotFound,
-    SelfProtected,
-    ValidationFailed,
-)
+from app.auth.errors import NotFound, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.container_actions import (
-    ActionOutcome,
-    BusyView,
-    ContainerGone,
-    ContainerStateConflict,
-    EngineRefused,
-)
+from app.services.container_actions import ActionOutcome, BusyView
 from app.services.container_joiners import JoinerReport
 from app.services.container_provisioning import (
     NameChanged,
     NotRecreatable,
-    PullFailed,
     RecreateFailed,
     SubmissionRejected,
 )
@@ -64,12 +51,11 @@ from app.services.containers import (
     MAX_STACK_FILTER,
     ContainerDetail,
     ContainerFilters,
-    ContainerListTooLarge,
     ContainerRow,
     PortView,
 )
 from app.services.image_bindings import RebindRefused
-from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable, ObjectTooLarge
+from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable
 from app.services.object_locks import ObjectBusy
 from app.services.pull_credentials import (
     CredentialChoice,
@@ -97,18 +83,8 @@ def _rejection(error: ValidationFailed) -> JSONResponse:
     return _problem(HTTPStatus.BAD_REQUEST, HTTPStatus.BAD_REQUEST.phrase, fields=fields)
 
 
-_STATUS_OF: Mapping[type[ProductError], HTTPStatus] = {
-    EnvironmentUnavailable: HTTPStatus.SERVICE_UNAVAILABLE,
-    ContainerListTooLarge: HTTPStatus.SERVICE_UNAVAILABLE,
-    ContainerTooLarge: HTTPStatus.SERVICE_UNAVAILABLE,
-    ContainerStateConflict: HTTPStatus.CONFLICT,
-    ContainerGone: HTTPStatus.NOT_FOUND,
-    EngineRefused: HTTPStatus.BAD_GATEWAY,
-}
-
-
 class ContainerRoute(APIRoute):
-    """Answers the product errors the container services raise, which have no global handler."""
+    """Answers the query errors the container services raise."""
 
     def get_route_handler(self) -> Handler:
         handle = super().get_route_handler()
@@ -118,16 +94,6 @@ class ContainerRoute(APIRoute):
                 return await handle(request)
             except ValidationFailed as error:
                 return _rejection(error)
-            except SelfProtected as error:
-                return _problem(HTTPStatus.CONFLICT, str(error), reason=error.reason)
-            except ProductError as error:
-                status = next(
-                    (status for kind, status in _STATUS_OF.items() if isinstance(error, kind)),
-                    None,
-                )
-                if status is None:
-                    raise
-                return _problem(status, str(error))
 
         return guarded
 
@@ -856,10 +822,7 @@ async def recreate_container(
     except NotRecreatable as error:
         return _problem(HTTPStatus.CONFLICT, str(error), blockers=list(error.blockers))
     except RecreateFailed as error:
-        status = HTTPStatus.SERVICE_UNAVAILABLE if error.outcome_unknown else HTTPStatus.BAD_GATEWAY
-        return _problem(status, str(error))
-    except PullFailed as error:
-        return _problem(HTTPStatus.BAD_GATEWAY, str(error))
-    except ObjectTooLarge as error:
+        if not error.outcome_unknown:
+            raise
         return _problem(HTTPStatus.SERVICE_UNAVAILABLE, str(error))
     return _recreate_model(outcome, followed)

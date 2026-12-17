@@ -7,12 +7,28 @@ An error response is a rendered fragment or a rendered page, never a bare status
 | Request | Response body |
 |---|---|
 | Path under `/api` | JSON `{"error": {"status", "message", "fields"?}}`. `message` is the `HTTPStatus` phrase |
-| HTMX request | The `error_state` partial with `title`, `message` and `request_id`, at the error status |
+| HTMX request | The `error_state` partial with `title`, `message` and `request_id`, at the error status, with `HX-Reswap: none` |
 | Anything else | `error.html` with `status_code`, `title`, `message`, `request_id`, `back_href` (the start page) and `back_label` (`Return to the start page`), at the error status |
 
-- HTMX discards the body of an error response by default. `app.js` reverses that for responses that are `text/html` with a non-empty body, so the fragment swaps into the target the user is looking at. A failure with no fragment (a transport error, a timeout, a non-HTML error body) raises a toast.
+- HTMX discards the body of an error response by default. `app.js` swaps in an error fragment that carries the id of its region, or that targets a region with `innerHTML`. Every other failure leaves the region as it is ([Failed requests](#failed-requests)).
 - `problem_page` follows the same rule: a full page for a navigation, the `error_state` partial alone for an HTMX request, with a retry link for conflict, bad gateway and unavailable answers when the page has somewhere to retry. It fills an empty title or message from `error_copy`.
 - Validation errors return the field location and message only. Submitted input is never echoed back.
+
+### Failed requests
+
+A region keeps its id, its polling attributes and its controls when a request for it fails, so the same control works again.
+
+| Failure | Shown as |
+|---|---|
+| HTML error with `HX-Reswap: none`, or without the id of an `outerHTML` region | The error panel before the region, outside any table, list or paragraph. In an open dialog, above its buttons |
+| Any failure of a request the user did not ask for: a poll, a `load` or `from:body` trigger, a name suggestion | One `role="status"` line before the region: `Not updated.` and the reason, with `Trying again.` for a poll, or `Refreshing has stopped. Reload the page.` |
+| No HTML body, no connection or a timeout | A notification |
+| The target is not in the page (`htmx:targetError`) | A notification that asks for a reload |
+| Restart and update pages | Nothing; the server is expected to be away |
+
+- The notice goes when a later request for the region succeeds.
+- A poll never replaces its region with an error, whatever the fragment carries. After `403`, `404` or `410` it stops for that element; after any other failure it keeps trying. The restart and update pages keep trying after any answer.
+- A notification replaces one that has the same text.
 
 ### Retry region
 
@@ -38,6 +54,8 @@ Regions in use: the tabs element of each detail page (`<kind>-tabs`; `outerHTML`
 |---|---|---|
 | 400 | The request could not be read | Reload the page and try again. |
 | 403 | Your role does not allow this | Ask an administrator if you need it. |
+| 403, CSRF token | This page is out of date | Nothing was changed. Reload the page and try again. |
+| 403, CSRF origin | This address is not accepted | Nothing was changed. The address your browser used does not match the one dockmin expects. Ask an administrator to check the reverse proxy and the trusted origins. |
 | 404 | Not found | It does not exist, or you do not have access to it. Check the address, or go back to the list. |
 | 405 | Not available here | Use the page's own controls. |
 | 408 | The request took too long | Try again. |
@@ -51,7 +69,38 @@ Regions in use: the tabs element of each detail page (`<kind>-tabs`; `outerHTML`
 
 - A status not in the table uses its `HTTPStatus` phrase as the title and the 500 message.
 - `unreachable_copy(error)` is the copy for a host that cannot be reached or read. For an `EnvironmentUnavailable` the title is `The environment is not reachable` and the message is the error's text followed by `Check that the Docker host is running and reachable, then try again.` Any other error uses the 503 title and its own message.
-- An object the caller cannot see answers the 404 copy, identical to a missing object's apart from the reference id. 403 is a role refusal on a page whose existence is not secret.
+- An object the caller cannot see answers the 404 copy, identical to a missing object's apart from the reference id. 403 is a role refusal on a page whose existence is not secret, or a CSRF refusal.
+- The full page of a stale token (`STALE_FORM`) asks the user to go back, and says that typed text may have to be entered again: form pages are sent with `Cache-Control: no-store`, so the browser loads them anew.
+
+## Product errors
+
+An error a service raises on purpose extends `ProductError` in [`app/auth/errors.py`](https://github.com/Sphexi/DockMin/blob/main/app/auth/errors.py) and declares a `category`. `answer_of` in [`app/web/problems.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/problems.py) turns the category into a status, a title and a text.
+
+| Category | Status | Title unless one is given | Text |
+|---|---|---|---|
+| `INVALID` | 400 | Check the request | The field messages |
+| `DENIED` | 403 | From the error copy | From the error copy, never the error's own |
+| `MISSING` | 404 | From the error copy | From the error copy, never the error's own |
+| `CONFLICT` | 409 | From the error copy | The error's own |
+| `PROTECTED` | 409 | Protected | The error's own |
+| `GONE` | 404 | It no longer exists | The error's own |
+| `REFUSED` | 502 | Docker refused the action | The error's own |
+| `UNAVAILABLE` | 503 | From the error copy, or `The environment is not reachable` | The error's own |
+| `LIMITED` | 429 | From the error copy | The error's own |
+| None | 500 | From the error copy | From the error copy; the error is logged with its traceback |
+
+- A category shows the error's text to the caller. The text is written by the product and never quotes Docker, a registry or a remote server.
+- A subclass inherits the category of its base. A new error needs no change in a route. An error that never reaches a route has no category and is named in `tests/test_error_categories.py`.
+- The application answers an error no route handles: the error page, a fragment that leaves its region in place, or JSON. JSON carries the error's text as `message`; a denied or missing one carries the `HTTPStatus` phrase.
+
+A route handles an error only to show it differently:
+
+| Need | Use |
+|---|---|
+| Titles of one page or action | A `TITLES` table from error class to title, passed to `failure_of` in [`app/web/object_pages.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/object_pages.py). The nearest class wins. A title the shared table already gives is left out |
+| Any error of an action | `except ProductError`, then `failure_of`. It raises again a denied or missing error, one without a category, and a `SelfProtected` that `TITLES` does not name |
+| A host that cannot be read | `except HOST_FAILURES`, then `unavailable_page`. `HOST_FAILURES` is `EnvironmentUnavailable` and `ObjectTooLarge`, which every list over its limit extends |
+| A form shown again, a list with a failure row, a stream | The classes it names. Every other error is left to the application |
 
 ## Engine text
 

@@ -41,7 +41,8 @@ from app.services.stack_context_views import (
 )
 from app.services.stack_deploy import ChangedSinceReview, StackRejected
 from app.services.stack_document import FILE_NAME, STACK_NAME
-from app.services.stack_queries import StackQueryService, stack_key
+from app.services.stack_gate import StackGate
+from app.services.stack_projects import stack_key
 from app.services.stack_views import ContextView
 
 __all__ = ["StackContextService", "extract_stored_context"]
@@ -89,14 +90,14 @@ class StackContextService:
         *,
         db: Session,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        gate: StackGate,
         stacks: StackRepository,
         locks: ObjectLockRegistry,
         activity: ActivityRecorder,
     ) -> None:
         self._db = db
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._gate = gate
         self._stacks = stacks
         self._locks = locks
         self._activity = activity
@@ -106,7 +107,7 @@ class StackContextService:
     ) -> tuple[ContextView, ...]:
         """List a stack's contexts for an administrator."""
         require_administrator(actor)
-        stack = await self._queries.require_stack(actor, environment_id, name, "write")
+        stack = await self._gate.require_stack(actor, environment_id, name, "write")
         return await context_views(self._stacks.contexts, stack)
 
     async def remove_confirmation(
@@ -114,7 +115,7 @@ class StackContextService:
     ) -> ContextRemoveConfirmation:
         """Name the context a remove deletes and where it is still used; administrators only."""
         require_administrator(actor)
-        stack = await self._queries.require_stack(actor, environment_id, name, "write")
+        stack = await self._gate.require_stack(actor, environment_id, name, "write")
         environment = await self._hosts.environment(environment_id)
         view = await self._view_of(stack, context)
         return ContextRemoveConfirmation(
@@ -142,7 +143,7 @@ class StackContextService:
         """
         audit = current_audit()
         require_administrator(actor)
-        row = await self._queries.require_stack(actor, environment_id, name, "write")
+        row = await self._gate.require_stack(actor, environment_id, name, "write")
         audit.target_id = row.name
         audit.detail["stack_id"] = row.id
         checked = checked_context_name(context)
@@ -187,7 +188,7 @@ class StackContextService:
         """
         audit = current_audit()
         require_administrator(actor)
-        row = await self._queries.require_stack(actor, environment_id, name, "write")
+        row = await self._gate.require_stack(actor, environment_id, name, "write")
         audit.target_id = row.name
         audit.detail["stack_id"] = row.id
         if FILE_NAME.fullmatch(context) is None:

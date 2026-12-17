@@ -572,7 +572,7 @@ async def _no_offers(*_arguments: object) -> tuple[()]:
 
 SERVICES: Any = SimpleNamespace(
     swarm_actions=SimpleNamespace(describe_busy=_busy_view),
-    queries=SimpleNamespace(credential_offers=_no_offers),
+    offers=SimpleNamespace(credential_offers=_no_offers),
 )
 
 

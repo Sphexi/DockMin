@@ -1,3 +1,4 @@
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/form_field.html" import form_field %}
 {% from "stacks/_form.html" import compose_block, files_block, variables_block with context %}
 {% from "swarm/stacks/_validation.html" import swarm_validation_result with context %}
@@ -6,6 +7,11 @@
 {% set blocked = compose is not none %}
 <form class="form create-form" method="post" action="{{ post_href }}" enctype="multipart/form-data" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if kind == "edit" %}
+  {{ default_submit("Save changes", "next", "save", disabled=blocked) }}
+  {% else %}
+  {{ default_submit("Create and deploy" if kind == "new" else "Adopt stack", disabled=blocked) }}
+  {% endif %}
   {% if template_ref %}
   <input type="hidden" name="template_ref" value="{{ template_ref }}">
   {% endif %}

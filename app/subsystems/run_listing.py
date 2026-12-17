@@ -13,7 +13,7 @@ from app.services.activity import current_audit
 from app.services.environment_pass import EnvironmentPass
 from app.services.object_inspector import HostClients, ObjectTooLarge
 from app.services.object_locks import ObjectKey
-from app.services.stack_queries import SERVICE_LABEL, read_project_containers
+from app.services.stack_projects import SERVICE_LABEL, read_project_containers
 from app.services.swarm_stacks import NamespaceMembers, read_namespaces
 from app.subsystems.acting_run import check_suppressed, rechecking
 from app.subsystems.base import RunContext

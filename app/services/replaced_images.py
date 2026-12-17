@@ -41,7 +41,7 @@ from app.services.images import ImageActionService
 from app.services.object_inspector import EnvironmentUnavailable, HostClients, unavailable_from
 from app.services.object_locks import ObjectBusy, ObjectKey
 from app.services.stack_deploy import in_project
-from app.services.stack_queries import read_project_containers
+from app.services.stack_projects import read_project_containers
 from app.services.swarm import swarm_read
 
 logger = get_logger(__name__)

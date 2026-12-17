@@ -33,7 +33,7 @@ LINKED = build_tar(
 
 
 async def stack_row(rig: Rig) -> tuple[int, str, str | None]:
-    row = await rig.fresh().queries.require_stack(ADMIN, ENV_A, SHOP, "write")
+    row = await rig.fresh().gate.require_stack(ADMIN, ENV_A, SHOP, "write")
     return row.id, row.inputs_digest or "", row.deployed_inputs_digest
 
 
@@ -183,8 +183,8 @@ async def test_a_standard_user_cannot_read_write_or_remove_contexts(stack_rig: R
         await contexts.remove(STANDARD, ENV_A, SHOP, CONTEXT)
 
     views = await stack_rig.fresh().contexts.views(ADMIN, ENV_A, SHOP)
-    reader = await stack_rig.fresh().queries.detail(STANDARD, ENV_A, SHOP)
-    admin = await stack_rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    reader = await stack_rig.fresh().details.detail(STANDARD, ENV_A, SHOP)
+    admin = await stack_rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
     assert [v.name for v in views] == [CONTEXT]
     assert reader.contexts == () and reader.can_manage is False
     assert admin.contexts == views

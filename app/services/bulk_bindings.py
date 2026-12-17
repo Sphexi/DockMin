@@ -4,7 +4,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from app.auth.errors import ProductError, ValidationFailed
+from app.auth.errors import Category, ProductError, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.image_binding import ImageBindingRepository
 from app.db.repositories.registry_access import OfferedCredentialSet, RegistryAccessRepository
@@ -64,9 +64,13 @@ BOUND_MEANWHILE: Final = "It was bound in the meantime."
 class BulkReviewExpired(ProductError):
     """The review is gone: it expired, or was never this user's."""
 
+    category = Category.CONFLICT
+
 
 class BulkReviewBusy(ProductError):
     """The review is already being applied."""
+
+    category = Category.CONFLICT
 
 
 class BulkBindingService:

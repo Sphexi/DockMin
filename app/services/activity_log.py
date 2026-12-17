@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal, Protocol, Self
 
-from app.auth.errors import ProductError, ResourceNotFound, ValidationFailed
+from app.auth.errors import Category, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Session
 from app.db.repositories.activity_event import (
@@ -96,6 +96,8 @@ _PANEL_TARGET_TYPE: Final[dict[str, str]] = {"container": "container", "stack": 
 
 class ExportBusy(ProductError):
     """Raised when the process is already serving the most exports it allows."""
+
+    category = Category.LIMITED
 
 
 class _ExportSlots:

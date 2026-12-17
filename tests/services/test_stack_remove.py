@@ -6,8 +6,8 @@ import pytest
 
 from app.services.access import ResourceKey
 from app.services.resource_controls import ControlSpec
+from app.services.stack_confirmations import VOLUME_REASON_CONTROLLED
 from app.services.stack_deploy import ChangedSinceReview, StackOperationFailed
-from app.services.stack_queries import VOLUME_REASON_CONTROLLED
 from tests.access_support import (
     ADMIN,
     ENV_A,
@@ -111,7 +111,7 @@ async def test_remove_acts_only_on_what_its_confirmation_named_then_keeps_the_vo
         ),
         expected_digest=await digest_of(rig.access, stack),
     )
-    review = await rig.fresh().queries.remove_confirmation(STANDARD, ENV_A, SHOP)
+    review = await rig.fresh().confirmations.remove_confirmation(STANDARD, ENV_A, SHOP)
     mutations = len(rig.host.mutations())
     boxes = set(rig.host.boxes)
 
@@ -170,7 +170,7 @@ async def test_removing_with_volumes_keeps_a_volume_that_gained_a_control_after_
         rig.fresh().actions, ADMIN, ENV_B, name=SHOP, compose_text=CONTROL_FILE
     )
     await control(rig.access, volume_key("shop_held", ENV_B))
-    review = await rig.fresh().queries.remove_confirmation(ADMIN, ENV_B, SHOP, volumes=True)
+    review = await rig.fresh().confirmations.remove_confirmation(ADMIN, ENV_B, SHOP, volumes=True)
     rig.host.on("volume_remove", ChangeAfterReview(rig, controlled="shop_late_control"))
 
     bound = await removal_binding(rig, ADMIN, ENV_B, SHOP, volumes=True)
@@ -247,7 +247,7 @@ async def test_removing_a_compose_stack_keeps_its_control_while_a_namespace_stil
     rig = compose_on_swarm_rig
     await create_then_deploy(rig.fresh().actions, ADMIN, ENV_A, name=SHOP, compose_text=SHOP_FILE)
     stack_daemon.add_config("Shop_cfg", labels={"com.docker.stack.namespace": "Shop"})
-    review = await rig.fresh().queries.remove_confirmation(ADMIN, ENV_A, SHOP)
+    review = await rig.fresh().confirmations.remove_confirmation(ADMIN, ENV_A, SHOP)
 
     await rig.fresh().actions.remove(
         ADMIN,

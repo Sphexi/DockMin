@@ -36,8 +36,7 @@ from app.api.stacks import (
 from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.containers import ContainerListTooLarge
-from app.services.host_objects import DEFAULT_PAGE_SIZE, NetworkListTooLarge, VolumeListTooLarge
+from app.services.host_objects import DEFAULT_PAGE_SIZE
 from app.services.pull_credentials import CredentialChoice
 from app.services.stack_deploy import (
     ComposeNotReady,
@@ -438,7 +437,7 @@ async def _references(
     found: list[dict[str, object]] = []
     for reference, message in error.fields.items():
         try:
-            offers = await stacks.queries.credential_offers(principal, environment_id, [reference])
+            offers = await stacks.offers.credential_offers(principal, environment_id, [reference])
         except ProductError:
             offers = ()
         candidates = [
@@ -519,8 +518,6 @@ async def _refusal(
             return HTTPStatus.CONFLICT, str(error), {"reason": error.reason}
         case TooManyStackJobs():
             return HTTPStatus.TOO_MANY_REQUESTS, str(error), {"reason": "too_many_operations"}
-        case ContainerListTooLarge() | NetworkListTooLarge() | VolumeListTooLarge():
-            return HTTPStatus.SERVICE_UNAVAILABLE, str(error), {}
         case _:
             return common_refusal(
                 error, lambda busy: stacks.swarm_actions.describe_busy(busy, principal)

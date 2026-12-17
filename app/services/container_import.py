@@ -15,7 +15,7 @@ from typing import Any, Final
 import anyio
 import yaml
 
-from app.auth.errors import ProductError, ValidationFailed
+from app.auth.errors import Category, ProductError, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
@@ -152,6 +152,8 @@ class ContainerImportFailed(ProductError):
 
     `cause` is the product's own text for the refusal that followed, when there was one.
     """
+
+    category = Category.REFUSED
 
     def __init__(
         self, reason: str, *, removed: Sequence[str], kept: Sequence[str], cause: str = ""

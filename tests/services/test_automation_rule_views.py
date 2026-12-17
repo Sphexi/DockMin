@@ -12,7 +12,7 @@ from app.config import Settings
 from app.db.engine import DatabaseError
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.environment_access import EnvironmentAccessRepository
-from app.services.automation_rules import PANEL_RULES_SHOWN
+from app.services.automation_rule_panels import PANEL_RULES_SHOWN
 from app.wiring.automation import JobServices
 from tests.auth_support import STANDARD_ID
 from tests.conftest import AttachApp
@@ -84,12 +84,12 @@ async def test_the_overview_lists_a_users_own_rules_and_every_rule_to_an_adminis
         await services.rules.run_now(STANDARD, a.id)
         await idle(started_app)
 
-        mine = await services.rules.overview(STANDARD, limit=25)
-        first_page = await services.rules.overview(ADMIN, limit=2)
-        second_page = await services.rules.overview(
+        mine = await services.queries.overview(STANDARD, limit=25)
+        first_page = await services.queries.overview(ADMIN, limit=2)
+        second_page = await services.queries.overview(
             ADMIN, limit=25, cursor=first_page.next_cursor, subsystem=RESTARTER
         )
-        elsewhere = await services.rules.overview(ADMIN, limit=25, environment_id=seeded.local_id)
+        elsewhere = await services.queries.overview(ADMIN, limit=25, environment_id=seeded.local_id)
 
     assert [view.rule.id for view in mine.items] == [a.id]
     view = mine.items[0]
@@ -115,7 +115,7 @@ async def test_the_overview_refuses_an_unknown_subsystem_filter(
 ) -> None:
     async with job_services(started_app) as services:
         with pytest.raises(ValidationFailed):
-            await services.rules.overview(ADMIN, limit=5, subsystem="nope")
+            await services.queries.overview(ADMIN, limit=5, subsystem="nope")
 
 
 async def test_one_rule_shows_its_last_dry_run_and_only_its_own_runs(
@@ -129,14 +129,14 @@ async def test_one_rule_shows_its_last_dry_run_and_only_its_own_runs(
         await services.rules.run_now(STANDARD, a.id)
         await idle(started_app)
 
-        detail = await services.rules.detail(STANDARD, a.id)
-        runs = await services.rules.runs(STANDARD, a.id, limit=10)
+        detail = await services.queries.detail(STANDARD, a.id)
+        runs = await services.queries.runs(STANDARD, a.id, limit=10)
         assert detail.last_dry_run_id is not None
-        view, run = await services.rules.run(STANDARD, a.id, detail.last_dry_run_id)
+        view, run = await services.queries.run(STANDARD, a.id, detail.last_dry_run_id)
         with pytest.raises(ResourceNotFound):
-            await services.rules.run(ADMIN, b.id, detail.last_dry_run_id)
+            await services.queries.run(ADMIN, b.id, detail.last_dry_run_id)
         with pytest.raises(ResourceNotFound):
-            await services.rules.run(ADMIN, a.id, 0)
+            await services.queries.run(ADMIN, a.id, 0)
 
     assert [r.trigger for r in runs.items] == ["manual", "dry_run"]
     assert (run.trigger, view.rule.id) == ("dry_run", a.id)
@@ -149,17 +149,17 @@ async def test_every_view_pairs_a_rule_with_its_own_job_and_dry_run_and_a_rule_w
         a, b, c, d = await four_rules(services, seeded)
         await services.rules.run_now(STANDARD, a.id, dry_run=True)
         await idle(started_app)
-        overview = await services.rules.overview(ADMIN, limit=25)
-        detail_a = await services.rules.detail(ADMIN, a.id)
-        detail_b = await services.rules.detail(ADMIN, b.id)
-        runs_of_a = await services.rules.runs(ADMIN, a.id, limit=5)
+        overview = await services.queries.overview(ADMIN, limit=25)
+        detail_a = await services.queries.detail(ADMIN, a.id)
+        detail_b = await services.queries.detail(ADMIN, b.id)
+        runs_of_a = await services.queries.runs(ADMIN, a.id, limit=5)
         await execute(started_app, "DELETE FROM scheduled_job WHERE rule_id = ?", (c.id,))
         with pytest.raises(DatabaseError, match="no job"):
-            await services.rules.overview(ADMIN, limit=25)
+            await services.queries.overview(ADMIN, limit=25)
         with pytest.raises(DatabaseError, match="no job"):
-            await services.rules.detail(ADMIN, c.id)
+            await services.queries.detail(ADMIN, c.id)
         with pytest.raises(DatabaseError, match="no job"):
-            await services.rules.for_object(
+            await services.panels.for_object(
                 ADMIN, seeded.remote_id, name="web", labels={}, stack=None, kind="container"
             )
 
@@ -183,7 +183,7 @@ async def test_the_panel_names_a_rule_only_to_its_owner_and_to_administrators(
         await services.rules.run_now(STANDARD, a.id)
         await idle(started_app)
 
-        as_owner = await services.rules.for_object(
+        as_owner = await services.panels.for_object(
             STANDARD,
             seeded.remote_id,
             name="web",
@@ -191,7 +191,7 @@ async def test_the_panel_names_a_rule_only_to_its_owner_and_to_administrators(
             stack="shop",
             kind="container",
         )
-        as_administrator = await services.rules.for_object(
+        as_administrator = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="web", labels={}, stack=None, kind="container"
         )
 
@@ -218,7 +218,7 @@ async def test_the_panel_matches_a_stack_by_its_name_whatever_the_case_and_by_th
     async with job_services(started_app) as services:
         await four_rules(services, seeded)
 
-        panel = await services.rules.for_object(
+        panel = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="SHOP", labels={}, stack=None, kind="stack"
         )
 
@@ -238,7 +238,7 @@ async def test_the_panel_shows_ten_rules_and_counts_the_rest(
                 ),
             )
 
-        panel = await services.rules.for_object(
+        panel = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="web", labels={}, stack=None, kind="container"
         )
 
@@ -250,7 +250,7 @@ async def test_the_panel_is_not_found_for_a_user_without_access_to_the_environme
 ) -> None:
     async with job_services(started_app) as services:
         with pytest.raises(ResourceNotFound):
-            await services.rules.for_object(
+            await services.panels.for_object(
                 OTHER_STANDARD,
                 seeded.remote_id,
                 name="web",
@@ -278,10 +278,10 @@ async def test_the_service_panel_lists_rules_naming_the_service_or_its_stack_and
                 **rule_arguments(seeded.remote_id, name=name, target_selector=selector),
             )
 
-        in_stack = await services.rules.for_object(
+        in_stack = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="web", labels={}, stack="Shop", kind="service"
         )
-        alone = await services.rules.for_object(
+        alone = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="web", labels={}, stack=None, kind="service"
         )
 
@@ -299,14 +299,14 @@ async def test_the_swarm_stack_panel_lists_only_stack_rules_of_automations_actin
                 **rule_arguments(seeded.remote_id, name=name, target_selector=selector),
             )
 
-        compose = await services.rules.for_object(
+        compose = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="shop", labels={}, stack=None, kind="stack"
         )
-        compose_only = await services.rules.for_object(
+        compose_only = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="shop", labels={}, stack=None, kind="swarm_stack"
         )
         monkeypatch.setattr(ScriptedRestarter, "stack_kinds", BOTH_STACK_KINDS)
-        both = await services.rules.for_object(
+        both = await services.panels.for_object(
             ADMIN, seeded.remote_id, name="shop", labels={}, stack=None, kind="swarm_stack"
         )
 
@@ -324,7 +324,7 @@ async def test_a_viewer_sees_another_users_service_rule_without_its_name_target_
             **rule_arguments(seeded.remote_id, name="Secret", target_selector=SERVICE_SELECTOR),
         )
 
-        panel = await services.rules.for_object(
+        panel = await services.panels.for_object(
             STANDARD, seeded.remote_id, name="web", labels={}, stack=None, kind="service"
         )
 

@@ -167,7 +167,7 @@ def limited(rig: Rig, limits: LogLimits) -> StackLogService:
     return StackLogService(
         authoriser=rig.access.authoriser,
         inspector=rig.inspector,
-        stacks=rig.services.queries,
+        stacks=rig.services.gate,
         rows=StackRepository(rig.db, rig.registry.vault, rig.clock),
         slots=rig.engine.stream_slots,
         limits=limits,

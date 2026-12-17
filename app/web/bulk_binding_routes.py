@@ -14,7 +14,6 @@ from app.runtime import runtime_of
 from app.services.bulk_binding_plan import CHANGED_MESSAGE, BulkBindingReview
 from app.services.bulk_bindings import BulkReviewBusy, BulkReviewExpired
 from app.services.image_jobs import ImageJobRegistry, JobView, TooManyJobs
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.onboarding_store import TOKEN
 from app.web.identifiers import PathId
 from app.web.image_helpers import JobId
@@ -27,6 +26,7 @@ from app.web.object_pages import (
     route,
     unavailable_page,
 )
+from app.web.problems import HOST_FAILURES
 from app.web.templating import is_htmx_request
 from app.wiring.images import start_bulk_binding_review
 from app.wiring.providers.hosts import BulkBinding, Environments
@@ -49,7 +49,6 @@ MAX_CHOICES: Final = 200
 NO_SET: Final = "none"
 BAD_CHOICE: Final = "A credential set choice is malformed."
 DUPLICATE_CHOICE: Final = "An image was chosen twice."
-UNAVAILABLE: Final = (EnvironmentUnavailable, ObjectTooLarge)
 EXPIRED: Final = Failure(
     409,
     "The review has expired",
@@ -307,7 +306,7 @@ async def apply(
             back_href=back,
             back_label="Back to the review",
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             HEADING,

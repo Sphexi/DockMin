@@ -6,7 +6,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from app.auth.errors import PermissionDenied, ResourceControlNotFound, ValidationFailed
+from app.auth.errors import Category, PermissionDenied, ResourceControlNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Session
 from app.db.repositories.activity_event import DetailValue
@@ -67,6 +67,8 @@ class ControlView:
 
 class ControlChanged(ValidationFailed):
     """The control is no longer the one the caller reviewed; nothing was changed."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"resource": CONTROL_CHANGED})

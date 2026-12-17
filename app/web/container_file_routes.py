@@ -18,11 +18,10 @@ from app.services.container_files import (
     DownloadBody,
     DownloadStream,
 )
-from app.services.object_inspector import EnvironmentUnavailable
 from app.web.container_routes import ContainerId
 from app.web.identifiers import PathId
 from app.web.object_pages import Failure, problem_page, route
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, unreachable_copy
 from app.wiring.containers import open_container_files
 
 PATH_MAX: Final = 4096
@@ -112,7 +111,7 @@ async def container_file_download(
         )
         refused.headers["Retry-After"] = RETRY_SECONDS
         return refused
-    except (ContainerFileRefused, EnvironmentUnavailable) as error:
+    except (ContainerFileRefused, *HOST_FAILURES) as error:
         await stack.aclose()
         return problem_page(
             request,

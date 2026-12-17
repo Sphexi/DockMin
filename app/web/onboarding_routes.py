@@ -12,7 +12,6 @@ from app.auth.principal import Principal
 from app.runtime import runtime_of
 from app.services.environments import EnvironmentSummary
 from app.services.image_jobs import ImageJobRegistry, JobView, TooManyJobs
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.onboarding import OnboardingChanged
 from app.services.onboarding_plan import OnboardingReview
 from app.services.onboarding_store import TOKEN
@@ -35,7 +34,7 @@ from app.web.onboarding_pages import (
     read_selection,
     stack_rows,
 )
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, unreachable_copy
 from app.web.results import show_result
 from app.web.stack_read_pages import SOURCES
 from app.web.templating import is_htmx_request
@@ -52,7 +51,6 @@ DIGEST_MAX: Final = 64
 HEADING: Final = "Adopt everything on this host"
 JOB_TEMPLATE: Final = "environments/onboarding_job.html"
 PANEL_TEMPLATE: Final = "environments/_onboarding_job.html"
-UNAVAILABLE: Final = (EnvironmentUnavailable, ObjectTooLarge)
 EXPIRED: Final = Failure(
     409,
     "The review has expired",
@@ -355,7 +353,7 @@ async def confirm(
             back_label="Back to the review",
             environment_name=environment.name,
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, HEADING, unavailable, back, "Back to the review", region=None
         )
@@ -433,7 +431,7 @@ async def apply(
             back_label="Back to the review",
             environment_name=environment.name,
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure = Failure(503, *unreachable_copy(unavailable))
         return _failed(request, environment_id, failure, environment_name=environment.name)
     except PermissionDenied:

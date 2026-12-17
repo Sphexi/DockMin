@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from app.auth.errors import ProductError, ResourceNotFound
+from app.auth.errors import Category, ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.engine import DatabaseError, Session, retry_busy
 from app.db.repositories.activity_event import ActivityEventRepository
@@ -111,6 +111,8 @@ _SOURCE_LABELS: Final = {
 
 class RestartRefused(ProductError):
     """Raised when the instance cannot be restarted now; the message is fixed product text."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: RestartRefusal) -> None:
         super().__init__(_REFUSALS[reason])

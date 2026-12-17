@@ -897,7 +897,8 @@ async def test_a_task_waiting_to_reach_its_desired_state_makes_the_table_poll(
 ) -> None:
     service_id = await deploy(swarm)
     settled = await swarm.sw.services.tasks(ADMIN, ENV_A, service_id)
-    swarm.host.tasks[swarm.host.service_tasks(service_id)[0]]["DesiredState"] = "ready"
+    task = swarm.host.tasks[swarm.host.service_tasks(service_id)[0]]
+    task |= {"DesiredState": "ready", "UpdatedAt": swarm.clock().isoformat()}
     swarm.fresh()
 
     moving = await swarm.sw.services.tasks(ADMIN, ENV_A, service_id)

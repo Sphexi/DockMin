@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "environments/_parts.html" import environment_badge with context %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_state.html" import error_state %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/key_value_rows.html" import key_value_rows with context %}
@@ -54,6 +55,7 @@
 
 <form class="form create-form" method="post" action="{{ submit_href }}" enctype="multipart/form-data" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Create " ~ kind) }}
   {{ form_field("name", "Name", value=values.get("name", ""), error=errors.get("name"), help="Letters, digits, hyphens, underscores and periods, starting and ending with a letter or digit. It cannot be changed.", required=true) }}
 
   {% set driver_source = kind == "secret" and context.can_use_driver %}

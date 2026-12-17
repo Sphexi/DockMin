@@ -17,6 +17,7 @@ from app.api.rules import CHANGED_FIELD
 from app.api.rules import _attempt as rule_attempt
 from app.api.stacks import _attempt as stack_attempt
 from app.auth.errors import ProductError, SelfProtected, ValidationFailed
+from app.main import answer_product_error
 from app.scheduler.loop import SchedulerBusy
 from app.services.activity import UserActor
 from app.services.container_actions import BusyView
@@ -111,7 +112,7 @@ async def _no_offers(*_arguments: object) -> tuple[()]:
 
 STACK_SERVICES: Any = SimpleNamespace(
     actions=SimpleNamespace(describe_busy=_busy_view),
-    queries=SimpleNamespace(credential_offers=_no_offers),
+    offers=SimpleNamespace(credential_offers=_no_offers),
 )
 
 
@@ -264,12 +265,13 @@ async def test_a_container_action_refusing_the_own_container_carries_a_declared_
         raise SelfProtected.container()
 
     application = FastAPI()
+    application.add_exception_handler(ProductError, answer_product_error)
     application.router.routes.append(
-        ContainerRoute("/act", act, methods=["POST"], response_model=None)
+        ContainerRoute("/api/act", act, methods=["POST"], response_model=None)
     )
 
     async with AsyncClient(transport=ASGITransport(app=application), base_url="http://t") as client:
-        response = await client.post("/act")
+        response = await client.post("/api/act")
 
     assert response.json()["error"]["reason"] in declared_reasons(route, response.status_code)
 

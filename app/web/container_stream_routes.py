@@ -26,7 +26,6 @@ from app.services.container_logs import (
     LogStream,
 )
 from app.services.container_stats import KeepAlive
-from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable
 from app.services.object_locks import TooManyStreams
 from app.services.terminals import (
     CLOSE_POLICY,
@@ -41,6 +40,7 @@ from app.services.terminals import (
 )
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
+from app.web.problems import HOST_FAILURES
 from app.web.templating import render_partial
 from app.wiring.containers import app_container_services
 
@@ -202,7 +202,7 @@ async def logs_stream(
             )
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _LogResponse(stream, _log_frames(stream))
@@ -232,7 +232,7 @@ async def logs_download(
             download = await services.logs.download(actor, environment_id, container_id, query)
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _DownloadResponse(download, _download_chunks(download))
@@ -347,7 +347,7 @@ async def terminal_socket(
     try:
         async with app_container_services(state) as services:
             await services.terminals.authorise_socket(principal, environment_id, container_id)
-    except (ResourceNotFound, PermissionDenied, EnvironmentUnavailable, ContainerTooLarge):
+    except (ResourceNotFound, PermissionDenied, *HOST_FAILURES):
         await websocket.close(code=CLOSE_POLICY)
         return
     await websocket.accept()

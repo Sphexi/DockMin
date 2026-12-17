@@ -116,6 +116,15 @@ async def test_unhandled_exception_response_carries_no_internal_detail(
     assert ".py" not in response.text
 
 
+async def test_unhandled_exception_on_an_htmx_request_leaves_its_region_in_the_page(
+    admin_client: AsyncClient,
+) -> None:
+    response = await admin_client.get("/boom", headers={"HX-Request": "true"})
+
+    assert response.status_code == 500
+    assert response.headers["HX-Reswap"] == "none"
+
+
 async def test_unhandled_exception_on_api_path_returns_the_generic_json_body(
     admin_client: AsyncClient,
 ) -> None:

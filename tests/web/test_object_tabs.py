@@ -69,6 +69,7 @@ async def test_the_compose_stack_automation_tab_holds_the_rules_panel_and_no_oth
     world: World,
     stack_host: ContainerEngine,
     stopped_stack_jobs: None,  # noqa: F811
+    panel_reads: list[str],
 ) -> None:
     await create_blog(admin_client, world, file=compose_file())
     base = f"{stacks_path(world)}/{BLOG}"
@@ -77,6 +78,7 @@ async def test_the_compose_stack_automation_tab_holds_the_rules_panel_and_no_oth
     fragment = await admin_client.get(f"{base}?tab=automation", headers=HTMX)
     other = await admin_client.get(f"{base}?tab=file", headers=HTMX)
 
+    assert panel_reads == ["stack", "stack"]
     assert {t: automation_panel_present(p.text) for t, p in pages.items()} == {
         t: t == "automation" for t in STACK_TABS
     }
@@ -148,7 +150,7 @@ async def test_pausing_and_resuming_a_stack_rule_return_to_the_stacks_automation
 
 
 async def test_the_swarm_service_automation_tab_holds_the_rules_panel_and_no_other_tab_does(
-    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine, panel_reads: list[str]
 ) -> None:
     service = swarm_host.add_service(plain_spec("api"))
     base = f"/environments/{world.remote_id}/swarm/services/{service}"
@@ -157,6 +159,7 @@ async def test_the_swarm_service_automation_tab_holds_the_rules_panel_and_no_oth
     fragment = await admin_client.get(f"{base}?tab=automation", headers=HTMX)
     other = await admin_client.get(f"{base}?tab=tasks", headers=HTMX)
 
+    assert panel_reads == ["service", "service"]
     assert {t: automation_panel_present(p.text) for t, p in pages.items()} == {
         t: t == "automation" for t in SERVICE_TABS
     }
@@ -186,7 +189,10 @@ async def test_the_swarm_service_tabs_each_show_only_their_own_events(
 
 
 async def test_the_managed_swarm_stack_automation_tab_holds_the_rules_panel_and_no_other_tab_does(
-    admin_client: AsyncClient, swarm_stacks_world: World, swarm_host: SwarmEngine
+    admin_client: AsyncClient,
+    swarm_stacks_world: World,
+    swarm_host: SwarmEngine,
+    panel_reads: list[str],
 ) -> None:
     world = swarm_stacks_world
     await create_shop(Browser(admin_client), world)
@@ -195,6 +201,7 @@ async def test_the_managed_swarm_stack_automation_tab_holds_the_rules_panel_and_
     pages = {tab: await admin_client.get(f"{base}?tab={tab}") for tab in STACK_TABS}
     other = await admin_client.get(f"{base}?tab=file", headers=HTMX)
 
+    assert panel_reads == ["swarm_stack"]
     assert {t: automation_panel_present(p.text) for t, p in pages.items()} == {
         t: t == "automation" for t in STACK_TABS
     }

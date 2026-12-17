@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Final, Literal, Self
 
-from app.auth.errors import ProductError, ValidationFailed
+from app.auth.errors import Category, ProductError, ValidationFailed
 from app.netcheck import HIDDEN_CATEGORIES
 from app.netpolicy import literal_host_refusal
 from app.services.stack_document import CompanionFile
@@ -99,8 +99,10 @@ _MAX_PORT: Final = 65535
 class GitSourceUnavailable(ProductError):
     """A fetch from a Git source failed; `code` is one of `GIT_MESSAGES`."""
 
+    category = Category.REFUSED
+
     def __init__(self, code: str) -> None:
-        super().__init__(code)
+        super().__init__(GIT_MESSAGES.get(code, code))
         self.code = code
 
 

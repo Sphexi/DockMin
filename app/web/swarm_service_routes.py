@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any, Final
 from urllib.parse import urlencode
 
@@ -10,11 +11,11 @@ from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser
-from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
+from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.activity_log import ActivityLogService
-from app.services.automation_rules import PanelRules
+from app.services.automation_rule_views import PanelRules
 from app.services.container_logs import DEFAULT_PAGE_TAIL, MAX_FILTER_CHARS, MAX_PAGE_TAIL, LogQuery
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
@@ -83,20 +84,18 @@ from app.web.object_pages import (
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
 from app.web.swarm_routes import (
-    ACTION_ERRORS,
-    UNAVAILABLE,
     Banner,
     ServiceId,
-    failure_of,
     notice_flash,
     removal_flash,
     service_detail_href,
     service_list_href,
+    swarm_failure,
     swarm_path,
     swarm_router,
     version_of,
@@ -128,6 +127,8 @@ SERVICE_ROW: Final = re.compile(
 ULIMIT_CHOICES: Final = sorted(KNOWN_ULIMIT_NAMES)
 STANDARD_LOG_DRIVERS: Final = sorted(ALLOWED_LOG_DRIVERS)
 STANDARD_LOG_OPTIONS: Final = ["", *sorted(ALLOWED_LOG_OPTION_KEYS)]
+
+_EPOCH_SECONDS: Final = re.compile(r"[0-9]{1,10}")
 
 TABS_REGION: Final = Region("service-tabs", "outerHTML")
 
@@ -273,7 +274,7 @@ async def list_services(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         rows = list(result.page.items)
@@ -357,7 +358,7 @@ async def _form_response(
         else:
             offered = await swarm.services.edit_offer(actor, environment_id, service_id)
             checked = offered.environment_id
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Service",
@@ -540,7 +541,7 @@ async def create_service(
                 administrator_detail(refused, actor),
             ),
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return await again({}, 503, banner=Banner(*unreachable_copy(unavailable)))
     if created.warning is not None:
         notice = "created_unpinned"
@@ -614,7 +615,7 @@ async def _logs_context(
                 "title": "Too many live views are open",
                 "message": str(refused),
             }
-        except UNAVAILABLE as unavailable:
+        except HOST_FAILURES as unavailable:
             failure = {
                 "status": 503,
                 "title": "Logs are not available",
@@ -716,7 +717,10 @@ async def _service_response(
         detail = await swarm.services.detail(actor, environment_id, service_id)
         tasks = panel = logs = None
         if tab == "tasks":
-            tasks = await swarm.services.tasks(actor, environment_id, service_id)
+            watched_since = _watch_start(request.query_params.get("since"))
+            tasks = await swarm.services.tasks(
+                actor, environment_id, service_id, watched_since=watched_since
+            )
         elif tab == "access":
             if not detail.can_manage_access:
                 raise PermissionDenied("administrator role required")
@@ -725,7 +729,7 @@ async def _service_response(
             logs = await _logs_context(
                 request, swarm, actor, environment_id, service_id, detail_href
             )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Service", unavailable, list_href, "Back to services", region=TABS_REGION
         )
@@ -748,7 +752,7 @@ async def _service_response(
         "tab_keys": visible,
         "automation": (
             await _automation_panel(jobs, actor, detail)
-            if jobs is not None and (tab == "automation" or not is_htmx_request(request))
+            if jobs is not None and tab == "automation"
             else None
         ),
         "activity_log": await build_tab_activity_panel(
@@ -781,7 +785,7 @@ async def _service_response(
 async def _automation_panel(
     jobs: JobServices, actor: Principal, detail: ServiceDetail
 ) -> PanelRules:
-    return await jobs.rules.for_object(
+    return await jobs.panels.for_object(
         actor,
         detail.environment_id,
         name=detail.name,
@@ -814,6 +818,13 @@ async def service_detail(
     )
 
 
+def _watch_start(text: str | None) -> datetime | None:
+    """Read when a poll began, in epoch seconds; anything else counts as long ago."""
+    if text is None:
+        return None
+    return datetime.fromtimestamp(int(text) if _EPOCH_SECONDS.fullmatch(text) else 0, UTC)
+
+
 @router.get(
     "/services/{service_id}/tasks",
     response_class=HTMLResponse,
@@ -825,13 +836,16 @@ async def service_tasks(
     swarm: Swarm,
     actor: CurrentUser,
     environment_id: PathId,
+    since: Annotated[str | None, Query(max_length=32)] = None,
 ) -> Response:
     """Return the tasks panel on its own for the poll, or the tab as a page."""
     if not is_htmx_request(request):
         return await _service_response(request, swarm, actor, environment_id, service_id, "tasks")
     try:
-        tasks = await swarm.services.tasks(actor, environment_id, service_id)
-    except UNAVAILABLE as unavailable:
+        tasks = await swarm.services.tasks(
+            actor, environment_id, service_id, watched_since=_watch_start(since)
+        )
+    except HOST_FAILURES as unavailable:
         return fragment_response(
             request,
             SERVICE_DETAIL,
@@ -927,7 +941,7 @@ async def review_service(
         if refusal is not None:
             return await again({}, 403, credentials=True, choice_error=refusal)
         return await again(invalid.fields, 400)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return await again({}, 503, banner=Banner(*unreachable_copy(unavailable)))
     environment = (await environments.environments.get(actor, environment_id)).summary
     offer = (
@@ -1017,7 +1031,7 @@ async def update_service(
         return problem_page(
             request,
             heading="Edit service",
-            failure=failure_of(error, swarm, actor),
+            failure=swarm_failure(error, swarm, actor),
             back_href=detail_href,
             back_label="Back to the service",
             review_href=swarm_path(
@@ -1030,11 +1044,11 @@ async def update_service(
         if refusal is not None:
             return await again({}, 403, credentials=True, choice_error=refusal)
         return await again(invalid.fields, 400)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Edit service",
-            failure=failure_of(error, swarm, actor),
+            failure=swarm_failure(error, swarm, actor),
             back_href=detail_href,
             back_label="Back to the service",
             review_href=swarm_path(
@@ -1053,7 +1067,7 @@ def _service_problem(
     request: Request,
     swarm: SwarmServices,
     actor: Principal,
-    error: Exception,
+    error: ProductError,
     environment_id: int,
     service_id: str,
     heading: str,
@@ -1063,7 +1077,7 @@ def _service_problem(
     return problem_page(
         request,
         heading=heading,
-        failure=failure_of(error, swarm, actor),
+        failure=swarm_failure(error, swarm, actor),
         back_href=detail_href,
         back_label="Back to the service",
         review_href=swarm_path(
@@ -1092,7 +1106,7 @@ async def scale_confirm(
         if count is None:
             raise ValidationFailed({"replicas": "Enter a whole number of replicas."})
         impact = await swarm.services.scale_impact(actor, environment_id, service_id, count)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1155,7 +1169,7 @@ async def run_scale(
             expected_version=version,
             expected_replicas=held,
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1188,7 +1202,7 @@ async def force_update_confirm(
     """Name the running tasks a forced update replaces; write holders only."""
     try:
         impact = await swarm.services.force_impact(actor, environment_id, service_id)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1233,7 +1247,7 @@ async def run_force_update(
         await swarm.service_actions.force_update(
             actor, environment_id, service_id, expected_version=version_of(expected_version)
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1266,7 +1280,7 @@ async def rollback_confirm(
     """Name what returning to the previous configuration changes; write holders only."""
     try:
         impact = await swarm.services.rollback_impact(actor, environment_id, service_id)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request, swarm, actor, error, environment_id, service_id, "Roll back", "service_detail"
         )
@@ -1304,7 +1318,7 @@ async def run_rollback(
         await swarm.service_actions.rollback(
             actor, environment_id, service_id, expected_version=version_of(expected_version)
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1337,7 +1351,7 @@ async def remove_service_confirm(
     """Name the service, its tasks and its ports; write holders only."""
     try:
         impact = await swarm.services.remove_impact(actor, environment_id, service_id)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1386,7 +1400,7 @@ async def run_remove_service(
             expected_name=expected_name,
             expected_version=version_of(expected_version),
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _service_problem(
             request,
             swarm,
@@ -1420,7 +1434,7 @@ async def save_service_access(
     """Create or replace the resource control over one service; administrators only."""
     try:
         panel = await swarm.services.access_panel(actor, environment_id, service_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await apply_access(actor, swarm.access.controls, swarm.services, panel, data)
     if refusal is None:
@@ -1456,7 +1470,7 @@ async def delete_service_access(
     """Remove the resource control over one service; administrators only."""
     try:
         panel = await swarm.services.access_panel(actor, environment_id, service_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await remove_access(actor, swarm.access.controls, panel, expected_digest)
     if refusal is None:

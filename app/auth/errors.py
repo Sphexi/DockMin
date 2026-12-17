@@ -1,6 +1,7 @@
 """The product's error classes: the base class and the errors the services raise on purpose."""
 
-from typing import Final, Self
+from enum import StrEnum
+from typing import ClassVar, Final, Self
 
 SELF_PROTECTED_REASON: Final = "self_protected"
 SELF_IDENTITY_INCOMPLETE_REASON: Final = "self_identity_incomplete"
@@ -8,12 +9,35 @@ _INSTANCE_PAGE: Final = "Administration > Instance"
 _UNKNOWN_REMEDY: Final = "If this lasts, add the local Docker socket as an environment."
 
 
+class Category(StrEnum):
+    """What a product error says about the request; the web layer answers each with a status."""
+
+    INVALID = "invalid"
+    DENIED = "denied"
+    MISSING = "missing"
+    CONFLICT = "conflict"
+    PROTECTED = "protected"
+    GONE = "gone"
+    REFUSED = "refused"
+    UNAVAILABLE = "unavailable"
+    LIMITED = "limited"
+
+
 class ProductError(Exception):
-    """Base for errors the web layer maps to a response."""
+    """Base for errors raised on purpose.
+
+    An error without a category is a fault when it reaches a route: it is logged and answered
+    with a 500, and its text is not shown. A category makes the text visible to the caller, except
+    for denied and missing ones.
+    """
+
+    category: ClassVar[Category | None] = None
 
 
 class ValidationFailed(ProductError):
     """Raised when input is unacceptable; fields maps a field name to a message for the user."""
+
+    category = Category.INVALID
 
     def __init__(self, fields: dict[str, str]) -> None:
         super().__init__("; ".join(fields.values()))
@@ -29,6 +53,8 @@ class InvalidCredentials(ProductError):
 
 class LockedOut(ProductError):
     """Raised when failures have locked a username or address out."""
+
+    category = Category.LIMITED
 
     def __init__(self, retry_after: int) -> None:
         super().__init__("Too many failed attempts. Try again later.")
@@ -46,9 +72,13 @@ class SetupTokenRejected(ProductError):
 class PermissionDenied(ProductError):
     """Raised when the caller's role does not allow the operation."""
 
+    category = Category.DENIED
+
 
 class NotFound(ProductError):
     """Base for errors the web layer answers with 404."""
+
+    category = Category.MISSING
 
 
 class UserNotFound(NotFound):
@@ -77,14 +107,19 @@ class ResourceControlNotFound(NotFound):
 class LastAdministratorError(ProductError):
     """Raised when an operation would leave the instance with no administrator able to sign in."""
 
+    category = Category.CONFLICT
+
 
 class UserHasActivity(ProductError):
     """Raised when a user with recorded activity is deleted; the user can only be disabled."""
+
+    category = Category.CONFLICT
 
 
 class SelfProtected(ProductError):
     """Raised when an action would take down the container dockmin runs in, or what it runs on."""
 
+    category = Category.PROTECTED
     reason = SELF_PROTECTED_REASON
 
     @classmethod

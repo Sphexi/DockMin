@@ -10,11 +10,17 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import StringConstraints
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import (
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    SelfProtected,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.runtime import runtime_of
 from app.self_identity import source_of
-from app.services.container_actions import BusyView, ContainerGone, ContainerStateConflict
+from app.services.container_actions import BusyView, ContainerStateConflict
 from app.services.container_import_store import PreparedContainerStore
 from app.services.container_jobs import start_container_create_job, start_container_recreate_job
 from app.services.container_joiners import JoinerReport, joiner_flags
@@ -69,8 +75,8 @@ from app.web.container_import_panel import (
 from app.web.identifiers import PathId
 from app.web.image_helpers import credential_choice_of, selected_choice
 from app.web.navigation import no_store, redirect
-from app.web.object_pages import administrator_detail, busy_message
-from app.web.problems import unreachable_copy
+from app.web.object_pages import administrator_detail, busy_message, failure_of
+from app.web.problems import HOST_FAILURES, Titles, unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.results import show_result
 from app.web.template_forms import RequestTemplate, bound_ref, container_panel, container_values
@@ -397,7 +403,7 @@ async def _context(
         return await creation.form_context(actor, environment_id)
     try:
         return await creation.form_context(actor, environment_id, source_id=source_id)
-    except (ResourceNotFound, PermissionDenied, EnvironmentUnavailable, ObjectTooLarge):
+    except (ResourceNotFound, PermissionDenied, *HOST_FAILURES):
         if strict:
             raise
         blank = await creation.form_context(actor, environment_id)
@@ -495,7 +501,7 @@ async def _review_again(
         return await _rendered_form(
             request, containers, actor, environment_id, form, state, status_code=400
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return await _rendered_form(
             request,
             containers,
@@ -539,7 +545,7 @@ async def new_container(
         request.state.template = None
     try:
         context = await _context(containers, actor, environment_id, source, strict=True)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             heading="Create container",
@@ -640,7 +646,7 @@ async def submit_form(
         return await _rendered_form(
             request, containers, actor, environment_id, form, state, status_code=400
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return await _rendered_form(
             request,
             containers,
@@ -784,7 +790,7 @@ async def create_container(
             state.with_errors({refused.field_name: str(refused)}),
             status_code=status,
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return await _rendered_form(
             request,
             containers,
@@ -836,7 +842,7 @@ async def _confirm_page(
         confirmation = await containers.recreation.recreate_confirmation(
             actor, environment_id, container_id
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             heading="Recreate container",
@@ -912,67 +918,36 @@ async def confirm_recreate(
     return await _confirm_page(request, containers, actor, environment_id, container_id)
 
 
-def _failure_of(error: Exception, containers: ContainerServices, actor: Principal) -> _Failure:
-    if isinstance(error, SelfProtected):
-        return _Failure(409, "This container is protected", str(error))
+TITLES: Final[Titles] = {
+    ContainerStateConflict: "The container cannot be recreated now",
+    CreateRefused: "The container was not recreated",
+    NameChanged: "The container changed",
+    NotRecreatable: "This container cannot be recreated",
+    ObjectBusy: "This container is busy",
+    ObjectTooLarge: "The container cannot be read",
+    PullFailed: "The image could not be pulled",
+    RecreateFailed: "The container was not recreated",
+    RestrictedOptions: "Only administrators can recreate this container",
+    SelfProtected: "This container is protected",
+    ValidationFailed: "Check the container's configuration",
+}
+
+
+def _failure_of(error: ProductError, containers: ContainerServices, actor: Principal) -> _Failure:
+    if (isinstance(error, RecreateFailed) and error.outcome_unknown) or (
+        isinstance(error, EnvironmentUnavailable) and error.kind == "outcome_unknown"
+    ):
+        return _Failure(503, UNKNOWN_RESULT, str(error), outcome_unknown=True)
+    describe = containers.actions.describe_busy
+    failure = failure_of(error, actor, TITLES, describe)
+    message, busy = failure.message, None
     if isinstance(error, ObjectBusy):
-        busy = containers.actions.describe_busy(error, actor)
-        return _Failure(409, "This container is busy", str(error), busy)
-    if isinstance(error, NameChanged):
-        return _Failure(409, "The container changed", " ".join(error.fields.values()))
-    if isinstance(error, NotRecreatable):
-        return _Failure(409, "This container cannot be recreated", str(error))
-    if isinstance(error, RestrictedOptions):
-        return _Failure(
-            400,
-            "Only administrators can recreate this container",
-            " ".join(error.fields.values()),
-        )
-    if isinstance(error, ValidationFailed):
-        return _Failure(400, "Check the container's configuration", " ".join(error.fields.values()))
-    if isinstance(error, ContainerGone):
-        return _Failure(404, "The container no longer exists", str(error))
-    if isinstance(error, ContainerStateConflict):
-        return _Failure(409, "The container cannot be recreated now", str(error))
-    if isinstance(error, PullFailed):
-        return _Failure(
-            502, "The image could not be pulled", f"{error} The original container was not changed."
-        )
-    if isinstance(error, RecreateFailed):
-        if error.outcome_unknown:
-            return _Failure(503, UNKNOWN_RESULT, str(error), outcome_unknown=True)
-        return _Failure(
-            502,
-            "The container was not recreated",
-            str(error),
-            detail=administrator_detail(error, actor),
-        )
-    if isinstance(error, CreateRefused):
-        return _Failure(
-            502,
-            "The container was not recreated",
-            str(error),
-            detail=administrator_detail(error, actor),
-        )
-    if isinstance(error, EnvironmentUnavailable):
-        if error.kind == "outcome_unknown":
-            return _Failure(503, UNKNOWN_RESULT, str(error), outcome_unknown=True)
-        return _Failure(503, *unreachable_copy(error))
-    return _Failure(503, "The container cannot be read", str(error))
-
-
-RECREATE_ERRORS = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    NotRecreatable,
-    ContainerGone,
-    ContainerStateConflict,
-    CreateRefused,
-    RecreateFailed,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-)
+        message, busy = str(error), describe(error, actor)
+    elif isinstance(error, ValidationFailed):
+        message = " ".join(error.fields.values())
+    elif isinstance(error, PullFailed):
+        message = f"{error} The original container was not changed."
+    return _Failure(failure.status, failure.title, message, busy, detail=failure.detail)
 
 
 @router.post(
@@ -1056,7 +1031,7 @@ async def recreate_container(
         return await again(429, error=str(busy))
     except RebindRefused as denied:
         return await again(403, fields={CHOICE_FIELD: str(denied)})
-    except RECREATE_ERRORS as error:
+    except ProductError as error:
         if isinstance(error, ValidationFailed) and CHOICE_FIELD in error.fields:
             return await again(400, fields=error.fields)
         failure = _failure_of(error, containers, actor)

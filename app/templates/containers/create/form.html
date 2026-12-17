@@ -3,6 +3,7 @@
 {% from "containers/create/_rows.html" import repeat_group with context %}
 {% from "containers/create/_sections.html" import choices, details, error_summary, filled, image_field, named_field, may, panel, text, toggle with context %}
 {% from "containers/create/_choices.html" import image_choices with context %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/engine_detail.html" import engine_detail_block %}
 {% from "environments/_parts.html" import kind_badge %}
 {% from "partials/error_state.html" import error_state %}
@@ -75,7 +76,7 @@
   {% if imported_ref %}
   <input type="hidden" name="imported_ref" value="{{ imported_ref }}">
   {% endif %}
-  <button type="submit" class="visually-hidden" name="intent" value="review" tabindex="-1" aria-hidden="true">Review</button>
+  {{ default_submit("Review", "intent", "review") }}
 
   {% call panel("image", "Image") %}
   {{ image_field(choices_href, "A repository with an optional tag or digest, such as nginx:1.27.") }}

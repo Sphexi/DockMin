@@ -131,7 +131,7 @@ async def review(
     services: JobServices, actor: Principal, rule_id: int, obj: QuickAddObject
 ) -> dict[str, str]:
     """Return the values a confirmation page binds an add to, read as the confirm page does."""
-    preview = await services.rules.quick_add_preview(actor, rule_id, obj)
+    preview = await services.additions.quick_add_preview(actor, rule_id, obj)
     return {
         "expected_updated_at": preview.view.rule.updated_at,
         "expected_digest": preview.digest,

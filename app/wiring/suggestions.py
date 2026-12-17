@@ -11,7 +11,7 @@ from app.services.image_queries import ImageQueryService
 from app.services.name_suggestions import NameSuggestions, SuggestionSources
 from app.services.object_inspector import EngineObjectInspector
 from app.services.registry_setup import RegistryRuntime
-from app.services.stack_queries import StackQueryService
+from app.services.stack_list_queries import StackListQueries
 from app.wiring.access import AccessServices
 from app.wiring.containers import build_container_queries
 from app.wiring.images import build_image_services
@@ -46,11 +46,11 @@ def build_name_suggestions(
             db, database, runtime, engine, registries, access, inspector, activity
         )
 
-    def stacks() -> StackQueryService:
+    def stacks() -> StackListQueries:
         compose = cast(ComposeRuntime, engine.compose)
         return build_stack_parts(
             db, runtime, engine, compose, registries, access, inspector, activity
-        ).queries
+        ).lists
 
     return NameSuggestions(
         SuggestionSources(

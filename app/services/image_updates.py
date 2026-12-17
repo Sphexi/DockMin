@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Final, Literal
 
-from app.auth.errors import PermissionDenied, ProductError, ValidationFailed
+from app.auth.errors import Category, PermissionDenied, ProductError, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import retry_busy
 from app.db.repositories.clocked import Clock, format_timestamp, utc_now
@@ -59,6 +59,8 @@ type _Key = tuple[int, str, int | None, tuple[str, ...]]
 
 class TooManyUpdateChecks(ProductError):
     """The user already has the most update checks running that one user may."""
+
+    category = Category.LIMITED
 
     def __init__(self) -> None:
         super().__init__("You have update checks running. Wait for them to finish.")

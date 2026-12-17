@@ -7,18 +7,18 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import PermissionDenied, ValidationFailed
+from app.auth.errors import PermissionDenied, ProductError, ValidationFailed
 from app.auth.principal import Principal
-from app.services.git_source import GitSourceForm
+from app.services.git_source import GitSourceForm, GitSourceUnavailable
 from app.services.stack_git import StackGitService
 from app.services.stack_views import GitSourceView, StackDetail, checked_name
 from app.web.flash import Flash
 from app.web.identifiers import PathId
 from app.web.object_pages import page_response, problem_page, redirect, route, unavailable_page
+from app.web.problems import HOST_FAILURES
 from app.web.stack_git_pages import (
     NOT_GIT_BACKED,
     UNAVAILABLE_FAILURE,
-    UNAVAILABLE_HOST,
     GitFormState,
     blank_state,
     git_code,
@@ -79,18 +79,12 @@ def _short(commit: str) -> str:
     return commit[:SHORT_COMMIT]
 
 
-def _problem_of(error: Exception, stacks: StackServices, actor: Principal) -> Problem:
+def _problem_of(error: ProductError, stacks: StackServices, actor: Principal) -> Problem:
     code = git_code(error)
     if code is not None:
         failure = git_failure(code)
         return Problem(failure.status, failure=failure)
     return problem_of(error, stacks, actor)
-
-
-def _known(error: Exception) -> None:
-    """Re-raise an error no page answers."""
-    if not isinstance(error, STACK_ERRORS) and git_code(error) is None:
-        raise error
 
 
 def _unavailable(request: Request, heading: str, back_href: str, back_label: str) -> Response:
@@ -140,7 +134,7 @@ async def new_from_git(
     environment_id: PathId,
 ) -> Response:
     """Show the create-from-repository form; create access is needed."""
-    await stacks.queries.create_context(actor, environment_id)
+    await stacks.details.create_context(actor, environment_id)
     if _git(stacks) is None:
         return _unavailable(
             request, "Create stack", list_path(request, environment_id), "Back to stacks"
@@ -157,7 +151,7 @@ async def create_from_git(
     environment_id: PathId,
 ) -> Response:
     """Read the repository, store the stack and start its first deployment as a job."""
-    await stacks.queries.create_context(actor, environment_id)
+    await stacks.details.create_context(actor, environment_id)
     service = _git(stacks)
     if service is None:
         return _unavailable(
@@ -196,8 +190,7 @@ async def create_from_git(
             created = await service.create_from_git(
                 actor, environment_id, name=name, form=source, variables=variables
             )
-    except Exception as error:
-        _known(error)
+    except (*STACK_ERRORS, GitSourceUnavailable) as error:
         problem = _problem_of(error, stacks, actor)
     else:
         return deploy_job(
@@ -242,8 +235,8 @@ async def _load(
     if service is None:
         return _unavailable(request, heading, back_href, "Back to the stack")
     try:
-        detail = await stacks.queries.detail(actor, environment_id, stack_name)
-    except UNAVAILABLE_HOST as unavailable:
+        detail = await stacks.details.detail(actor, environment_id, stack_name)
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, heading, unavailable, back_href, "Back to the stack", region=None
         )
@@ -302,8 +295,7 @@ async def pull(
         outcome = await service.pull_from_git(
             actor, environment_id, stack_name, expected_commit=posted.get("expected_commit", "")
         )
-    except Exception as error:
-        _known(error)
+    except (*STACK_ERRORS, GitSourceUnavailable) as error:
         return _refused_page(
             request,
             heading,
@@ -405,8 +397,7 @@ async def source_save(
         await loaded.service.update_source(
             actor, environment_id, stack_name, form=source, expected_updated_at=expected
         )
-    except Exception as error:
-        _known(error)
+    except (*STACK_ERRORS, GitSourceUnavailable) as error:
         return _refused_page(
             request,
             heading,
@@ -484,8 +475,7 @@ async def detach(
             stack_name,
             expected_updated_at=posted.get("expected_updated_at", ""),
         )
-    except Exception as error:
-        _known(error)
+    except (*STACK_ERRORS, GitSourceUnavailable) as error:
         return _refused_page(
             request,
             heading,

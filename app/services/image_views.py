@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal, Protocol
 
-from app.auth.errors import ProductError, ValidationFailed
+from app.auth.errors import Category, ProductError, ValidationFailed
 from app.db.repositories.pagination import (
     Page,
 )
@@ -108,12 +108,16 @@ type BatchStatus = Literal["removed", "in_use", "changed", "busy", "gone", "unre
 class ImageGone(ProductError):
     """The image vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self) -> None:
         super().__init__("The image no longer exists.")
 
 
 class ImageInUse(ProductError):
     """Containers use the image; the message and count are the product's own, never the Engine's."""
+
+    category = Category.CONFLICT
 
     def __init__(self, containers: int) -> None:
         super().__init__("The image is used by one or more containers.")
@@ -123,12 +127,16 @@ class ImageInUse(ProductError):
 class ImageHasDependents(ProductError):
     """Other images are built on this one."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__("Other images are built on this one. Remove them first.")
 
 
 class ImageChangedSinceReview(ValidationFailed):
     """The image is no longer the one the caller reviewed; nothing was changed."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"image": CHANGED_SINCE_REVIEW})

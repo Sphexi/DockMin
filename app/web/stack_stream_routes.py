@@ -71,7 +71,7 @@ async def job_stream(
     jobs = runtime_of(request).require_engine().stack_jobs
     slots = runtime_of(request).require_engine().stream_slots
     async with app_stack_services(runtime_of(request)) as stacks:
-        await stacks.queries.require_environment(actor, environment_id)
+        await stacks.gate.require_environment(actor, environment_id)
     first = jobs.view(job_id, actor)
     if first.environment_id != environment_id or first.stack_kind != "compose":
         raise ResourceNotFound("not found")

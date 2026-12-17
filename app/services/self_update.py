@@ -23,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.auth.principal import Principal
 from app.backup.paths import remove_directory
 from app.config import DB_FILENAME
@@ -230,6 +230,8 @@ _ROLLED_BACK_SUFFIX: Final = " The previous container was started again."
 
 class UpdateRefused(ProductError):
     """The instance cannot be updated now, or the request is stale; the message is product text."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: UpdateRefusal, message: str | None = None) -> None:
         super().__init__(message or UPDATE_REFUSALS[reason])

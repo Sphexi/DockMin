@@ -274,7 +274,7 @@ async def test_a_project_of_only_leftovers_is_marked_and_one_with_a_stopped_cont
     project_box(host, 1, "Held", state="exited")
     host.add_volume("held_data", labels={PROJECT_LABEL: "Held"})
 
-    projects = {p.name: p for p in await stack_rig.fresh().queries.unmanaged(ADMIN, ENV_A)}
+    projects = {p.name: p for p in await stack_rig.fresh().lists.unmanaged(ADMIN, ENV_A)}
 
     left_only, held = projects["left"], projects["held"]
     assert left_only.leftovers_only is True
@@ -300,7 +300,7 @@ async def test_hostile_volume_names_are_not_linkable_and_long_ones_keep_their_fu
     host.add_volume(LONG_NAME, labels=odd)
     host.add_volume("spaced_data", labels={PROJECT_LABEL: "has space"})
 
-    projects = {p.name: p for p in await stack_rig.fresh().queries.unmanaged(ADMIN, ENV_A)}
+    projects = {p.name: p for p in await stack_rig.fresh().lists.unmanaged(ADMIN, ENV_A)}
 
     shown = {item.name: item for item in projects["odd"].leftover_volumes}
     assert shown[HOSTILE_NAME].linkable is False

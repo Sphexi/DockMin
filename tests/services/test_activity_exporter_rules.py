@@ -48,15 +48,15 @@ def app(settings: Settings, attach_app: AttachApp) -> FastAPI:
 
 
 async def get_rule(services: JobServices, rule_id: int) -> object:
-    return await services.rules.get(STANDARD, rule_id)
+    return await services.access.get(STANDARD, rule_id)
 
 
 async def detail_of(services: JobServices, rule_id: int) -> object:
-    return await services.rules.detail(STANDARD, rule_id)
+    return await services.queries.detail(STANDARD, rule_id)
 
 
 async def preview_delete(services: JobServices, rule_id: int) -> object:
-    return await services.rules.delete_preview(STANDARD, rule_id)
+    return await services.previews.delete_preview(STANDARD, rule_id)
 
 
 async def delete(services: JobServices, rule_id: int) -> None:
@@ -64,7 +64,7 @@ async def delete(services: JobServices, rule_id: int) -> None:
 
 
 async def runs_of(services: JobServices, rule_id: int) -> object:
-    return await services.rules.runs(STANDARD, rule_id, limit=5)
+    return await services.queries.runs(STANDARD, rule_id, limit=5)
 
 
 PATHS: list[Access] = [get_rule, detail_of, preview_delete, delete, runs_of]
@@ -100,7 +100,7 @@ async def test_a_demoted_owner_reaches_an_exporter_rule_on_no_path_and_it_and_it
 ) -> None:
     async with job_services(started_app) as services:
         rule_id = await exporter_rule(started_app, services)
-        await services.rules.runs(ADMIN, rule_id, limit=5)
+        await services.queries.runs(ADMIN, rule_id, limit=5)
         async with started_app.state.runtime.database.session() as db:
             await db.execute(
                 "UPDATE automation_rule SET created_by_user_id = ? WHERE id = ?",
@@ -112,7 +112,7 @@ async def test_a_demoted_owner_reaches_an_exporter_rule_on_no_path_and_it_and_it
             )
 
         outcomes = await refusals(services, rule_id)
-        visible_to_admin = await services.rules.get(ADMIN, rule_id)
+        visible_to_admin = await services.access.get(ADMIN, rule_id)
 
     assert outcomes == [ResourceNotFound] * len(PATHS)
     assert visible_to_admin.id == rule_id
@@ -132,7 +132,7 @@ async def test_an_exporter_rules_delete_preview_counts_the_events_the_deletion_w
                 (rule_id, CURSOR),
             )
 
-        preview = await services.rules.delete_preview(ADMIN, rule_id)
+        preview = await services.previews.delete_preview(ADMIN, rule_id)
 
     [total] = await rows(started_app, "SELECT count(*) AS n FROM activity_event")
     assert preview.export_release is not None
@@ -157,7 +157,7 @@ async def test_only_an_exporter_rules_delete_preview_carries_the_release_figure(
             schedule_expression="3600",
         )
 
-        preview = await services.rules.delete_preview(ADMIN, rule.id)
+        preview = await services.previews.delete_preview(ADMIN, rule.id)
 
     assert preview.export_release is None
 

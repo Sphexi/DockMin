@@ -1,5 +1,6 @@
 {# Import with context: the form carries the CSRF token. #}
 {% from "partials/checkbox_field.html" import checkbox_field %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/key_value_rows.html" import key_value_rows %}
 
@@ -85,7 +86,7 @@
 {% macro network_form(offered, driver, values, errors, is_admin, option_keys, option_count, label_count, row_cap, post_href, list_href) %}
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button type="submit" class="visually-hidden" name="step" value="create" tabindex="-1" aria-hidden="true">Create network</button>
+  {{ default_submit("Create network", "step", "create") }}
 
   <section class="panel create-section" aria-labelledby="network-title">
     <h2 class="create-section__title" id="network-title">Network</h2>

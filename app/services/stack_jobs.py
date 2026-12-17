@@ -12,7 +12,7 @@ from functools import partial
 from itertools import islice
 from typing import Final, Literal
 
-from app.auth.errors import ProductError, ResourceNotFound
+from app.auth.errors import Category, ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.compose_cli.buildx import BuildEvent, LogLine, VertexUpdate
 from app.compose_cli.parsers import ProgressEvent
@@ -79,6 +79,8 @@ _RESOURCE_KINDS: Final = frozenset(
 
 class TooManyStackJobs(ProductError):
     """A user or the process has no free job slot; the message names the limit reached."""
+
+    category = Category.LIMITED
 
     def __init__(self, scope: Literal["user", "process"]) -> None:
         if scope == "user":

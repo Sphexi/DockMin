@@ -23,7 +23,6 @@ from app.services.container_logs import (
     LogQuery,
 )
 from app.services.container_stats import KeepAlive
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import TooManyStreams
 from app.services.stack_document import STACK_NAME
 from app.services.stack_logs import (
@@ -57,6 +56,7 @@ from app.web.container_stream_routes import (
 )
 from app.web.identifiers import PathId
 from app.web.object_pages import self_href
+from app.web.problems import HOST_FAILURES
 from app.web.swarm_routes import Namespace
 from app.web.templating import is_htmx_request
 from app.wiring.stacks import app_stack_services
@@ -69,7 +69,6 @@ SERVICES_PARAM: Final = "services"
 SERVICE_VALUES_MAX: Final = 256
 SERVICE_NAME_MAX: Final = 255
 SEGMENT_MAX: Final = 128
-UNAVAILABLE: Final = (EnvironmentUnavailable, ObjectTooLarge)
 
 type StackKind = Literal["compose", "swarm"]
 
@@ -238,7 +237,7 @@ async def _stream_response(
         return _invalid_query(invalid)
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _ClosingResponse(
@@ -258,7 +257,7 @@ async def _download_response(
         return _invalid_query(invalid)
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _ClosingResponse(
@@ -388,13 +387,13 @@ async def _read_view(
             tail = await tail_of(actor, environment_id, name, query, services)
         except TooManyStreams as refused:
             failure = _failure(429, "Too many live views are open", refused)
-        except UNAVAILABLE as unavailable:
+        except HOST_FAILURES as unavailable:
             failure = _failure(503, "Logs are not available", unavailable)
         else:
             return tail.members, tail, None
     try:
         info = await members_of(actor, environment_id, name, services)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return None, None, failure or _failure(503, "Logs are not available", unavailable)
     return info, None, failure
 

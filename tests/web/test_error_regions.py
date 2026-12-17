@@ -8,7 +8,8 @@ import pytest
 from httpx import AsyncClient
 
 from app.services.object_inspector import EnvironmentUnavailable
-from app.services.stack_queries import StackQueryService
+from app.services.stack_detail_queries import StackDetailQueries
+from app.services.stack_list_queries import StackListQueries
 from app.web.object_pages import Region
 from tests.access_support import container_id
 from tests.docker_engine.container_engine import ContainerEngine
@@ -172,7 +173,7 @@ async def test_each_standalone_fragment_answers_a_down_host_with_try_again_for_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     take_down(container_host)
-    monkeypatch.setattr(StackQueryService, "detail", host_gone)
+    monkeypatch.setattr(StackDetailQueries, "detail", host_gone)
 
     observed = await fetch_all(admin_client, f"/environments/{world.remote_id}", STANDALONE)
 
@@ -220,7 +221,7 @@ async def test_each_standalone_list_logs_tab_and_overview_retries_only_its_own_e
     async with world.app.state.runtime.database.session() as db:
         await seed_stack_rows(db, world.remote_id, (STACK, "compose"))
     take_down(container_host)
-    monkeypatch.setattr(StackQueryService, "page", host_gone)
+    monkeypatch.setattr(StackListQueries, "page", host_gone)
     base = f"/environments/{world.remote_id}"
 
     observed = await fetch_embedded(

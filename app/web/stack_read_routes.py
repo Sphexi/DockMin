@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import ResourceNotFound
+from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.services.host_read_stash import HostReadStash
 from app.services.stack_host_read import HostReadReport
@@ -21,13 +21,12 @@ from app.web.object_pages import (
     route,
     unavailable_page,
 )
+from app.web.problems import HOST_FAILURES
 from app.web.stack_pages import Problem
 from app.web.stack_read_pages import HostReads, Kind, read_page
-from app.web.stack_routes import STACK_ERRORS, UNAVAILABLE, ProjectName
+from app.web.stack_routes import STACK_ERRORS, ProjectName
 from app.web.stack_routes import problem_of as stack_problem
-from app.web.swarm_routes import UNAVAILABLE as SWARM_UNAVAILABLE
 from app.web.swarm_routes import Namespace, swarm_path, swarm_router
-from app.web.swarm_stack_manage_routes import SWARM_ERRORS
 from app.wiring.providers.hosts import Environments, Stacks, Swarm
 from app.wiring.stacks import StackServices
 
@@ -136,8 +135,8 @@ async def read_host(
     _administrators_only(actor)
     list_href = route(request, "environment_stack_list", environment_id=environment_id)
     try:
-        await stacks.queries.adopt_context(actor, environment_id, project)
-    except UNAVAILABLE as unavailable:
+        await stacks.lists.adopt_context(actor, environment_id, project)
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Read from host", unavailable, list_href, "Back to stacks", region=None
         )
@@ -156,7 +155,7 @@ def _refused(
     environment_id: int,
     kind: Kind,
     name: str,
-    error: Exception,
+    error: ProductError,
 ) -> Response:
     problem = stack_problem(error, stacks, actor)
     links = _hrefs(request, kind, environment_id, name)
@@ -185,8 +184,8 @@ async def adopt_as_is(
     _administrators_only(actor)
     list_href = route(request, "environment_stack_list", environment_id=environment_id)
     try:
-        await stacks.queries.adopt_context(actor, environment_id, project)
-    except UNAVAILABLE as unavailable:
+        await stacks.lists.adopt_context(actor, environment_id, project)
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Adopt stack", unavailable, list_href, "Back to stacks", region=None
         )
@@ -233,7 +232,7 @@ async def read_cluster(
     list_href = swarm_path(request, "stack_list", environment_id=environment_id)
     try:
         found = await swarm_services.stacks.adopt_context(actor, environment_id, namespace)
-    except SWARM_UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Reconstruct from the cluster",
@@ -244,7 +243,7 @@ async def read_cluster(
         )
     try:
         report = await stacks.reader.read_swarm(actor, environment_id, found.name)
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         return _refused(request, stacks, actor, environment_id, "swarm", found.name, error)
     token = _kept(stash, actor, environment_id, "swarm", report)
     return await _result(request, environments, actor, environment_id, "swarm", report, token)
@@ -269,7 +268,7 @@ async def adopt_cluster_as_is(
     list_href = swarm_path(request, "stack_list", environment_id=environment_id)
     try:
         found = await swarm_services.stacks.adopt_context(actor, environment_id, namespace)
-    except SWARM_UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Adopt stack", unavailable, list_href, "Back to stacks", region=None
         )
@@ -289,7 +288,7 @@ async def adopt_cluster_as_is(
         await stacks.swarm_adopter.adopt(
             actor, environment_id, found.name, prepared=held, as_is=True
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         return _refused(request, stacks, actor, environment_id, "swarm", found.name, error)
     stash.discard(token)
     detail = swarm_path(

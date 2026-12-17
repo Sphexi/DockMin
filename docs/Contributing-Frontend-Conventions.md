@@ -30,7 +30,7 @@ return render_page(request, "stacks.html", {"stacks": stacks})
 
 ## Targets and swaps
 
-`hx-get`, `hx-post`, `hx-target`, `hx-swap`, `hx-trigger` and `hx-push-url` are written in the template. JavaScript sets no HTMX attribute and issues no HTMX request; [`app/static/js/app.js`](https://github.com/Sphexi/DockMin/blob/main/app/static/js/app.js) only reads the `hx-trigger` of an element to tell a poll (`every …`) from other requests.
+`hx-get`, `hx-post`, `hx-target`, `hx-swap`, `hx-trigger` and `hx-push-url` are written in the template. JavaScript sets no HTMX attribute, and issues an HTMX request only to repeat a poll that a hidden tab skipped ([Polls](#polls)); [`app/static/js/app.js`](https://github.com/Sphexi/DockMin/blob/main/app/static/js/app.js) otherwise only reads them: `hx-trigger` to tell a poll (`every …`) or a background refresh from what the user asked for, and `hx-swap` to tell whether an error would replace its region.
 
 - Script opens the stats, log, job and image transfer event streams (`EventSource`) and the terminal WebSocket, and makes one `fetch` to read why a log stream was refused. Every other request is made by HTMX or by the browser.
 - A response may carry an element with `hx-swap-oob="true"`. HTMX replaces the element with the same id on the page, in addition to the swap into the request's target. The Activity filter form uses this to show field errors.
@@ -52,6 +52,14 @@ Every element carrying an HTMX attribute also carries the plain equivalent: `hre
 
 - A list whose HTMX answer is its whole results element (`<kind>s-results`: notices, the table and the controls below it) passes `region_id` to `data_table`. Its sort and page links then carry `hx-target="#<kind>s-results"` and `hx-swap="innerHTML"`, so each answer replaces the region instead of nesting inside it.
 - URLs come from the `route_path()` global for routes and the `static_path()` global for assets. `static_path()` appends the file's modification time as a `?v=` query, so a changed asset is not served from cache.
+- Files under `/static` of 1 KiB or more are sent with gzip to a client that accepts it. Pages, fragments and event streams are never compressed.
+
+## Polls
+
+- A region polls with `hx-trigger="every <n>s"` on the region itself. Its final state renders without `hx-get`, which stops the poll.
+- `app.js` skips a poll that comes due while the tab is hidden, and makes each skipped poll once when the tab is shown. A stopped poll stays stopped.
+- The give-up time of the restart and update pages is extended to 10 seconds after the tab is shown.
+- A failed poll: [Failed requests](Contributing-Frontend-Conventions-Accessibility#failed-requests).
 
 ## CSRF
 
@@ -68,7 +76,7 @@ A form that can be submitted without JavaScript needs the hidden input as well a
 ```
 
 - The token is a 256-bit URL-safe string in the CSRF cookie ([Cookies](Reference-Security#cookies)). Script never reads it; it reaches the page through the template context. The cookie is set only on a request that minted a token.
-- Names and the header constant are in [`app/web/csrf.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/csrf.py). `enforce_csrf` is an application-wide dependency. A mutating request without the cookie's token, or from another origin, is refused as forbidden.
+- Names and the header constant are in [`app/web/csrf.py`](https://github.com/Sphexi/DockMin/blob/main/app/web/csrf.py). `enforce_csrf` is an application-wide dependency. A mutating request without the cookie's token, or from another origin, is refused with `403` (`StalePage` or `OriginRefused`), each with [its own copy](Contributing-Frontend-Conventions-Accessibility#error-copy).
 
 | Exemption | Reason |
 |---|---|

@@ -20,6 +20,7 @@ import anyio
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     PermissionDenied,
     ProductError,
     ResourceNotFound,
@@ -208,6 +209,8 @@ class RestrictedContainer(PermissionDenied):
 
 class AttachNotAvailable(ProductError):
     """The container is not one to attach to; the message says why and points at exec."""
+
+    category = Category.CONFLICT
 
 
 class AttachBusy(ObjectBusy):

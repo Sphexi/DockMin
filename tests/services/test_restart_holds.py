@@ -14,9 +14,10 @@ from app.db.engine import Session
 from app.db.repositories.automation_rule import AutomationRule, AutomationRuleRepository
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.db.repositories.restart_hold import RestartHoldRepository
-from app.services import automation_rules
+from app.services import automation_rule_queries
 from app.services.activity import ActivityRecorder, SubsystemActor, UserActor
-from app.services.automation_rules import HOLDS_SHOWN, HOLDS_UNAVAILABLE, NOT_HELD
+from app.services.automation_rule_queries import HOLDS_SHOWN, HOLDS_UNAVAILABLE
+from app.services.automation_rules import NOT_HELD
 from app.services.restart_holds import (
     EXHAUSTED_ACTION,
     HEALTH_CHECKER,
@@ -341,7 +342,7 @@ async def test_the_holds_of_a_rule_list_name_and_times_newest_first(
         await hold_on(started_app, ticking, world, rule, WEB, "web")
         ticking.advance(STEP)
 
-        listed = await services.rules.holds(ADMIN, rule.id)
+        listed = await services.queries.holds(ADMIN, rule.id)
 
     assert [(held.container_id, held.name) for held in listed.containers] == [
         (WEB, "web"),
@@ -362,7 +363,7 @@ async def test_a_standard_owner_is_shown_only_the_held_containers_they_may_read(
             await hold_on(started_app, ticking, world, rule, container_id, name)
             ticking.advance(STEP)
 
-        listed = await services.rules.holds(STANDARD, rule.id)
+        listed = await services.queries.holds(STANDARD, rule.id)
 
     assert {held.container_id for held in listed.containers} == {DB, JOB}
 
@@ -380,7 +381,7 @@ async def test_only_the_newest_fifty_holds_are_checked_and_listed_and_the_rest_a
             await hold_on(started_app, ticking, world, rule, f"{number:064x}", f"held-{number}")
             ticking.advance(timedelta(seconds=1))
 
-        listed = await services.rules.holds(ADMIN, rule.id)
+        listed = await services.queries.holds(ADMIN, rule.id)
 
     newest = [f"held-{number}" for number in range(total - 1, total - 1 - HOLDS_SHOWN, -1)]
     assert [held.name for held in listed.containers] == newest
@@ -403,7 +404,7 @@ async def test_a_hold_on_a_container_the_host_no_longer_has_is_not_listed(
         await hold_on(started_app, ticking, world, rule, DB, "db")
         ticking.advance(STEP)
 
-        listed = await services.rules.holds(owner, rule.id)
+        listed = await services.queries.holds(owner, rule.id)
 
     assert [held.container_id for held in listed.containers] == [DB]
     assert (listed.more, listed.note) == (0, None)
@@ -426,7 +427,7 @@ async def test_the_count_of_further_holds_includes_only_containers_the_viewer_ca
     listed_first: str,
     more: int,
 ) -> None:
-    monkeypatch.setattr(automation_rules, "HOLDS_SHOWN", 1)
+    monkeypatch.setattr(automation_rule_queries, "HOLDS_SHOWN", 1)
     async with job_services_on_hosts(started_app) as services:
         rule = await services.rules.create(owner, **arguments(world))
         ticking.advance(STEP)
@@ -434,7 +435,7 @@ async def test_the_count_of_further_holds_includes_only_containers_the_viewer_ca
             await hold_on(started_app, ticking, world, rule, container_id)
             ticking.advance(STEP)
 
-        listed = await services.rules.holds(owner, rule.id)
+        listed = await services.queries.holds(owner, rule.id)
 
     assert [held.container_id for held in listed.containers] == [listed_first]
     assert listed.more == more
@@ -453,7 +454,7 @@ async def test_an_owner_who_lost_the_environment_sees_the_rule_with_no_holds(
         )
 
     async with job_services_on_hosts(started_app) as services:
-        listed = await services.rules.holds(STANDARD, rule.id)
+        listed = await services.queries.holds(STANDARD, rule.id)
 
     assert (listed.containers, listed.more, listed.note) == ((), 0, None)
 
@@ -469,7 +470,7 @@ async def test_a_host_that_cannot_be_read_leaves_a_note_in_place_of_the_list(
     shared_host.route("GET", f"/containers/{DB}/json", Refuse())
 
     async with job_services_on_hosts(started_app) as services:
-        listed = await services.rules.holds(STANDARD, rule.id)
+        listed = await services.queries.holds(STANDARD, rule.id)
 
     assert (listed.containers, listed.note) == ((), HOLDS_UNAVAILABLE)
 
@@ -481,7 +482,7 @@ async def test_the_holds_of_a_rule_are_not_shown_to_a_user_who_does_not_own_it(
         rule = await services.rules.create(ADMIN, **arguments(world))
 
         with pytest.raises(ResourceNotFound):
-            await services.rules.holds(STRANGER, rule.id)
+            await services.queries.holds(STRANGER, rule.id)
 
 
 async def test_a_manual_release_is_a_user_action_naming_the_rule_and_ends_the_hold(
@@ -495,7 +496,7 @@ async def test_a_manual_release_is_a_user_action_naming_the_rule_and_ends_the_ho
         mark = await last_event_id(started_app)
 
         await services.rules.release_hold(ADMIN, rule.id, DB)
-        remaining = await services.rules.holds(ADMIN, rule.id)
+        remaining = await services.queries.holds(ADMIN, rule.id)
 
     [row] = await released_rows(started_app, mark)
     assert (row["actor_type"], row["actor_user_id"], row["result"]) == (
@@ -528,7 +529,7 @@ async def test_the_owner_of_a_rule_may_release_a_container_they_may_change(
 
         await services.rules.release_hold(STANDARD, rule.id, DB)
 
-        assert (await services.rules.holds(STANDARD, rule.id)).containers == ()
+        assert (await services.queries.holds(STANDARD, rule.id)).containers == ()
 
 
 async def test_an_administrator_may_release_a_hold_of_a_rule_another_user_owns(
@@ -542,7 +543,7 @@ async def test_an_administrator_may_release_a_hold_of_a_rule_another_user_owns(
 
         await services.rules.release_hold(ADMIN, rule.id, DB)
 
-        assert (await services.rules.holds(STANDARD, rule.id)).containers == ()
+        assert (await services.queries.holds(STANDARD, rule.id)).containers == ()
 
 
 async def test_a_user_who_does_not_own_the_rule_cannot_release_and_nothing_is_recorded(
@@ -559,7 +560,7 @@ async def test_a_user_who_does_not_own_the_rule_cannot_release_and_nothing_is_re
             await services.rules.release_hold(STRANGER, rule.id, DB)
 
         assert [
-            held.container_id for held in (await services.rules.holds(ADMIN, rule.id)).containers
+            held.container_id for held in (await services.queries.holds(ADMIN, rule.id)).containers
         ] == [DB]
     assert await events(started_app, since=mark) == []
 
@@ -589,7 +590,7 @@ async def test_a_container_the_owner_cannot_change_is_refused_with_no_row_and_th
 
     assert await events(started_app, since=mark) == []
     async with job_services_on_hosts(started_app) as services:
-        still = await services.rules.holds(ADMIN, rule.id)
+        still = await services.queries.holds(ADMIN, rule.id)
     assert [held.container_id for held in still.containers] == [container_id]
 
 
@@ -607,7 +608,7 @@ async def test_a_release_of_a_container_the_rule_does_not_hold_is_refused_and_le
         with pytest.raises(ValidationFailed) as refused:
             await services.rules.release_hold(ADMIN, bystander.id, DB)
         ticking.advance(STEP)
-        standing = await services.rules.holds(ADMIN, holder.id)
+        standing = await services.queries.holds(ADMIN, holder.id)
 
     assert refused.value.fields == {"container": NOT_HELD}
     [row] = await released_rows(started_app, mark)
@@ -684,7 +685,7 @@ async def enabled_rule_stored_before_auto_release(
             "UPDATE automation_rule SET parameters = ? WHERE id = ?",
             (STORED_WITHOUT_AUTO_RELEASE, rule.id),
         )
-    stored: AutomationRule = await services.rules.get(ADMIN, rule.id)
+    stored: AutomationRule = await services.access.get(ADMIN, rule.id)
     return stored
 
 

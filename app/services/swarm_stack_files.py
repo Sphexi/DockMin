@@ -42,7 +42,7 @@ from app.services.stack_file_views import (
     stored_placeholders,
     uses_of,
 )
-from app.services.stack_queries import StackQueryService
+from app.services.stack_inputs import StackInputs
 from app.services.stack_views import FileView, VariableSet
 from app.services.swarm_stack_plan import SwarmStackPlanner
 from app.services.swarm_stacks import NAMESPACE_ROUTE
@@ -87,7 +87,7 @@ class SwarmStackFiles:
     _db: Session
     _hosts: HostClients
     _planner: SwarmStackPlanner
-    _queries: StackQueryService
+    _inputs: StackInputs
     _stacks: StackRepository
     _environments: EnvironmentRepository
     _locks: ObjectLockRegistry
@@ -135,13 +135,13 @@ class SwarmStackFiles:
             text = checked_content(content)
             audit.detail.update(file_written=checked, file_kind=file_kind(secret))
             environment = await self._hosts.environment(environment_id)
-            await self._queries.ready()
+            await self._inputs.ready()
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
             async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
                 row = await self._reread(environment_id, row.name)
                 self._require_inputs(row, expected_inputs_digest)
                 candidate = candidate_with(
-                    await self._queries.stored_files(row), checked, text, secret
+                    await self._inputs.stored_files(row), checked, text, secret
                 )
                 await self._planner.validate(
                     actor,
@@ -203,7 +203,7 @@ class SwarmStackFiles:
             if FILE_NAME.fullmatch(file) is None:
                 raise ResourceNotFound("not found")
             environment = await self._hosts.environment(environment_id)
-            await self._queries.ready()
+            await self._inputs.ready()
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
             async with hold_all(self._locks, [stack_key(environment_id, row.name)], holder):
                 row = await self._reread(environment_id, row.name)
@@ -223,7 +223,7 @@ class SwarmStackFiles:
                     compose_text=row.compose_file,
                     variables=None,
                     existing=True,
-                    files=candidate_without(await self._queries.stored_files(row), file),
+                    files=candidate_without(await self._inputs.stored_files(row), file),
                 )
                 await retry_busy(
                     partial(

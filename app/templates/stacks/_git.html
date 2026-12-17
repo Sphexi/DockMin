@@ -1,6 +1,7 @@
 {# Import with context. #}
 {% from "environments/_parts.html" import when with context %}
 {% from "partials/badge.html" import badge %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/radio_field.html" import radio_field %}
 {% from "stacks/_form.html" import variables_block with context %}
@@ -97,6 +98,7 @@
 {% macro git_create_form(form, post_href, cancel_href, cap, blocked) %}
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Create from repository", disabled=blocked) }}
   <section class="panel create-section" aria-labelledby="git-stack-title">
     <h2 class="create-section__title" id="git-stack-title">Stack</h2>
     <div class="create-section__body">
@@ -194,6 +196,7 @@
 {% set blocked = compose is not none %}
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Save changes", "next", "save", disabled=blocked) }}
   <input type="hidden" name="expected_file_digest" value="{{ expected_file_digest }}">
   {% if expected_inputs_digest is not none %}
   <input type="hidden" name="expected_inputs_digest" value="{{ expected_inputs_digest }}">

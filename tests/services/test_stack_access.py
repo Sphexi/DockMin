@@ -91,7 +91,10 @@ async def test_a_standard_user_is_refused_each_restricted_option_at_its_compose_
     rig = stack_rig
 
     outcomes = await validation_outcomes(
-        rig.fresh().queries, STANDARD, ENV_A, {**RESTRICTED_DOCUMENTS, "reserved": RESERVED_LABEL}
+        rig.fresh().candidates,
+        STANDARD,
+        ENV_A,
+        {**RESTRICTED_DOCUMENTS, "reserved": RESERVED_LABEL},
     )
 
     assert {
@@ -114,7 +117,7 @@ async def test_an_administrator_is_accepted_for_those_options_and_told_which_wer
     rig = stack_rig
 
     outcomes = await validation_outcomes(
-        rig.fresh().queries, ADMIN, ENV_B, {**RESTRICTED_DOCUMENTS, "reserved": RESERVED_LABEL}
+        rig.fresh().candidates, ADMIN, ENV_B, {**RESTRICTED_DOCUMENTS, "reserved": RESERVED_LABEL}
     )
 
     assert {key: outcomes[key].restricted for key in RESTRICTED_DOCUMENTS} == {
@@ -128,9 +131,11 @@ async def test_constructs_that_read_server_files_are_refused_for_everyone_and_no
 ) -> None:
     rig = stack_rig
 
-    as_admin = await validation_outcomes(rig.fresh().queries, ADMIN, ENV_B, FILE_READING_DOCUMENTS)
+    as_admin = await validation_outcomes(
+        rig.fresh().candidates, ADMIN, ENV_B, FILE_READING_DOCUMENTS
+    )
     as_standard = await validation_outcomes(
-        rig.fresh().queries, STANDARD, ENV_A, FILE_READING_DOCUMENTS
+        rig.fresh().candidates, STANDARD, ENV_A, FILE_READING_DOCUMENTS
     )
 
     assert {key: error.reason for key, error in as_admin.items()} == dict.fromkeys(
@@ -178,9 +183,9 @@ async def test_a_standard_user_cannot_change_a_stack_while_any_container_is_hidd
         ],
         StackRejected,
     )
-    hidden = await rig.fresh().queries.remove_confirmation(STANDARD, ENV_A, "hid")
-    visible = await rig.fresh().queries.redeploy_confirmation(STANDARD, ENV_A, "ro")
-    administrator = await rig.fresh().queries.remove_confirmation(ADMIN, ENV_A, "hid")
+    hidden = await rig.fresh().confirmations.remove_confirmation(STANDARD, ENV_A, "hid")
+    visible = await rig.fresh().confirmations.redeploy_confirmation(STANDARD, ENV_A, "ro")
+    administrator = await rig.fresh().confirmations.remove_confirmation(ADMIN, ENV_A, "hid")
 
     assert {error.reason for error in refusals} == {"restricted"}
     assert rig.host.mutations() == mutations
@@ -196,14 +201,14 @@ async def test_a_user_without_access_to_the_environment_is_told_nothing_in_it_ex
     rig = stack_rig
     await seed_stack_row(rig, ENV_A, SHOP, VOLUME_FILE, owner_user_id=STANDARD.user_id)
     await EnvironmentAccessRepository(rig.db).remove_user("environment", ENV_A, STANDARD.user_id)
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
     await raised_by(
         [
-            queries.page(STANDARD, ENV_A),
-            queries.detail(STANDARD, ENV_A, SHOP),
-            queries.create_context(STANDARD, ENV_A),
-            queries.validate(
+            services.lists.page(STANDARD, ENV_A),
+            services.details.detail(STANDARD, ENV_A, SHOP),
+            services.details.create_context(STANDARD, ENV_A),
+            services.candidates.validate(
                 STANDARD, ENV_A, name="fresh", compose_text=VOLUME_FILE, variables=None
             ),
             rig.fresh().actions.create(STANDARD, ENV_A, name="fresh", compose_text=VOLUME_FILE),

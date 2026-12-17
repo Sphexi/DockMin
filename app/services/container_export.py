@@ -11,6 +11,7 @@ import anyio
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     ProductError,
     ResourceNotFound,
     SelfProtected,
@@ -135,9 +136,13 @@ _MOUNTS_UNKNOWN: Final = (
 class ContainerExportBusy(ProductError):
     """No export slot is free."""
 
+    category = Category.LIMITED
+
 
 class ContainerExportRefused(ProductError):
     """The container cannot be exported now; `reason` is the stable code recorded on the row."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
@@ -146,6 +151,8 @@ class ContainerExportRefused(ProductError):
 
 class ContainerChangedSinceReview(ValidationFailed):
     """The container or its volumes are no longer what the caller reviewed; nothing was read."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"container": CHANGED_MESSAGE})

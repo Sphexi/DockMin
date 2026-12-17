@@ -11,7 +11,13 @@ from typing import Any, Final, Literal, Protocol
 
 from pydantic import SecretStr
 
-from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
+from app.auth.errors import (
+    Category,
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
@@ -216,12 +222,16 @@ class RestrictedOptions(SubmissionRejected):
 class NameChanged(ValidationFailed):
     """The container's name is no longer the one the caller reviewed; nothing was recreated."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__({"name": CHANGED_SINCE_REVIEW})
 
 
 class NotRecreatable(ProductError):
     """The container cannot be recreated; the message names every reason."""
+
+    category = Category.CONFLICT
 
     def __init__(self, blockers: Sequence[Blocker]) -> None:
         super().__init__(" ".join(BLOCKER_MESSAGES[blocker] for blocker in blockers))
@@ -231,6 +241,8 @@ class NotRecreatable(ProductError):
 class NotRunning(ProductError):
     """A verified recreate was refused because the container is not running; nothing was touched."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__("The container is not running.")
 
@@ -238,6 +250,7 @@ class NotRunning(ProductError):
 class CreateRefused(ProductError):
     """Docker refused a create; field_name is the form field the message belongs beside, if any."""
 
+    category = Category.REFUSED
     field_name: str | None = None
 
 
@@ -299,6 +312,8 @@ class RecreateFailed(ProductError):
     reason code recorded for the failure and evidence what the new container reported before it
     was removed, both for the rows about it and never for a page.
     """
+
+    category = Category.REFUSED
 
     def __init__(
         self,

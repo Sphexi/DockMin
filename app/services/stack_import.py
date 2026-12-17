@@ -13,7 +13,13 @@ from typing import Any, Final, Literal
 
 import anyio
 
-from app.auth.errors import SELF_PROTECTED_REASON, ProductError, SelfProtected, ValidationFailed
+from app.auth.errors import (
+    SELF_PROTECTED_REASON,
+    Category,
+    ProductError,
+    SelfProtected,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.engine import Database
 from app.db.repositories.activity_event import DetailValue
@@ -75,6 +81,7 @@ from app.services.imported_volumes import (
 )
 from app.services.object_inspector import EngineObjectInspector, unavailable_from
 from app.services.object_locks import LockHolder, ObjectKey, ObjectLockRegistry
+from app.services.stack_candidates import StackCandidates
 from app.services.stack_collisions import REASON_NAME, REASON_PORT
 from app.services.stack_common import declared_service_images
 from app.services.stack_deploy import PreexistingObjects, StackNameInUse, StackRejected
@@ -116,7 +123,6 @@ from app.services.stack_import_plan import (
     volume_key_for_path,
 )
 from app.services.stack_import_store import SPOOL_DIRECTORY, HeldStack, StackImportStore
-from app.services.stack_queries import StackQueryService
 from app.services.stack_views import checked_name
 from app.services.stacks import StackService
 from app.services.swarm_gate import require_swarm
@@ -168,6 +174,8 @@ _COLLISION_TEXT: Final = {
 class StackUploadGone(ProductError):
     """The upload is not held for this session: it expired, was cancelled or was replaced."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__(
             "This upload is no longer held. Upload the archive again; nothing was changed."
@@ -188,6 +196,7 @@ class ArchiveAltered(StackUploadGone):
 class StackImportChanged(ValidationFailed):
     """What the import would create is not what the review showed; nothing was changed."""
 
+    category = Category.CONFLICT
     reason = "changed_since_review"
 
     def __init__(self) -> None:
@@ -196,6 +205,8 @@ class StackImportChanged(ValidationFailed):
 
 class ImportBlocked(ProductError):
     """The import cannot start: names that collide, secrets without values or paths undecided."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
@@ -216,6 +227,8 @@ class UnlockFailed(ProductError):
 class UnlockLimited(ProductError):
     """The session has used its attempts to open sealed values."""
 
+    category = Category.LIMITED
+
     def __init__(self) -> None:
         super().__init__(
             "Too many wrong passphrases in this session. Sign in again to try more, or enter the "
@@ -228,6 +241,8 @@ class StackImportFailed(ProductError):
 
     `cause` is the product's own text for the refusal that followed, when there was one.
     """
+
+    category = Category.REFUSED
 
     def __init__(
         self, reason: str, *, removed: Sequence[str], kept: Sequence[str], cause: str = ""
@@ -325,7 +340,7 @@ class StackImportService:
         database: Database,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        candidates: StackCandidates,
         planner: SwarmStackPlanner,
         compose: StackService,
         swarm: SwarmStackActions,
@@ -341,7 +356,7 @@ class StackImportService:
         self._database = database
         self._authoriser = authoriser
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._candidates = candidates
         self._planner = planner
         self._compose = compose
         self._swarm = swarm
@@ -988,7 +1003,7 @@ class StackImportService:
         contexts: Mapping[str, ContextWrite],
         companions: frozenset[str],
     ) -> "_Resolved":
-        checked, validated = await self._queries.resolve_candidate(
+        checked, validated = await self._candidates.resolve_candidate(
             actor,
             environment_id,
             name=name,
@@ -1018,7 +1033,7 @@ class StackImportService:
                 validated.project.services,
                 validated.project.volumes,
                 companions,
-                self._queries.server_paths(),
+                self._planner.server_paths(),
             ),
         )
 

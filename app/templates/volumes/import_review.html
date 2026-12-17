@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/checkbox_field.html" import checkbox_field %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/key_value_rows.html" import key_value_rows %}
@@ -42,6 +43,7 @@
 
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Import volume", disabled=not review.can_import) }}
   <input type="hidden" name="expected_digest" value="{{ review.digest }}">
   <input type="hidden" name="helper_image" value="{{ review.helper_image or '' }}">
 

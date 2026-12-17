@@ -25,14 +25,21 @@ from app.services.git_sync import GitSlots, LazyGitSnapshots
 from app.services.image_bindings import ImageBindingService
 from app.services.object_inspector import EngineObjectInspector
 from app.services.registry_setup import RegistryRuntime
+from app.services.stack_candidates import StackCandidates
+from app.services.stack_confirmations import StackConfirmations
 from app.services.stack_contexts import StackContextService
+from app.services.stack_credential_offers import StackCredentialOffers
 from app.services.stack_deploy import StackValidator
+from app.services.stack_detail_queries import StackDetailQueries
+from app.services.stack_gate import StackGate
 from app.services.stack_git import StackGitService
 from app.services.stack_host_read import StackHostReader
+from app.services.stack_inputs import StackInputs
 from app.services.stack_jobs import JobResult as StackJobResult
 from app.services.stack_jobs import StackJobKind, StackJobRegistry, StackProgress, StackReview
+from app.services.stack_list_queries import StackListQueries
 from app.services.stack_logs import StackLogService
-from app.services.stack_queries import StackQueryService
+from app.services.stack_name_checks import StackNameChecks
 from app.services.stacks import StackService
 from app.services.swarm_stack_actions import SwarmStackActions
 from app.services.swarm_stack_adopt import SwarmStackAdopter
@@ -45,7 +52,12 @@ from app.wiring.registries import build_image_bindings, build_pull_access
 class StackServices:
     """The stack services for one request, and the running jobs."""
 
-    queries: StackQueryService
+    gate: StackGate
+    offers: StackCredentialOffers
+    lists: StackListQueries
+    details: StackDetailQueries
+    candidates: StackCandidates
+    confirmations: StackConfirmations
     actions: StackService
     jobs: StackJobRegistry
     swarm_planner: SwarmStackPlanner
@@ -66,7 +78,14 @@ class StackParts:
     tls: EnvironmentTlsRepository
     bindings: ImageBindingService | None
     validator: StackValidator
-    queries: StackQueryService
+    gate: StackGate
+    inputs: StackInputs
+    names: StackNameChecks
+    offers: StackCredentialOffers
+    lists: StackListQueries
+    details: StackDetailQueries
+    candidates: StackCandidates
+    confirmations: StackConfirmations
     planner: SwarmStackPlanner
     logs: StackLogService
 
@@ -101,24 +120,52 @@ def build_stack_parts(
         credentials=credentials,
         imported=engine.imported_volumes,
     )
-    queries = StackQueryService(
+    gate = StackGate(
+        authoriser=access.authoriser, inspector=inspector, stacks=stacks, locks=engine.locks
+    )
+    inputs = StackInputs(stacks=stacks, runtime=compose)
+    names = StackNameChecks(inspector=inspector, stacks=stacks, poke=poke)
+    offers = StackCredentialOffers(bindings)
+    lists = StackListQueries(
         authoriser=access.authoriser,
         inspector=inspector,
-        controls=access.controls,
-        control_repo=control_repo,
         stacks=stacks,
         listing=StackListRepository(db),
-        validator=validator,
+        dismissals=StackDismissalRepository(db, clock),
+        runtime=compose,
+    )
+    details = StackDetailQueries(
+        authoriser=access.authoriser,
+        inspector=inspector,
+        gate=gate,
+        controls=access.controls,
+        stacks=stacks,
         users=UserRepository(db, clock),
         teams=TeamRepository(db, clock),
         runtime=compose,
-        tls=tls,
         locks=engine.locks,
-        bindings=bindings,
-        dismissals=StackDismissalRepository(db, clock),
-        poke=poke,
-        self_identity=self_identity,
         git_sources=StackGitSourceRepository(db, engine.vault, clock),
+    )
+    candidates = StackCandidates(
+        authoriser=access.authoriser,
+        inspector=inspector,
+        gate=gate,
+        inputs=inputs,
+        names=names,
+        validator=validator,
+        runtime=compose,
+        tls=tls,
+    )
+    confirmations = StackConfirmations(
+        authoriser=access.authoriser,
+        inspector=inspector,
+        gate=gate,
+        inputs=inputs,
+        control_repo=control_repo,
+        stacks=stacks,
+        runtime=compose,
+        tls=tls,
+        self_identity=self_identity,
     )
     planner = SwarmStackPlanner(
         authoriser=access.authoriser,
@@ -126,7 +173,9 @@ def build_stack_parts(
         hosts=hosts,
         environments=EnvironmentRepository(db, clock),
         stacks=stacks,
-        queries=queries,
+        inputs=inputs,
+        names=names,
+        offers=offers,
         credentials=credentials,
         control_repo=control_repo,
         tls=tls,
@@ -137,13 +186,29 @@ def build_stack_parts(
     logs = StackLogService(
         authoriser=access.authoriser,
         inspector=inspector,
-        stacks=queries,
+        stacks=gate,
         rows=stacks,
         slots=engine.stream_slots,
         poke=poke,
         instance_name=engine.instance_name,
     )
-    return StackParts(stacks, control_repo, tls, bindings, validator, queries, planner, logs)
+    return StackParts(
+        stacks=stacks,
+        control_repo=control_repo,
+        tls=tls,
+        bindings=bindings,
+        validator=validator,
+        gate=gate,
+        inputs=inputs,
+        names=names,
+        offers=offers,
+        lists=lists,
+        details=details,
+        candidates=candidates,
+        confirmations=confirmations,
+        planner=planner,
+        logs=logs,
+    )
 
 
 def build_stack_services(
@@ -173,12 +238,8 @@ def build_stack_services(
         db, runtime, engine, compose, registries, access, inspector, activity, self_identity
     )
     stacks, control_repo, tls = parts.stacks, parts.control_repo, parts.tls
-    bindings, validator, queries, planner = (
-        parts.bindings,
-        parts.validator,
-        parts.queries,
-        parts.planner,
-    )
+    bindings, validator, planner = parts.bindings, parts.validator, parts.planner
+    gate, inputs, names = parts.gate, parts.inputs, parts.names
     bindings_factory = (
         None
         if registries is None
@@ -192,7 +253,10 @@ def build_stack_services(
         database=database,
         authoriser=access.authoriser,
         inspector=inspector,
-        queries=queries,
+        gate=gate,
+        inputs=inputs,
+        names=names,
+        confirmations=parts.confirmations,
         stacks=stacks,
         environments=EnvironmentRepository(db, clock),
         controls=access.controls,
@@ -217,7 +281,8 @@ def build_stack_services(
             actions=actions,
             authoriser=access.authoriser,
             inspector=inspector,
-            queries=queries,
+            gate=gate,
+            inputs=inputs,
             stacks=stacks,
             environments=EnvironmentRepository(db, clock),
             validator=validator,
@@ -231,7 +296,12 @@ def build_stack_services(
         )
     )
     return StackServices(
-        queries=queries,
+        gate=gate,
+        offers=parts.offers,
+        lists=parts.lists,
+        details=parts.details,
+        candidates=parts.candidates,
+        confirmations=parts.confirmations,
         actions=actions,
         git=git,
         jobs=engine.stack_jobs,
@@ -239,7 +309,8 @@ def build_stack_services(
         reader=StackHostReader(
             authoriser=access.authoriser,
             inspector=inspector,
-            queries=queries,
+            names=names,
+            inputs=inputs,
             planner=planner,
             locks=engine.locks,
             activity=activity,
@@ -249,7 +320,7 @@ def build_stack_services(
         contexts=StackContextService(
             db=db,
             inspector=inspector,
-            queries=queries,
+            gate=gate,
             stacks=stacks,
             locks=engine.locks,
             activity=activity,
@@ -261,7 +332,7 @@ def build_stack_services(
             authoriser=access.authoriser,
             inspector=inspector,
             planner=planner,
-            queries=queries,
+            inputs=inputs,
             stacks=stacks,
             environments=EnvironmentRepository(db, clock),
             controls=access.controls,
@@ -282,7 +353,7 @@ def build_stack_services(
             authoriser=access.authoriser,
             inspector=inspector,
             planner=planner,
-            queries=queries,
+            inputs=inputs,
             stacks=stacks,
             environments=EnvironmentRepository(db, clock),
             controls=access.controls,

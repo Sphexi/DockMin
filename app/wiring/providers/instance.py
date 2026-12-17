@@ -114,7 +114,7 @@ async def get_webhook_service(
         scheduler,
         limiter=state.webhook_limiter,
         tls_enabled=state.settings.tls_enabled,
-        authorise_write=jobs.rules.authorise_write,
+        authorise_write=jobs.access.authorise_write,
     )
 
 

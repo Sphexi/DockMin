@@ -80,7 +80,7 @@ def build_onboarding_services(
         stacks=stacks.actions,
         swarm_stacks=stacks.swarm_adopter,
         reader=stacks.reader,
-        stack_queries=stacks.queries,
+        stack_lists=stacks.lists,
         swarm_queries=swarm.stacks,
         scanner=images.binding_candidates,
         bindings=images.bindings,

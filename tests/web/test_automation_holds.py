@@ -15,7 +15,8 @@ from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.job_run import JobRunRepository, RunTrigger
 from app.db.repositories.restart_hold import RestartHoldRepository
 from app.services.activity import ActivityRecorder, SubsystemActor
-from app.services.automation_rules import HOLDS_SHOWN, NOT_HELD
+from app.services.automation_rule_queries import HOLDS_SHOWN
+from app.services.automation_rules import NOT_HELD
 from app.services.restart_holds import EXHAUSTED_ACTION, HEALTH_CHECKER, RELEASED_ACTION
 from tests.auth_support import FakeClock, csrf_form
 from tests.container_support import CACHE, DB, JOB, WEB

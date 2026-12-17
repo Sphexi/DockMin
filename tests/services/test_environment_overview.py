@@ -93,7 +93,7 @@ class Rig:
             authoriser=access.authoriser,
             hosts=inspector.hosts,
             containers=containers.queries,
-            stacks=stacks.queries,
+            stacks=stacks.lists,
             images=images.queries,
             db=rig.db,
             clock=rig.runtime.clock,

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.db.repositories.clocked import Clock, utc_now
 from app.logging import get_logger
 from app.registry_client.references import ReferenceInvalid, parse_reference
@@ -86,6 +86,8 @@ class LockHolder:
 class ObjectBusy(ProductError):
     """The object is locked by another action; the message is fixed and names nobody."""
 
+    category = Category.CONFLICT
+
     def __init__(self, holder: LockHolder) -> None:
         super().__init__("The object is busy with another action.")
         self.holder = holder
@@ -93,6 +95,8 @@ class ObjectBusy(ProductError):
 
 class TooManyStreams(ProductError):
     """A user or the process has no free stream slot; the message names the limit reached."""
+
+    category = Category.LIMITED
 
     def __init__(
         self,

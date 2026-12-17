@@ -209,7 +209,7 @@ async def test_the_token_reaches_the_client_and_no_row_page_model_exception_or_l
     fake.failure = None
     await service.pull_from_git(ADMIN, ENV_A, SHOP, expected_commit=COMMIT_A)
 
-    detail = await stack_rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    detail = await stack_rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
     assert [call[1].token for call in fake.calls] == [TOKEN, TOKEN]
     failure_row = (await stack_rig.rows("stack_updated"))[0]
     assert after_failure.last_check_code == "git_remote_error"

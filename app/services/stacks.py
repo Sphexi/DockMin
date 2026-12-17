@@ -58,7 +58,9 @@ from app.services.pull_credentials import CredentialChoice
 from app.services.resource_controls import ResourceControlService
 from app.services.stack_build_plan import BuildInputs
 from app.services.stack_builds import BuildAdmission
+from app.services.stack_candidates import validation_request
 from app.services.stack_common import swarm_namespaces_apply
+from app.services.stack_confirmations import StackConfirmations
 from app.services.stack_context_source import HeldContexts
 from app.services.stack_deploy import (
     ChangedSinceReview,
@@ -84,13 +86,14 @@ from app.services.stack_file_views import (
     stored_placeholders,
     uses_of,
 )
-from app.services.stack_queries import (
-    StackQueryService,
+from app.services.stack_gate import StackGate
+from app.services.stack_inputs import StackInputs
+from app.services.stack_name_checks import StackNameChecks
+from app.services.stack_projects import (
     labelled_networks,
     labelled_volumes,
     read_project_containers,
     stack_key,
-    validation_request,
 )
 from app.services.stack_read_result import HostReadResult, adoption_inputs, compose_host_state
 from app.services.stack_runs import (
@@ -206,7 +209,10 @@ class StackService:
         database: Database,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        gate: StackGate,
+        inputs: StackInputs,
+        names: StackNameChecks,
+        confirmations: StackConfirmations,
         stacks: StackRepository,
         environments: EnvironmentRepository,
         controls: ResourceControlService,
@@ -227,7 +233,10 @@ class StackService:
         self._db = db
         self._authoriser = authoriser
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._gate = gate
+        self._inputs = inputs
+        self._names = names
+        self._confirmations = confirmations
         self._stacks = stacks
         self._dismissals = StackDismissalRepository(db, clock)
         self._git = StackGitSourceRepository(db, vault, clock)
@@ -243,7 +252,9 @@ class StackService:
             database=database,
             authoriser=authoriser,
             inspector=inspector,
-            queries=queries,
+            gate=gate,
+            inputs=inputs,
+            names=names,
             stacks=stacks,
             environments=environments,
             controls=controls,
@@ -261,7 +272,7 @@ class StackService:
 
     def describe_busy(self, busy: ObjectBusy, viewer: Principal) -> BusyView:
         """Describe the lock holder to a viewer: names only for administrators."""
-        return self._queries.describe_busy(busy, viewer)
+        return self._gate.describe_busy(busy, viewer)
 
     @audited(
         action="stack_created",
@@ -346,15 +357,15 @@ class StackService:
             environment = await self._hosts.environment(environment_id)
             checked = checked_name(name)
             audit.target_id = checked
-            cli = await self._queries.ready()
-            values = await self._queries.variable_set(None, variables)
+            cli = await self._inputs.ready()
+            values = await self._inputs.variable_set(None, variables)
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "create")
             directories = self._runtime.files
             companions = tuple(files)
             async with hold_all(self._locks, [stack_key(environment_id, checked)], holder):
-                await self._queries.require_free(environment_id, checked, client)
+                await self._names.require_free(environment_id, checked, client)
                 token = directories.new_token()
                 project = directories.project(checked, token)
                 stored = False
@@ -503,13 +514,11 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             environment = await self._hosts.environment(environment_id)
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
@@ -526,14 +535,14 @@ class StackService:
                 ):
                     raise git_managed("compose_file")
                 text = row.compose_file if compose_text is None else compose_text
-                values = await self._queries.variable_set(row, variables)
-                companions = await self._queries.stored_files(row)
-                async with self._queries.scratch(
+                values = await self._inputs.variable_set(row, variables)
+                companions = await self._inputs.stored_files(row)
+                async with self._inputs.scratch(
                     row.name,
                     text,
                     kind=row.kind,
                     files=companions,
-                    builds=await self._queries.build_check(row, actor),
+                    builds=await self._inputs.build_check(row, actor),
                 ) as project:
                     validated = await self._validator.validate(
                         actor,
@@ -547,7 +556,7 @@ class StackService:
                             text=text,
                             values=values,
                             files=companions,
-                            builds=await self._queries.build_inputs(row),
+                            builds=await self._inputs.build_inputs(row),
                         ),
                     )
                 updated = await retry_busy(
@@ -596,16 +605,14 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             checked = checked_file_name(file)
             text = checked_content(content)
             audit.detail.update(file_written=checked, file_kind=file_kind(secret))
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
@@ -618,15 +625,15 @@ class StackService:
                 ):
                     raise git_managed("files")
                 candidate = candidate_with(
-                    await self._queries.stored_files(row), checked, text, secret
+                    await self._inputs.stored_files(row), checked, text, secret
                 )
-                values = await self._queries.variable_set(row, None)
-                async with self._queries.scratch(
+                values = await self._inputs.variable_set(row, None)
+                async with self._inputs.scratch(
                     row.name,
                     row.compose_file,
                     kind=row.kind,
                     files=candidate,
-                    builds=await self._queries.build_check(row, actor),
+                    builds=await self._inputs.build_check(row, actor),
                 ) as project:
                     await self._validator.validate(
                         actor,
@@ -640,7 +647,7 @@ class StackService:
                             text=row.compose_file,
                             values=values,
                             files=candidate,
-                            builds=await self._queries.build_inputs(row),
+                            builds=await self._inputs.build_inputs(row),
                         ),
                     )
                 uses = await uses_of(row.compose_file, candidate, row.kind)
@@ -724,15 +731,13 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             if FILE_NAME.fullmatch(file) is None:
                 raise ResourceNotFound("not found")
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
@@ -750,14 +755,14 @@ class StackService:
                 uses = await uses_of(row.compose_file, stored_placeholders(items), row.kind)
                 if uses.get(file):
                     raise file_in_use(file, uses[file])
-                candidate = candidate_without(await self._queries.stored_files(row), file)
-                values = await self._queries.variable_set(row, None)
-                async with self._queries.scratch(
+                candidate = candidate_without(await self._inputs.stored_files(row), file)
+                values = await self._inputs.variable_set(row, None)
+                async with self._inputs.scratch(
                     row.name,
                     row.compose_file,
                     kind=row.kind,
                     files=candidate,
-                    builds=await self._queries.build_check(row, actor),
+                    builds=await self._inputs.build_check(row, actor),
                 ) as project:
                     await self._validator.validate(
                         actor,
@@ -771,7 +776,7 @@ class StackService:
                             text=row.compose_file,
                             values=values,
                             files=candidate,
-                            builds=await self._queries.build_inputs(row),
+                            builds=await self._inputs.build_inputs(row),
                         ),
                     )
                 await retry_busy(
@@ -1082,7 +1087,7 @@ class StackService:
             audit.detail["stack_id"] = row.id
             self._runner.refuse_self(environment_id, row.name)
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             async with AsyncExitStack() as held:
@@ -1094,7 +1099,7 @@ class StackService:
                     audit.refuse()
                     raise
                 row = await self._runner.reread(environment_id, row.name)
-                values = await self._queries.variable_set(row, None)
+                values = await self._inputs.variable_set(row, None)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -1115,8 +1120,8 @@ class StackService:
                         self._runtime.files.materialise(
                             self._runtime.files.project(row.name, row.project_directory),
                             row.compose_file,
-                            await self._queries.stored_files(row),
-                            builds=await self._queries.build_check(row),
+                            await self._inputs.stored_files(row),
+                            builds=await self._inputs.build_check(row),
                         )
                     )
                 ).project
@@ -1152,14 +1157,12 @@ class StackService:
         audit = current_audit()
         audit.detail["method"] = RESTART_METHOD
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             self._runner.refuse_self(environment_id, row.name)
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "restart")
@@ -1168,7 +1171,7 @@ class StackService:
                     hold_all(self._locks, [stack_key(environment_id, row.name)], holder)
                 )
                 row = await self._runner.reread(environment_id, row.name)
-                values = await self._queries.variable_set(row, None)
+                values = await self._inputs.variable_set(row, None)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -1192,8 +1195,8 @@ class StackService:
                         self._runtime.files.materialise(
                             self._runtime.files.project(row.name, row.project_directory),
                             row.compose_file,
-                            await self._queries.stored_files(row),
-                            builds=await self._queries.build_check(row),
+                            await self._inputs.stored_files(row),
+                            builds=await self._inputs.build_check(row),
                         )
                     )
                 ).project
@@ -1250,9 +1253,7 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail.update(
                 stack_id=row.id, volumes=remove_volumes, remove_orphans=remove_orphans
@@ -1260,7 +1261,7 @@ class StackService:
             self._release_imported(environment_id, row.name)
             self._runner.refuse_self(environment_id, row.name)
             environment = await self._hosts.environment(environment_id)
-            cli = await self._queries.ready()
+            cli = await self._inputs.ready()
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "remove")
@@ -1271,7 +1272,7 @@ class StackService:
                 row = await self._runner.reread(environment_id, row.name)
                 if row.id != expected_stack_id:
                     raise ChangedSinceReview
-                values = await self._queries.variable_set(row, None)
+                values = await self._inputs.variable_set(row, None)
                 key = canonical_stack_key(row.name)
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -1298,8 +1299,8 @@ class StackService:
                         self._runtime.files.materialise(
                             self._runtime.files.project(row.name, row.project_directory),
                             row.compose_file,
-                            await self._queries.stored_files(row),
-                            builds=await self._queries.build_check(row),
+                            await self._inputs.stored_files(row),
+                            builds=await self._inputs.build_check(row),
                         )
                     )
                 ).project
@@ -1345,9 +1346,7 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             require_administrator(actor)
             audit.target_id = row.name
             self._release_imported(environment_id, row.name)
@@ -1371,7 +1370,7 @@ class StackService:
             client = await self._hosts.client(environment_id)
         except EnvironmentUnavailable:
             return True
-        return await self._queries.namespace_taken(environment_id, name, client)
+        return await self._names.namespace_taken(environment_id, name, client)
 
     async def _store_forget(self, row: StoredStack, keeps_control: bool) -> None:
         audit = current_audit()
@@ -1429,8 +1428,8 @@ class StackService:
             environment = await self._hosts.environment(environment_id)
             checked = checked_name(name)
             audit.target_id = checked
-            cli = await self._queries.ready()
-            values = await self._queries.variable_set(None, variables)
+            cli = await self._inputs.ready()
+            values = await self._inputs.variable_set(None, variables)
             client = await audited_client(self._hosts, environment_id)
             target = await build_target(environment, self._tls)
             holder = LockHolder(UserActor.of(actor), actor.username, "adopt")
@@ -1438,7 +1437,7 @@ class StackService:
             companions = tuple(files)
             key = canonical_stack_key(checked)
             async with hold_all(self._locks, [stack_key(environment_id, checked)], holder):
-                await self._queries.require_adoptable(environment_id, checked, client)
+                await self._names.require_adoptable(environment_id, checked, client)
                 run = StackRun()
                 project_containers = [
                     c for c in await read_project_containers(client) if in_project(c.labels, key)
@@ -1615,7 +1614,7 @@ class StackService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            row = await self._gate.require_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             if isinstance(error, ObjectBusy):
@@ -1632,7 +1631,7 @@ class StackService:
         held: AsyncExitStack,
         holder: LockHolder,
     ) -> tuple[str, ...]:
-        plan = await self._queries.plan_volumes(actor, environment_id, row, client=client)
+        plan = await self._confirmations.plan_volumes(actor, environment_id, row, client=client)
         if expected is None or plan.digest != expected:
             raise ChangedSinceReview
         if plan.cannot_change:

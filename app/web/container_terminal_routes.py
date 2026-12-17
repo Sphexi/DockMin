@@ -1,16 +1,14 @@
 """Terminal pages for containers: the form, and the one-time ticket that opens the WebSocket."""
 
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import ProductError, ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.sessions import session_cookie_name
 from app.runtime import runtime_of
-from app.services.container_stats import ContainerNotRunning
-from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable
 from app.services.object_locks import ObjectBusy, TooManyStreams
 from app.services.terminals import (
     AttachNotAvailable,
@@ -22,7 +20,8 @@ from app.services.terminals import (
 from app.web.container_routes import ContainerId
 from app.web.identifiers import PathId
 from app.web.navigation import no_store
-from app.web.problems import unreachable_copy
+from app.web.object_pages import failure_of
+from app.web.problems import HOST_FAILURES, Titles, unreachable_copy
 from app.web.security_headers import use_policy
 from app.web.templating import render_page
 from app.wiring.providers.hosts import Containers
@@ -42,31 +41,12 @@ Mode = Annotated[str, Query(max_length=16)]
 FormText = Annotated[str, Form(max_length=FORM_FIELD_MAX)]
 SizeText = Annotated[str, Form(max_length=SIZE_FIELD_MAX)]
 
-REFUSALS = (
-    SelfProtected,
-    RestrictedContainer,
-    ContainerNotRunning,
-    ObjectBusy,
-    AttachNotAvailable,
-    TooManyStreams,
-)
-
-
-def _refusal_page(error: Exception) -> tuple[int, str]:
-    """Return the status and heading for a refusal of the ticket request."""
-    match error:
-        case SelfProtected():
-            return 409, "This container is protected"
-        case RestrictedContainer():
-            return 403, "A terminal cannot be opened here"
-        case ContainerNotRunning():
-            return 409, "The container is not running"
-        case AttachNotAvailable():
-            return 409, "This container cannot be attached to"
-        case ObjectBusy():
-            return 409, "This container is busy"
-        case _:
-            return 429, "Too many terminals are open"
+TITLES: Final[Titles] = {
+    AttachNotAvailable: "This container cannot be attached to",
+    ObjectBusy: "This container is busy",
+    SelfProtected: "This container is protected",
+    TooManyStreams: "Too many terminals are open",
+}
 
 
 def _mode(value: str) -> TerminalMode:
@@ -171,7 +151,7 @@ async def terminal_form(
     chosen = _mode(mode)
     try:
         form = await containers.terminals.form_context(actor, environment_id, container_id, chosen)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             environment_id,
@@ -222,7 +202,7 @@ async def terminal_prepare(
             form = await containers.terminals.form_context(
                 actor, environment_id, container_id, chosen
             )
-        except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+        except HOST_FAILURES as unavailable:
             return _problem(
                 request,
                 environment_id,
@@ -236,18 +216,17 @@ async def terminal_prepare(
         if "user" in errors and not form.offers_user:
             errors["user"] = USER_NOT_OFFERED
         return _form_page(request, form, submitted, errors, status_code=400)
-    except REFUSALS as refused:
-        status_code, title = _refusal_page(refused)
+    except RestrictedContainer as refused:
         return _problem(
             request,
             environment_id,
             container_id,
             chosen,
-            title=title,
-            message=open_failure(refused).message or str(refused),
-            status_code=status_code,
+            title="A terminal cannot be opened here",
+            message=str(refused),
+            status_code=403,
         )
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             environment_id,
@@ -256,6 +235,17 @@ async def terminal_prepare(
             title=unreachable_copy(unavailable).title,
             message=unreachable_copy(unavailable).message,
             status_code=503,
+        )
+    except ProductError as refused:
+        failure = failure_of(refused, actor, TITLES, containers.actions.describe_busy)
+        return _problem(
+            request,
+            environment_id,
+            container_id,
+            chosen,
+            title=failure.title,
+            message=open_failure(refused).message or failure.message,
+            status_code=failure.status,
         )
     use_policy(request, "terminal")
     return no_store(

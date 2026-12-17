@@ -127,7 +127,7 @@ async def test_a_standard_user_who_changes_the_variables_becomes_the_setter(
 ) -> None:
     rig = stack_rig
     await git_stack(rig, record, ADMIN.user_id)
-    edit = await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)
+    edit = await rig.fresh().details.edit_context(STANDARD, ENV_A, SHOP)
 
     await rig.fresh().actions.update(
         STANDARD,

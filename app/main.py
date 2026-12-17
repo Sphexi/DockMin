@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import State
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import HTTPConnection
 
 from app.api import activity as activity_api
@@ -31,11 +32,12 @@ from app.api import settings as public_settings
 from app.api import stacks as stacks_api
 from app.api import swarm as swarm_api
 from app.api import swarm_stacks as swarm_stacks_api
+from app.api.refusals import problem
 from app.auth.bearer import is_api_path
 from app.auth.bootstrap import announce_setup_token, issue_setup_token
 from app.auth.credentials import credential_is_valid
 from app.auth.dependencies import gate_setup, resolve_principal
-from app.auth.errors import NotFound, PermissionDenied, RedirectRequired, SelfProtected
+from app.auth.errors import ProductError, RedirectRequired, SelfProtected
 from app.auth.passwords import HashingBusy
 from app.auth.services import AuthRuntime
 from app.config import Settings, load_settings
@@ -180,7 +182,7 @@ from app.web import (
     volume_import_routes,
     volume_routes,
 )
-from app.web.csrf import enforce_csrf
+from app.web.csrf import OriginRefused, StalePage, enforce_csrf
 from app.web.flash import FLASH_KEY_BYTES
 from app.web.host_check import HostHeaderMiddleware
 from app.web.limits import (
@@ -190,7 +192,15 @@ from app.web.limits import (
 )
 from app.web.navigation import no_store
 from app.web.offline_gate import RestoreGateMiddleware
-from app.web.problems import ErrorCopy, error_copy
+from app.web.problems import (
+    ORIGIN_REFUSED,
+    STALE_FORM,
+    STALE_PAGE,
+    WITHOUT_TEXT,
+    ErrorCopy,
+    answer_of,
+    error_copy,
+)
 from app.web.queued_cookies import QueuedCookiesMiddleware
 from app.web.rate_limit import (
     AddressRateLimiter,
@@ -220,6 +230,7 @@ DRAIN_SECONDS = 15.0
 CLOSE_STEP_SECONDS = 10.0
 DATABASE_SECONDS = 5.0
 MIN_STEP_SECONDS = 1.0
+GZIP_MINIMUM_BYTES = 1024
 
 
 class RequestsNotDrained(RuntimeError):
@@ -713,7 +724,9 @@ def _error_response(
     copy = copy or error_copy(status_code)
     request_id = str(getattr(request.state, "request_id", ""))
     if is_htmx_request(request):
-        # htmx swaps this into the target in place; the client script opts error statuses in.
+        # The markup of the region that asked is not known here, so the region stays as it is and
+        # the client script shows this notice beside it.
+        headers = {**(headers or {}), "HX-Reswap": "none"}
         return no_store(
             render_partial(
                 request,
@@ -762,20 +775,26 @@ async def _redirect_handler(request: Request, exc: Exception) -> Response:
     return RedirectResponse(exc.location, status_code=303)
 
 
-async def _permission_denied_handler(request: Request, exc: Exception) -> Response:
-    return _error_response(request, 403)
+async def _stale_page_handler(request: Request, exc: Exception) -> Response:
+    copy = STALE_PAGE if is_htmx_request(request) else STALE_FORM
+    return _error_response(request, 403, copy=copy)
 
 
-async def _not_found_handler(request: Request, exc: Exception) -> Response:
-    return _error_response(request, 404)
+async def _origin_refused_handler(request: Request, exc: Exception) -> Response:
+    return _error_response(request, 403, copy=ORIGIN_REFUSED)
 
 
-async def _self_protected_handler(request: Request, exc: Exception) -> Response:
-    assert isinstance(exc, SelfProtected)
-    if is_api_path(request):
-        body = {"error": {"status": 409, "message": str(exc), "reason": exc.reason}}
-        return JSONResponse(body, status_code=409)
-    return _error_response(request, 409, copy=ErrorCopy("Protected", str(exc)))
+async def answer_product_error(request: Request, exc: Exception) -> Response:
+    """Answer a product error no route handled, by its category; one without any is a fault."""
+    assert isinstance(exc, ProductError)
+    answer = answer_of(exc)
+    if answer is None:
+        raise exc
+    status, copy = answer
+    if is_api_path(request) and exc.category not in WITHOUT_TEXT:
+        reason = {"reason": exc.reason} if isinstance(exc, SelfProtected) else {}
+        return problem(status, str(exc), **reason)
+    return _error_response(request, status, copy=copy)
 
 
 async def _hashing_busy_handler(request: Request, exc: Exception) -> Response:
@@ -929,13 +948,16 @@ def build_app(options: AppOptions) -> FastAPI:
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)
     app.add_exception_handler(RedirectRequired, _redirect_handler)
-    app.add_exception_handler(PermissionDenied, _permission_denied_handler)
-    app.add_exception_handler(NotFound, _not_found_handler)
-    app.add_exception_handler(SelfProtected, _self_protected_handler)
+    app.add_exception_handler(StalePage, _stale_page_handler)
+    app.add_exception_handler(OriginRefused, _origin_refused_handler)
+    app.add_exception_handler(ProductError, answer_product_error)
     app.add_exception_handler(HashingBusy, _hashing_busy_handler)
     app.add_exception_handler(Exception, _unhandled_exception_handler)
 
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    static_files = GZipMiddleware(
+        StaticFiles(directory=STATIC_DIR), minimum_size=GZIP_MINIMUM_BYTES
+    )
+    app.mount("/static", static_files, name="static")
     app.include_router(health.router)
     app.include_router(public_settings.router)
     app.include_router(auth_routes.router)

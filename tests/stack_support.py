@@ -37,13 +37,14 @@ from app.services.engine_setup import EngineRuntime
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import ObjectLockRegistry, StreamSlots
 from app.services.pull_credentials import CredentialChoice
+from app.services.stack_candidates import StackCandidates
 from app.services.stack_document import VariableInput
 from app.services.stack_jobs import StackJobRegistry
 from app.services.stack_views import ProgressSink, StackOutcome
 from app.services.stacks import StackService
 from app.services.terminals import TerminalTickets
 from app.wiring.access import AccessServices, build_access_services, build_host_clients
-from app.wiring.stacks import StackServices, build_stack_services
+from app.wiring.stacks import StackParts, StackServices, build_stack_parts, build_stack_services
 from tests.access_support import ENV_A
 from tests.auth_support import FakeClock
 from tests.docker_engine.container_engine import ContainerEngine
@@ -273,6 +274,24 @@ class Rig:
             recorder,
         )
 
+    def parts(self) -> StackParts:
+        """The service-internal stack parts for a new request, inputs and name checks among them."""
+        recorder = ActivityRecorder(self.db, self.clock)
+        inspector = EngineObjectInspector(build_host_clients(self.db, self.runtime, self.engine))
+        access = build_access_services(self.db, self.runtime, inspector, recorder)
+        compose = self.engine.compose
+        assert compose is not None
+        return build_stack_parts(
+            self.db,
+            self.runtime,
+            self.engine,
+            compose,
+            self.registry.registries,
+            access,
+            inspector,
+            recorder,
+        )
+
     async def rows(self, action: str | None = None) -> list[dict[str, Any]]:
         sql = (
             "SELECT action, result, target_type, target_id, environment_id, detail, "
@@ -494,7 +513,7 @@ async def removal_binding(
     rig: Rig, actor: Principal, environment_id: int, name: str, *, volumes: bool = False
 ) -> dict[str, Any]:
     """Return the arguments that bind a remove to the confirmation a reviewer would be shown."""
-    review = await rig.fresh().queries.remove_confirmation(
+    review = await rig.fresh().confirmations.remove_confirmation(
         actor, environment_id, name, volumes=volumes
     )
     bound: dict[str, Any] = {
@@ -509,7 +528,7 @@ async def removal_binding(
 
 async def stored_file_digest(rig: Rig, actor: Principal, environment_id: int, name: str) -> str:
     """Return the digest of the stack's stored file, as an edit form would carry it."""
-    row = await rig.fresh().queries.require_stack(actor, environment_id, name, "write")
+    row = await rig.fresh().gate.require_stack(actor, environment_id, name, "write")
     return str(row.compose_file_digest)
 
 
@@ -601,13 +620,13 @@ async def activity_dump(rig: Rig) -> str:
 
 
 async def validation_outcomes(
-    queries: Any, actor: Principal, environment_id: int, documents: Mapping[str, str]
+    candidates: StackCandidates, actor: Principal, environment_id: int, documents: Mapping[str, str]
 ) -> dict[str, Any]:
     """Validate each document as `shop` and return, per key, the report or the error raised."""
     outcomes: dict[str, Any] = {}
     for key, text in documents.items():
         try:
-            outcomes[key] = await queries.validate(
+            outcomes[key] = await candidates.validate(
                 actor, environment_id, name="shop", compose_text=text, variables=None
             )
         except Exception as error:

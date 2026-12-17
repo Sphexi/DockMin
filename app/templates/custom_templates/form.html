@@ -5,6 +5,7 @@
 {% from "custom_templates/_variables.html" import variables_block %}
 {% from "environments/_parts.html" import when with context %}
 {% from "partials/badge.html" import badge %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_state.html" import error_state %}
 {% from "partials/page_header.html" import page_header %}
 {% from "partials/back_actions.html" import back_actions %}
@@ -47,6 +48,7 @@
   <h2 id="local-heading">Paste a file</h2>
   <form class="form create-form" method="post" action="{{ route_path('custom_template_new') }}" data-submit-once>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ default_submit("Save template") }}
     {% if state.from_stack %}<input type="hidden" name="from_stack" value="1">{% endif %}
     <section class="panel create-section" aria-labelledby="local-details">
       <h3 class="create-section__title" id="local-details">Template</h3>
@@ -84,6 +86,7 @@
   {{ unplaced(git_state.errors, ["title", "description", "kind", "compose_file", "variables", "repository_url", "ref_kind", "ref", "compose_path", "username", "token"]) }}
   <form class="form create-form" method="post" action="{{ route_path('custom_template_git_new') }}" data-submit-once>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ default_submit("Fetch and save template") }}
     <section class="panel create-section" aria-labelledby="git-details">
       <h3 class="create-section__title" id="git-details">Template</h3>
       <div class="create-section__body">
@@ -168,6 +171,7 @@
 {% if editing %}
 <form class="form create-form" method="post" action="{{ route_path('custom_template_edit', template_id=view.id) }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Save changes") }}
   <input type="hidden" name="expected_updated_at" value="{{ view.updated_at }}">
   <section class="panel create-section" aria-labelledby="edit-details">
     <h2 class="create-section__title" id="edit-details">Details</h2>

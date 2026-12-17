@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/engine_detail.html" import engine_detail_block %}
 {% from "environments/_parts.html" import environment_badge with context %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_state.html" import error_state %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/form_field.html" import form_field %}
@@ -29,6 +30,7 @@
 
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Create volume") }}
 
   <section class="panel create-section" aria-labelledby="volume-title">
     <h2 class="create-section__title" id="volume-title">Volume</h2>

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from app.auth.errors import NotFound, ProductError, ValidationFailed
+from app.auth.errors import Category, NotFound, ProductError, ValidationFailed
 from app.auth.principal import Principal
 from app.config import KeySource, Settings
 from app.crypto.keys import key_fingerprint
@@ -69,6 +69,8 @@ RUN_ID_BYTES: Final = 16
 
 class EncryptionConflict(ProductError):
     """The operation cannot start now; the message is fixed product text."""
+
+    category = Category.CONFLICT
 
 
 class RekeyRunNotFound(NotFound):

@@ -163,6 +163,9 @@
       if (dialog instanceof HTMLDialogElement && modalOpeners.has(dialog)) {
         var opener = modalOpeners.get(dialog);
         modalOpeners.delete(dialog);
+        dialog.querySelectorAll("[data-region-notice]").forEach(function (notice) {
+          notice.remove();
+        });
         focusAfterDialog(opener);
       }
     }, true);
@@ -489,6 +492,11 @@
     if (!template || !region) {
       return;
     }
+    region.querySelectorAll("[data-toast]").forEach(function (shown) {
+      if (shown.querySelector("[data-toast-message]").textContent === message) {
+        dismissToast(shown);
+      }
+    });
     var toast = template.content.firstElementChild.cloneNode(true);
     toast.setAttribute("data-level", level);
     toast.setAttribute("role", level === "warn" || level === "danger" ? "alert" : "status");
@@ -599,6 +607,43 @@
     document.addEventListener("htmx:afterRequest", clearBusy);
   }
 
+  /* A poll that comes due in a hidden tab is skipped, and made once when the tab is shown again. */
+
+  var skippedPolls = new Set();
+
+  /* A refused or missing object does not come back, so a poll answered with one of these is over. */
+  var FINAL_POLL_STATUSES = [403, 404, 410];
+  var stoppedPolls = new WeakSet();
+
+  function runSkippedPolls() {
+    var due = Array.from(skippedPolls);
+    skippedPolls.clear();
+    due.forEach(function (element) {
+      if (element.isConnected && isPoll(element)) {
+        window.htmx.ajax("GET", element.getAttribute("hx-get"), { source: element }).catch(function () {
+          /* The failure events have already told the user. */
+        });
+      }
+    });
+  }
+
+  function initPolls() {
+    document.addEventListener("htmx:beforeRequest", function (event) {
+      var element = event.detail.elt;
+      if (stoppedPolls.has(element)) {
+        event.preventDefault();
+      } else if (document.hidden && isPoll(element)) {
+        event.preventDefault();
+        skippedPolls.add(element);
+      }
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        runSkippedPolls();
+      }
+    });
+  }
+
   function isHtmlResponse(xhr) {
     var type = xhr.getResponseHeader("Content-Type") || "";
     return type.indexOf("text/html") === 0;
@@ -611,6 +656,113 @@
       event.target instanceof Element &&
       event.target.closest("[data-restart-poll], [data-update-poll]") !== null
     );
+  }
+
+  /* A failed request leaves its region as it is, so the region keeps its id, its polling and its
+     controls, and the failure is told beside it until a later request for the region succeeds. */
+
+  var REGION_NOTICE_DELAY_MS = 100;
+  var NO_BLOCK_CHILDREN =
+    "table, thead, tbody, tfoot, tr, ul, ol, dl, p, label, h1, h2, h3, h4, h5, h6, span, button, a, summary";
+  var regionNotices = new WeakMap();
+
+  /* A request the user did not ask for is told in one line, not as an alert. */
+  function isBackground(detail) {
+    var trigger = detail.elt.getAttribute("hx-trigger") || "";
+    return (
+      isPoll(detail.elt) ||
+      /(^|[\s,])load\b|from:body/.test(trigger) ||
+      detail.target instanceof HTMLDataListElement
+    );
+  }
+
+  function fragmentOf(xhr) {
+    var holder = document.createElement("template");
+    holder.innerHTML = isHtmlResponse(xhr) ? xhr.responseText : "";
+    return holder.content;
+  }
+
+  function replacesTarget(detail) {
+    var holder = detail.elt.closest("[hx-swap]");
+    var swap = detail.swapOverride || (holder ? holder.getAttribute("hx-swap") : "");
+    return swap.indexOf("outerHTML") === 0;
+  }
+
+  function leavesRegion(detail) {
+    if (isPoll(detail.elt) || detail.xhr.getResponseHeader("HX-Reswap") === "none") {
+      return true;
+    }
+    var id = detail.target.id;
+    return replacesTarget(detail) && (id === "" || !fragmentOf(detail.xhr).querySelector("#" + CSS.escape(id)));
+  }
+
+  function clearRegionNotice(target) {
+    var notice = regionNotices.get(target);
+    if (notice) {
+      regionNotices.delete(target);
+      notice.remove();
+    }
+  }
+
+  function placeRegionNotice(detail, notice) {
+    clearRegionNotice(detail.target);
+    regionNotices.set(detail.target, notice);
+    var dialog = detail.elt.closest("dialog[open]");
+    var actions = dialog ? dialog.querySelector(".dialog__actions") : null;
+    if (actions) {
+      actions.before(notice);
+      return;
+    }
+    var place = detail.target;
+    while (place.parentElement && place.parentElement.matches(NO_BLOCK_CHILDREN)) {
+      place = place.parentElement;
+    }
+    place.before(notice);
+  }
+
+  function showRegionStatus(detail, reason) {
+    var next = isPoll(detail.elt) ? " Trying again." : "";
+    if (stoppedPolls.has(detail.elt)) {
+      next = " Refreshing has stopped. Reload the page.";
+    }
+    var text = "Not updated. " + reason + next;
+    var shown = regionNotices.get(detail.target);
+    if (shown && shown.isConnected && shown.getAttribute("data-region-notice") === text) {
+      return;
+    }
+    var line = document.createElement("p");
+    line.className = "region-notice region-notice--line";
+    line.setAttribute("role", "status");
+    line.setAttribute("data-region-notice", text);
+    placeRegionNotice(detail, line);
+    window.setTimeout(function () {
+      line.textContent = text;
+    }, REGION_NOTICE_DELAY_MS);
+  }
+
+  function showRegionError(detail, state) {
+    var notice = document.createElement("div");
+    notice.className = "region-notice";
+    notice.setAttribute("data-region-notice", "");
+    notice.appendChild(document.importNode(state, true));
+    placeRegionNotice(detail, notice);
+    window.htmx.process(notice);
+    notice.scrollIntoView({ block: "nearest" });
+  }
+
+  function sentence(text) {
+    return /[.!?]$/.test(text) ? text : text + ".";
+  }
+
+  function tellFailure(event, reason, toast) {
+    if (isQuietRequest(event)) {
+      return;
+    }
+    if (!isBackground(event.detail)) {
+      showToast(toast.level, reason + " " + toast.next);
+    } else if (event.detail.target.isConnected) {
+      showRegionStatus(event.detail, reason);
+    }
   }
 
   var focusHeldBy = null;
@@ -636,31 +788,38 @@
     /* An error status that carries an HTML fragment renders in place; htmx would otherwise discard it. */
     document.addEventListener("htmx:beforeSwap", function (event) {
       var detail = event.detail;
-      if (detail.xhr.status >= 400 && isHtmlResponse(detail.xhr) && detail.xhr.responseText) {
+      if (detail.xhr.status < 400) {
+        clearRegionNotice(detail.target);
+      } else if (isHtmlResponse(detail.xhr) && detail.xhr.responseText && !leavesRegion(detail)) {
+        clearRegionNotice(detail.target);
         detail.shouldSwap = true;
         detail.isError = false;
       }
     });
 
-    /* No fragment came back, so the page would otherwise fail silently. */
+    /* Nothing was swapped in, so the page would otherwise fail silently. */
     document.addEventListener("htmx:responseError", function (event) {
-      var xhr = event.detail.xhr;
-      if (isQuietRequest(event)) {
+      var detail = event.detail;
+      if (isPoll(detail.elt) && !isQuietRequest(event) && FINAL_POLL_STATUSES.indexOf(detail.xhr.status) !== -1) {
+        stoppedPolls.add(detail.elt);
+      }
+      var state = fragmentOf(detail.xhr).querySelector(".state");
+      var title = state ? state.querySelector(".state__title") : null;
+      if (state && !isBackground(detail) && detail.target !== document.body && detail.target.isConnected) {
+        showRegionError(detail, state);
         return;
       }
-      if (!isHtmlResponse(xhr) || !xhr.responseText) {
-        showToast("danger", "The request failed (" + xhr.status + "). Try again.");
-      }
+      var reason = title ? sentence(title.textContent.trim()) : "The request failed (" + detail.xhr.status + ").";
+      tellFailure(event, reason, { level: "danger", next: "Try again." });
     });
     document.addEventListener("htmx:sendError", function (event) {
-      if (!isQuietRequest(event)) {
-        showToast("danger", "The server could not be reached. Check the connection and try again.");
-      }
+      tellFailure(event, "The server could not be reached.", { level: "danger", next: "Check the connection and try again." });
     });
     document.addEventListener("htmx:timeout", function (event) {
-      if (!isQuietRequest(event)) {
-        showToast("warn", "The request timed out. Try again.");
-      }
+      tellFailure(event, "The request timed out.", { level: "warn", next: "Try again." });
+    });
+    document.addEventListener("htmx:targetError", function () {
+      showToast("danger", "The part of the page this fills is missing. Reload the page and try again.");
     });
 
     /* The swap target can be the element that was replaced, so the whole document is searched. */
@@ -1720,6 +1879,42 @@
     syncLogs();
   }
 
+  /* Polls wait while the tab is hidden, so the time to give up is extended until they have run again. */
+
+  var GIVE_UP_GRACE_MS = 10000;
+  var shownAt = -GIVE_UP_GRACE_MS;
+
+  function giveUpAfter(delay, giveUp) {
+    var id = null;
+    var cancelled = false;
+    function check() {
+      if (cancelled) {
+        return;
+      }
+      var left = document.hidden ? GIVE_UP_GRACE_MS : shownAt + GIVE_UP_GRACE_MS - performance.now();
+      if (left > 0) {
+        id = window.setTimeout(check, left);
+      } else {
+        giveUp();
+      }
+    }
+    id = window.setTimeout(check, delay);
+    return {
+      cancel: function () {
+        cancelled = true;
+        window.clearTimeout(id);
+      },
+    };
+  }
+
+  function initGiveUp() {
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        shownAt = performance.now();
+      }
+    });
+  }
+
   function initRestart() {
     var panel = document.querySelector("[data-restart-poll]");
     if (!panel) {
@@ -1755,11 +1950,11 @@
       }
     });
     if (giveUp > 0) {
-      window.setTimeout(function () {
+      giveUpAfter(giveUp, function () {
         if (!panel.hasAttribute("data-restart-state")) {
           finish("failed");
         }
-      }, giveUp);
+      });
     }
   }
 
@@ -1795,7 +1990,7 @@
       if (status.hasAttribute("data-terminal")) {
         panel.setAttribute("data-update-state", "terminal");
         if (timer !== null) {
-          window.clearTimeout(timer);
+          timer.cancel();
           timer = null;
         }
         if (failed) {
@@ -1805,12 +2000,12 @@
         return;
       }
       if (timer === null && giveUp > 0 && status.getAttribute("data-phase") === giveUpPhase) {
-        timer = window.setTimeout(function () {
+        timer = giveUpAfter(giveUp, function () {
           if (!panel.hasAttribute("data-update-state") && failed) {
             panel.setAttribute("data-update-state", "failed");
             failed.hidden = false;
           }
-        }, giveUp);
+        });
       }
     }
 
@@ -1926,6 +2121,8 @@
     initTargetKind();
     initToasts();
     initBusy();
+    initPolls();
+    initGiveUp();
     initHtmx();
     if (window.htmx) {
       document.documentElement.setAttribute("data-enhanced", "");

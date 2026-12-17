@@ -23,7 +23,7 @@ from app.services.host_objects import read_services
 from app.services.image_queries import ImageQueryService
 from app.services.object_inspector import EnvironmentUnavailable, HostClients, ObjectTooLarge
 from app.services.restart_holds import HEALTH_CHECKER, environment_holds
-from app.services.stack_queries import StackQueryService
+from app.services.stack_list_queries import StackListQueries
 from app.services.stack_views import ManagedStackName
 
 MAX_STACK_TILES: Final = 100
@@ -125,7 +125,7 @@ class EnvironmentOverview:
         authoriser: Authoriser,
         hosts: HostClients,
         containers: ContainerService,
-        stacks: StackQueryService,
+        stacks: StackListQueries,
         images: ImageQueryService | None,
         db: Session,
         clock: Clock = utc_now,

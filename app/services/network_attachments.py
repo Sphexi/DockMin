@@ -10,6 +10,7 @@ import anyio
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     ProductError,
     ResourceNotFound,
     SelfProtected,
@@ -101,6 +102,8 @@ class AttachRefused(ProductError):
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
 
+    category = Category.REFUSED
+
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__(
             "Docker refused to connect this container to the network. The address may be in use."
@@ -113,6 +116,8 @@ class DetachRefused(ProductError):
 
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
+
+    category = Category.REFUSED
 
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__("Docker refused to disconnect this container from the network.")

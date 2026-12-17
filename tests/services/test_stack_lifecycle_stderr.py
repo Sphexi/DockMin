@@ -117,11 +117,13 @@ async def test_a_volume_plan_whose_config_fails_shows_compose_stderr_to_an_admin
     await seed_stack_row(stack_rig, ENV_A, ADMIN_STACK, text, owner_user_id=ADMIN.user_id)
 
     with pytest.raises(StackRejected) as by_standard:
-        await stack_rig.fresh().queries.remove_confirmation(
+        await stack_rig.fresh().confirmations.remove_confirmation(
             STANDARD, ENV_A, STANDARD_STACK, volumes=True
         )
     with pytest.raises(StackRejected) as by_admin:
-        await stack_rig.fresh().queries.remove_confirmation(ADMIN, ENV_A, ADMIN_STACK, volumes=True)
+        await stack_rig.fresh().confirmations.remove_confirmation(
+            ADMIN, ENV_A, ADMIN_STACK, volumes=True
+        )
 
     assert by_standard.value.reason == INVALID_COMPOSE
     assert by_standard.value.stderr == ""

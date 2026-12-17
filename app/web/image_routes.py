@@ -10,12 +10,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import StringConstraints
 
 from app.auth.dependencies import CurrentUser, require_administrator_or_not_found, require_user
-from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
+from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.logging import get_logger
 from app.runtime import runtime_of
-from app.services.container_actions import MAX_BATCH, BusyView, EngineRefused
+from app.services.container_actions import MAX_BATCH
 from app.services.image_bindings import (
     MAX_REAP,
     BindingChangedSinceReview,
@@ -45,7 +45,6 @@ from app.services.image_views import (
     PruneMode,
     PruneTarget,
 )
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.pull_credentials import CHOICE_FIELD, SeenBinding, SeenState
 from app.services.registry_resolution import CredentialSetUnavailable
@@ -61,10 +60,10 @@ from app.web.image_helpers import (
 )
 from app.web.navigation import no_store
 from app.web.navigation import redirect as redirect_to
-from app.web.object_pages import Failure, Region, problem_page, unavailable_page
+from app.web.object_pages import Failure, Region, failure_of, problem_page, unavailable_page
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, Titles
 from app.web.registry_providers import CATALOGUE
 from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
@@ -180,54 +179,26 @@ def _digits(value: str, width: int = COUNT_DIGITS) -> int | None:
     return None
 
 
-def _busy_message(busy: BusyView) -> str:
-    if busy.held_by_you:
-        who = "You started"
-    elif busy.holder == "another user":
-        who = "Another user started"
-    else:
-        who = f"{busy.holder} started"
-    unit = "second" if busy.age_seconds == 1 else "seconds"
-    return (
-        f"{who} a {busy.action} on this image {busy.age_seconds} {unit} ago and it has not "
-        "finished. Wait for it to complete, then try again."
+TITLES: Final[Titles] = {
+    ImageChangedSinceReview: "The image changed",
+    ImageGone: "The image no longer exists",
+    ImageHasDependents: "Other images depend on this one",
+    ImageInUse: "The image is in use",
+    ObjectBusy: "This image is busy",
+}
+
+
+def _failure_of(error: ProductError, services: ImageServices, actor: Principal) -> Failure:
+    return failure_of(
+        error,
+        actor,
+        TITLES,
+        services.actions.describe_busy,
+        subject="this image",
+        detail=False,
     )
 
 
-def _failure_of(error: Exception, services: ImageServices, actor: Principal) -> Failure:
-    """Map an error an image action can raise to the notice the caller is shown."""
-    if isinstance(error, ObjectBusy):
-        return Failure(
-            409, "This image is busy", _busy_message(services.actions.describe_busy(error, actor))
-        )
-    if isinstance(error, ImageChangedSinceReview):
-        return Failure(409, "The image changed", "; ".join(error.fields.values()))
-    if isinstance(error, ImageInUse):
-        return Failure(409, "The image is in use", str(error))
-    if isinstance(error, ImageHasDependents):
-        return Failure(409, "Other images depend on this one", str(error))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, ImageGone):
-        return Failure(404, "The image no longer exists", str(error))
-    if isinstance(error, EngineRefused):
-        return Failure(502, "Docker refused the action", str(error))
-    if isinstance(error, CredentialSetUnavailable):
-        return Failure(409, "The credential set cannot be used", str(error))
-    return Failure(503, *unreachable_copy(error))
-
-
-ACTION_ERRORS = (
-    ObjectBusy,
-    ImageChangedSinceReview,
-    ImageInUse,
-    ImageHasDependents,
-    ValidationFailed,
-    ImageGone,
-    EngineRefused,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-)
 RETRYABLE: Final = (409, 502, 503)
 
 
@@ -338,7 +309,7 @@ async def list_images(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         rows = list(result.page.items)
@@ -459,7 +430,7 @@ async def image_disk_usage(
     total: int | None = None
     try:
         total = await images.queries.disk_usage(actor, environment_id)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         logger.warning(
             "image_disk_usage_unavailable",
             extra={"environment_id": environment_id, "reason": type(unavailable).__name__},
@@ -557,7 +528,7 @@ async def start_pull(
         return await again(429, error=str(busy))
     except RebindRefused as denied:
         return await again(403, fields={CHOICE_FIELD: str(denied)})
-    except EnvironmentUnavailable as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Pull image",
@@ -640,7 +611,7 @@ async def _update_response(
         failure, status_code = "; ".join(invalid.fields.values()), 400
     except TooManyUpdateChecks as busy:
         failure, status_code = str(busy), 429
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     if is_htmx_request(request):
         return _fragment(
@@ -696,7 +667,7 @@ async def prune_form(
     if chosen is not None:
         try:
             plan = await images.queries.prune_plan(actor, environment_id, chosen)
-        except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+        except HOST_FAILURES as unavailable:
             return _unavailable(
                 request,
                 "Prune images",
@@ -763,7 +734,7 @@ async def run_prune(
         result = await images.actions.run_prune(
             actor, environment_id, chosen, _prune_targets(target or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _problem(
             request,
             heading="Prune images",
@@ -822,7 +793,7 @@ async def batch_remove_confirm(
         )
     except ValidationFailed as invalid:
         fields = invalid.fields
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request, "Remove images", unavailable, list_href, "Back to images", region=None
         )
@@ -861,7 +832,7 @@ async def run_batch_remove(
         result = await images.actions.run_batch_remove(
             actor, environment_id, _batch_targets(target or [], display_name or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _problem(
             request,
             heading="Remove images",
@@ -892,7 +863,7 @@ async def reap_form(
         raise PermissionDenied("administrator role required")
     try:
         reapable = await images.bindings.reapable(actor, environment_id)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Image bindings",
@@ -939,7 +910,7 @@ async def run_reap(
         count = await images.bindings.reap(
             actor, environment_id, expected=_reap_expectations(binding or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _problem(
             request,
             heading="Image bindings",
@@ -984,7 +955,7 @@ async def _rebind_page(
             environment_name=environment.name,
             region=None,
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Change credential set",
@@ -1108,7 +1079,7 @@ async def run_rebind(
             environment_name=environment.name,
             region=None,
         )
-    except EnvironmentUnavailable as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Change credential set",
@@ -1148,7 +1119,7 @@ async def _detail_response(
             if tab == "history"
             else ()
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Image",
@@ -1244,7 +1215,7 @@ async def tag_form(
     """Ask for the new reference; once it is named, say which image holds it now."""
     try:
         return await _tag_page(request, images, actor, environment_id, image_id, reference)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Tag image",
@@ -1271,7 +1242,7 @@ async def run_tag(
         await images.actions.tag(
             actor, environment_id, image_id, reference, expected_replaced_id=expected_replaced_id
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         failure = _failure_of(error, images, actor)
         review = _path(
             request, "environment_image_tag", environment_id=environment_id, image_id=image_id
@@ -1352,7 +1323,7 @@ async def push_form(
     """Choose which tag to push and which credential set pushes it."""
     try:
         return await _push_page(request, images, actor, environment_id, image_id, reference)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Push image",
@@ -1401,7 +1372,7 @@ async def start_push(
         return await again(429, error=str(busy))
     except RebindRefused as denied:
         return await again(403, fields={CHOICE_FIELD: str(denied)})
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request,
             "Push image",
@@ -1439,7 +1410,7 @@ async def untag_confirm(
             back_label="Back to the image",
             region=None,
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(
             request, "Remove reference", unavailable, detail_href, "Back", region=None
         )
@@ -1495,7 +1466,7 @@ async def run_untag(
             expected_in_use=in_use,
             force=force == CHECKED,
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         review = _path(
             request, "environment_image_untag", environment_id=environment_id, image_id=image_id
         )
@@ -1531,7 +1502,7 @@ async def remove_confirm(
     detail_href = _detail_path(request, environment_id, image_id)
     try:
         impact = await images.queries.remove_impact(actor, environment_id, image_id)
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _unavailable(request, "Remove image", unavailable, detail_href, "Back", region=None)
     here = _path(
         request, "environment_image_remove", environment_id=environment_id, image_id=image_id
@@ -1581,7 +1552,7 @@ async def run_remove(
             expected_in_use=in_use,
             force=force == CHECKED,
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _problem(
             request,
             heading="Remove image",

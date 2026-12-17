@@ -1,6 +1,7 @@
 {# Import with context: the form reads the form view and the role from the page context. #}
 {% from "swarm/services/_choices.html" import image_choices with context %}
 {% from "partials/checkbox_field.html" import checkbox_field %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/form_field.html" import form_field %}
 {% from "partials/name_field.html" import name_cell, name_field %}
 {% from "partials/radio_field.html" import radio_field %}
@@ -299,7 +300,7 @@
 <form class="form create-form" method="post" action="{{ submit_href }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if editing %}<input type="hidden" name="form_version" value="{{ view.get('form_version') or offered.version }}">{% endif %}
-  <button type="submit" class="visually-hidden" name="step" value="review" tabindex="-1" aria-hidden="true">{{ submit_label }}</button>
+  {{ default_submit(submit_label, "step", "review") }}
 
   {% call panel("image", "Image and mode") %}
   {% if editing %}

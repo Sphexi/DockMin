@@ -466,7 +466,7 @@ async def offers_for(
     if not wanted:
         return (), None
     try:
-        offers = await stacks.queries.credential_pickers(actor, environment_id, wanted)
+        offers = await stacks.offers.credential_pickers(actor, environment_id, wanted)
     except ValidationFailed as invalid:
         return (), "; ".join(invalid.fields.values())
     return (

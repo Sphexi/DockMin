@@ -33,7 +33,7 @@ from app.services.stack_document import (
     decode_compose,
     precheck,
 )
-from app.services.stack_queries import StackQueryService
+from app.services.stack_gate import StackGate
 from app.services.swarm_stack_plan import SwarmStackPlanner
 
 __all__ = [
@@ -148,9 +148,9 @@ class RepositoryStackDrafts:
     """Reads Compose and Swarm stacks through the stack services' own read checks."""
 
     def __init__(
-        self, queries: StackQueryService, planner: SwarmStackPlanner, stacks: StackRepository
+        self, gate: StackGate, planner: SwarmStackPlanner, stacks: StackRepository
     ) -> None:
-        self._queries = queries
+        self._gate = gate
         self._planner = planner
         self._stacks = stacks
 
@@ -159,7 +159,7 @@ class RepositoryStackDrafts:
     ) -> StackDraftInput:
         """Return the stack's file and variables; ResourceNotFound unless the caller may read it."""
         if kind == "compose":
-            row = await self._queries.require_stack(actor, environment_id, name, "read")
+            row = await self._gate.require_stack(actor, environment_id, name, "read")
         else:
             row = await self._planner.require_stack(actor, environment_id, name, "read")
         return StackDraftInput(row.compose_file, tuple(await self._stacks.variables(row.id)))

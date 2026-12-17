@@ -7,7 +7,13 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Final, Literal
 
-from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
+from app.auth.errors import (
+    Category,
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.engine import Session
 from app.db.repositories.clocked import Clock
@@ -88,6 +94,8 @@ class RebindRefused(PermissionDenied):
 
 class BindingChangedSinceReview(ProductError):
     """The binding is no longer the one the administrator reviewed; nothing was changed."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__(REBIND_CHANGED)

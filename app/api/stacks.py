@@ -28,8 +28,6 @@ from app.api.refusals import BodyCappedRoute, Refusal, attempt, common_refusal
 from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
-from app.services.containers import ContainerListTooLarge
-from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
 from app.services.pull_credentials import CredentialChoice
 from app.services.stack_deploy import (
     ComposeNotReady,
@@ -48,7 +46,8 @@ from app.services.stack_document import (
     VariableInput,
 )
 from app.services.stack_jobs import TooManyStackJobs
-from app.services.stack_queries import DEFAULT_PAGE_SIZE, MAX_NAME_CHARS
+from app.services.stack_list_queries import DEFAULT_PAGE_SIZE
+from app.services.stack_projects import MAX_NAME_CHARS
 from app.services.stack_views import (
     MAX_CHOICES,
     FileView,
@@ -592,9 +591,7 @@ async def _references(
     found: list[dict[str, object]] = []
     for reference, message in error.fields.items():
         try:
-            offers = await services.queries.credential_offers(
-                principal, environment_id, [reference]
-            )
+            offers = await services.offers.credential_offers(principal, environment_id, [reference])
         except ProductError:
             offers = ()
         candidates = [
@@ -674,8 +671,6 @@ async def _refusal(
             return HTTPStatus.CONFLICT, str(error), {"reason": error.reason}
         case TooManyStackJobs():
             return HTTPStatus.TOO_MANY_REQUESTS, str(error), {"reason": "too_many_operations"}
-        case ContainerListTooLarge() | NetworkListTooLarge() | VolumeListTooLarge():
-            return HTTPStatus.SERVICE_UNAVAILABLE, str(error), {}
         case _:
             return common_refusal(
                 error, lambda busy: services.actions.describe_busy(busy, principal)
@@ -862,7 +857,7 @@ async def list_stacks(
     ] = None,
 ) -> StackPageModel | JSONResponse:
     async def read() -> StackPageModel:
-        page = await services.queries.page(
+        page = await services.lists.page(
             principal,
             environment_id,
             limit=limit,
@@ -896,7 +891,7 @@ async def get_stack(
     services: Stacks,
 ) -> StackDetailModel | JSONResponse:
     async def read() -> StackDetailModel:
-        return _detail(await services.queries.detail(principal, environment_id, name))
+        return _detail(await services.details.detail(principal, environment_id, name))
 
     return await _attempt(read, principal, services, environment_id)
 

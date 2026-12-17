@@ -118,14 +118,27 @@ A task is one scheduled instance of a service. Tasks are not controlled objects:
 | Item | Value |
 |---|---|
 | Tab | `Tasks` of the service page. Replicated services group tasks by slot (`Slot N`, `No slot`); global services group them by node host name (`Unassigned` before placement) |
-| Summary line | `{shown} of {total} tasks, newest first`, with `Some are still changing state; this list updates itself` while any task is moving, and a `Refresh` link. `This service has no tasks.` when there are none |
+| Summary line | `{shown} of {total} tasks, newest first` and a `Refresh` link. `This service has no tasks.` when there are none |
+| Summary note | `Some are still changing state; this list updates itself` while a task is settling. `Not changing` when no task is settling and some have not reached their desired state |
 | Columns | Task (short id, `Container` link), State, Desired, Node, Updated |
 | History | What Docker keeps, at most 500 tasks shown: `Only the newest N tasks are shown.` |
-| Refresh | The tab refreshes itself every 5 seconds while any task's state differs from its desired state and is not final. The `Refresh` link does the same |
+| Refresh | The tab refreshes itself every 5 seconds while a task is settling. The `Refresh` link reloads the tab |
 | Task page | Id, service, slot (`None (global service)` for a global service), state and desired state, message, error, exit code, node, container, created, updated |
 | Node | The host name. A link to the node for administrators. `Not placed` on the tab and `Not placed on a node yet` on the task page before scheduling |
 | Container link | Only when the task ran on the manager dockmin is connected to and the user may see the container. Otherwise the task page shows the 12-character container id with `on another node or not visible to you` |
 | Exit code | Set for a task in a final state. The Tasks tab shows a non-zero code (`Exit code N`); the task page shows the code |
+
+A task is settling while its state is not final and differs from its desired state, except in these cases:
+
+| Case | Settling ends |
+|---|---|
+| Unchanged task | 5 minutes after Docker last updated it |
+| Restarting task | At once, when the kept tasks of its slot or node show restarts for 5 minutes or more: each ended by itself within 5 minutes of creation |
+| Task whose history does not show how long this has gone on | 5 minutes after the tab was opened |
+
+- The last case covers a task that replaces one that ended by itself, a task with no earlier one kept in its slot or node, and a task without a readable time. It does not apply during an update or rollback, in the 5 minutes after the service changed, or to new tasks of a job that completed a task in the last 5 minutes.
+- The `Refresh` link and opening the tab again start the 5 minutes again.
+- A manager clock 5 minutes or more behind dockmin's makes every task look unchanged, so the tab does not refresh itself. With one that far ahead, the last case applies. A smaller difference shortens or lengthens the first case by as much.
 
 | State | Badge |
 |---|---|

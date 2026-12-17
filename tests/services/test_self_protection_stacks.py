@@ -9,12 +9,12 @@ import pytest
 from app.auth.errors import ResourceNotFound, SelfProtected
 from app.services.activity import ActivityRecorder
 from app.services.object_inspector import EngineObjectInspector
-from app.services.stack_deploy import ChangedSinceReview
-from app.services.stack_queries import (
+from app.services.stack_confirmations import (
     VOLUME_REASON_FOREIGN,
     VOLUME_REASON_IN_USE,
     VOLUME_REASON_SELF,
 )
+from app.services.stack_deploy import ChangedSinceReview
 from app.wiring.access import build_access_services, build_host_clients
 from app.wiring.stacks import StackServices, build_stack_services
 from tests.access_support import ADMIN, ENV_A, STANDARD
@@ -160,13 +160,13 @@ async def test_another_stack_is_not_affected_by_the_identity(shop: Rig, record: 
 async def test_the_confirmation_for_dockmins_stack_is_refused_up_front(
     shop: Rig, confirmation: str
 ) -> None:
-    queries = guarded(shop, Held(home_identity(compose_project=SHOP))).queries
+    confirmations = guarded(shop, Held(home_identity(compose_project=SHOP))).confirmations
 
     with pytest.raises(SelfProtected):
         if confirmation == "remove":
-            await queries.remove_confirmation(ADMIN, ENV_A, SHOP)
+            await confirmations.remove_confirmation(ADMIN, ENV_A, SHOP)
         else:
-            await queries.redeploy_confirmation(ADMIN, ENV_A, SHOP)
+            await confirmations.redeploy_confirmation(ADMIN, ENV_A, SHOP)
 
 
 async def test_a_user_who_cannot_see_the_stack_gets_the_not_found_any_hidden_stack_gives(
@@ -205,7 +205,7 @@ class TestVolumesOfTheStack:
         owned.host.add_volume(SHOP_VOLUME, labels={PROJECT_LABEL: SHOP} if labelled else {})
         services = guarded(owned, Held(home_identity(volumes=(SHOP_VOLUME,))))
 
-        review = await services.queries.remove_confirmation(who, ENV_A, SHOP, volumes=True)
+        review = await services.confirmations.remove_confirmation(who, ENV_A, SHOP, volumes=True)
 
         [entry] = review.volumes
         assert (entry.name, entry.delete, entry.reason) == (SHOP_VOLUME, False, reason)
@@ -218,7 +218,7 @@ class TestVolumesOfTheStack:
             rig.fresh().actions, ADMIN, ENV_A, name=SHOP, compose_text=VOLUME_FILE
         )
         held = Held()
-        review = await guarded(rig, held).queries.remove_confirmation(
+        review = await guarded(rig, held).confirmations.remove_confirmation(
             ADMIN, ENV_A, SHOP, volumes=True
         )
         held.identity = home_identity(volumes=(SHOP_VOLUME,))

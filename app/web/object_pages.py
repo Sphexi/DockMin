@@ -1,7 +1,7 @@
 """Shared object-page pieces: responses, problem pages, forms and the access-panel write path."""
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Final, Literal, NoReturn
 from urllib.parse import urlencode
@@ -10,12 +10,15 @@ from fastapi import Depends, Form, Query, Request
 from fastapi.responses import Response
 from pydantic import StringConstraints
 
-from app.auth.errors import ResourceControlNotFound, ValidationFailed
+from app.auth.errors import Category, ProductError, ResourceControlNotFound, ValidationFailed
 from app.auth.principal import Principal
+from app.runtime import runtime_of
 from app.services.access import ResourceKey, ResourceRef
 from app.services.container_actions import BusyView
 from app.services.containers import AccessPanel
 from app.services.grantees import HasGrantees, resolve_grantees, split_names
+from app.services.host_objects import busy_view
+from app.services.object_locks import ObjectBusy
 from app.services.resource_controls import (
     ControlChanged,
     ControlSpec,
@@ -27,7 +30,14 @@ from app.web.flash import Flash
 from app.web.identifiers import BoundedId
 from app.web.navigation import no_store
 from app.web.navigation import redirect as redirect_to
-from app.web.problems import error_copy, unreachable_copy
+from app.web.problems import (
+    WITHOUT_TEXT,
+    Titles,
+    answer_of,
+    error_copy,
+    title_in,
+    unreachable_copy,
+)
 from app.web.templating import is_htmx_request, render_fragment, render_page, render_partial
 
 FIELD_MAX: Final = 512
@@ -52,6 +62,8 @@ ACCESS_SAVED: Final = "Access control saved."
 ACCESS_REMOVED: Final = "Access control removed."
 REGION_ID: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 HX_TARGET: Final = "HX-Target"
+
+type DescribeBusy = Callable[[ObjectBusy, Principal], BusyView]
 
 Field = Annotated[str, Form(max_length=FIELD_MAX)]
 Short = Annotated[str, StringConstraints(max_length=FIELD_MAX)]
@@ -99,7 +111,7 @@ def redirect(request: Request, location: str, flashes: Sequence[Flash] = ()) -> 
 def administrator_detail(error: BaseException, actor: Principal) -> str | None:
     """Return the Engine's text carried by a refusal, only when the caller is an administrator."""
     detail = getattr(error, "engine_detail", None)
-    return detail if actor.is_administrator and isinstance(detail, str) else None
+    return detail if isinstance(detail, str) and actor.is_administrator else None
 
 
 def route(request: Request, name: str, /, **params: Any) -> str:
@@ -136,6 +148,42 @@ def busy_message(busy: BusyView, subject: str) -> str:
     return (
         f"{who} a {busy.action} on {subject} {busy.age_seconds} {unit} ago and it has not "
         "finished. Wait for it to complete, then try again."
+    )
+
+
+def holder_at(request: Request) -> DescribeBusy:
+    """Return how a service that describes no holder itself has one described, as of now."""
+    now = runtime_of(request).auth.clock()
+    return lambda busy, viewer: busy_view(busy, viewer, now)
+
+
+def failure_of(
+    error: ProductError,
+    actor: Principal,
+    titles: Titles,
+    holder: DescribeBusy,
+    *,
+    subject: str = "it",
+    detail: bool = True,
+) -> Failure:
+    """Return the notice a surface shows for an error; `titles` names what it words itself.
+
+    Raises the error again when every page answers it alike: access denied, nothing to be seen, no
+    category, or an object of dockmin's own that `titles` does not name.
+    """
+    answer = answer_of(error, titles)
+    if (
+        answer is None
+        or error.category in WITHOUT_TEXT
+        or (error.category is Category.PROTECTED and title_in(titles, error) is None)
+    ):
+        raise error
+    status, copy = answer
+    message = copy.message
+    if isinstance(error, ObjectBusy):
+        message = busy_message(holder(error, actor), subject)
+    return Failure(
+        status, copy.title, message, administrator_detail(error, actor) if detail else None
     )
 
 

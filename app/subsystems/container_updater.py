@@ -67,7 +67,7 @@ from app.services.replaced_images import PruneReport
 from app.services.stack_build_plan import services_with_build
 from app.services.stack_common import changed_since_deploy
 from app.services.stack_deploy import StackRejected, in_project
-from app.services.stack_queries import read_project_containers
+from app.services.stack_projects import read_project_containers
 from app.services.swarm_stack_plan import StackCredentialsRefused
 from app.subsystems.acting_run import (
     EVENT_NAMES_LIMIT,

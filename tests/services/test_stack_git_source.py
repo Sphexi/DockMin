@@ -230,10 +230,10 @@ async def test_the_detail_carries_the_source_for_a_git_stack_and_none_otherwise(
 ) -> None:
     await git_stack(stack_rig, token=TOKEN, username=USERNAME)
     await stack_rig.services.actions.create(ADMIN, ENV_A, name="plain", compose_text=SIMPLE)
-    queries = stack_rig.fresh().queries
+    services = stack_rig.fresh()
 
-    detail = await queries.detail(ADMIN, ENV_A, SHOP)
-    plain = await queries.detail(ADMIN, ENV_A, "plain")
+    detail = await services.details.detail(ADMIN, ENV_A, SHOP)
+    plain = await services.details.detail(ADMIN, ENV_A, "plain")
 
     view = detail.git
     assert view is not None and plain.git is None

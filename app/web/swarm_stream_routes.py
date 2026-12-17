@@ -1,7 +1,6 @@
 """Streamed Swarm routes: the service log stream and its capped download."""
 
 from collections.abc import AsyncGenerator
-from typing import Final
 
 import anyio
 from fastapi import APIRouter, Depends, Request
@@ -12,10 +11,8 @@ from app.auth.dependencies import CurrentUser, require_user
 from app.auth.errors import ValidationFailed
 from app.runtime import runtime_of
 from app.services.container_logs import LogDownload, LogQuery
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import TooManyStreams
 from app.services.service_logs import SERVICE_DEFAULT_TAIL, SERVICE_MAX_TAIL, MergedDownload
-from app.services.swarm import SwarmListTooLarge
 from app.web.container_stream_routes import (
     DOWNLOAD_HEADERS,
     _invalid_query,
@@ -24,6 +21,7 @@ from app.web.container_stream_routes import (
     _refusal,
 )
 from app.web.identifiers import PathId
+from app.web.problems import HOST_FAILURES
 from app.web.swarm_routes import ServiceId
 from app.wiring.swarm import app_swarm_services
 
@@ -34,8 +32,6 @@ router = APIRouter(
 )
 
 type Download = LogDownload | MergedDownload
-
-UNAVAILABLE: Final = (EnvironmentUnavailable, ObjectTooLarge, SwarmListTooLarge)
 
 
 async def _download_chunks(download: Download) -> AsyncGenerator[bytes, None]:
@@ -103,7 +99,7 @@ async def logs_stream(
             )
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _LogResponse(stream, _log_frames(stream))
@@ -139,7 +135,7 @@ async def logs_download(
             download = await swarm.logs.download(actor, environment_id, service_id, query)
     except TooManyStreams as refused:
         return _refusal(request, "Too many live views are open", str(refused), 429)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _refusal(request, "Logs are not available", str(unavailable), 503)
     try:
         return _DownloadResponse(download, _download_chunks(download))

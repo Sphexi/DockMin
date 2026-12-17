@@ -240,6 +240,16 @@
   color: var(--color-danger-fg);
 }
 
+.region-notice {
+  min-inline-size: 0;
+  margin-block: var(--space-4);
+}
+
+.region-notice--line {
+  color: var(--color-warn-fg);
+  font-size: var(--text-sm);
+}
+
 .data-table {
   min-inline-size: 0;
 }

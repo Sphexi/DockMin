@@ -20,10 +20,10 @@ from app.scheduler.loop import SchedulerBusy
 from app.scheduler.setup import SchedulerRuntime
 from app.services.access import is_canonical_id
 from app.services.activity import SUBSYSTEMS
-from app.services.automation_rules import TARGETED_SUBSYSTEMS, RuleView
+from app.services.automation_rule_parameters import TARGETED_SUBSYSTEMS
+from app.services.automation_rule_views import RuleView
 from app.services.critical_sections import ShuttingDown
 from app.services.jobs import NOT_AVAILABLE, PAUSE_OPTIONS
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_storage_admin import ObjectStorageTargetService
 from app.services.stack_document import STACK_NAME, SWARM_STACK_NAME
 from app.services.stack_views import ManagedStackName
@@ -57,6 +57,7 @@ from app.web.job_routes import (
 from app.web.object_pages import Failure, problem_page, redirect, route
 from app.web.origins import RequestOrigin
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
+from app.web.problems import HOST_FAILURES
 from app.web.templating import is_htmx_request
 from app.wiring.automation import JobServices
 from app.wiring.environments import EnvironmentServices
@@ -407,7 +408,7 @@ async def _managed_stacks(
     needle: str | None = None,
 ) -> list[ManagedStackName]:
     try:
-        found = await stacks.queries.managed_names(
+        found = await stacks.lists.managed_names(
             actor, environment_id, kind=kind, q=needle, limit=LISTED_STACKS
         )
     except ResourceNotFound:
@@ -668,7 +669,7 @@ def _failure_page(
     )
 
 
-REFUSALS: Final = (ValidationFailed, SchedulerBusy, EnvironmentUnavailable, ObjectTooLarge)
+REFUSALS: Final = (ValidationFailed, SchedulerBusy, *HOST_FAILURES)
 
 
 async def _storage_choices(
@@ -801,7 +802,7 @@ async def overview(
         errors["environment_id"] = "Choose one of the listed environments."
         wanted = None
     try:
-        page = await services.rules.overview(
+        page = await services.queries.overview(
             actor, limit=limit, cursor=cursor, subsystem=chosen, environment_id=wanted
         )
     except (InvalidCursorError, TypeError):
@@ -816,7 +817,7 @@ async def overview(
         else RULE_COLUMNS
     )
     filtered = chosen is not None or wanted is not None
-    total = await services.rules.overview_count(actor, subsystem=chosen, environment_id=wanted)
+    total = await services.queries.overview_count(actor, subsystem=chosen, environment_id=wanted)
     if is_htmx_request(request) and not errors:
         return html_fragment(
             request,
@@ -970,7 +971,7 @@ async def create_rule(
             state=state,
             status_code=422,
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return await _form_page(
             request,
             targets,
@@ -999,9 +1000,9 @@ async def _detail_page(
     status_code: int = 200,
     errors: dict[str, str] | None = None,
 ) -> Response:
-    view = await services.rules.detail(actor, rule_id)
+    view = await services.queries.detail(actor, rule_id)
     try:
-        page = await services.rules.runs(actor, rule_id, limit=limit, cursor=cursor)
+        page = await services.queries.runs(actor, rule_id, limit=limit, cursor=cursor)
     except (InvalidCursorError, TypeError):
         raise bad_cursor() from None
     pager = PageView.of(
@@ -1036,8 +1037,8 @@ async def _detail_page(
             "dry_run_offered": dry_run_offered(view.state, supported=view.supports_dry_run),
             "durations": PAUSE_OPTIONS,
             "policy_label": POLICY_LABELS.get(view.job.overrun_policy),
-            "holds": await services.rules.holds(actor, rule_id),
-            "waiting": await services.rules.waiting_images(actor, rule_id),
+            "holds": await services.queries.holds(actor, rule_id),
+            "waiting": await services.queries.waiting_images(actor, rule_id),
             "errors": errors or {},
             **await webhooks.section(request, view, actor),
         },
@@ -1101,7 +1102,7 @@ async def edit_rule(
     rule_id: RuleId,
 ) -> Response:
     """Show a rule's name, target, settings and schedule for editing."""
-    view = await services.rules.detail(actor, rule_id)
+    view = await services.queries.detail(actor, rule_id)
     info = _info_of(scheduling.handlers.get(view.rule.subsystem))
     if info is None:
         return problem_page(
@@ -1159,7 +1160,7 @@ async def update_rule(
     form: Submitted,
 ) -> Response:
     """Save a rule's name, target, settings and schedule."""
-    view = await services.rules.detail(actor, rule_id)
+    view = await services.queries.detail(actor, rule_id)
     info = _info_of(scheduling.handlers.get(view.rule.subsystem))
     if info is None:
         return _failure_page(
@@ -1197,7 +1198,7 @@ async def update_rule(
             rule_name=view.rule.name,
             status_code=422,
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return await _form_page(
             request,
             targets,
@@ -1227,7 +1228,7 @@ async def confirm_enable(
 ) -> Response:
     """Name what the rule will act on; nothing changes until it is confirmed."""
     try:
-        preview = await services.rules.enable_preview(actor, rule_id)
+        preview = await services.previews.enable_preview(actor, rule_id)
     except ValidationFailed as refusal:
         return _failure_page(
             request, "Enable automation", rule_id, refusal, title="The automation cannot be enabled"
@@ -1336,7 +1337,7 @@ async def pause_rule(
     return_to: Annotated[str, Form(max_length=RETURN_MAX)] = "",
 ) -> Response:
     """Pause a rule for a fixed time."""
-    rule = await services.rules.get(actor, rule_id)
+    rule = await services.access.get(actor, rule_id)
     try:
         await services.rules.pause(actor, rule_id, duration=duration)
     except ValidationFailed as invalid:
@@ -1362,7 +1363,7 @@ async def resume_rule(
     return_to: Annotated[str, Form(max_length=RETURN_MAX)] = "",
 ) -> Response:
     """Clear a rule's pause."""
-    rule = await services.rules.get(actor, rule_id)
+    rule = await services.access.get(actor, rule_id)
     try:
         await services.rules.resume(actor, rule_id)
     except REFUSALS as refusal:
@@ -1401,7 +1402,7 @@ async def confirm_run(
 ) -> Response:
     """Name what a run now acts on; nothing starts until it is confirmed."""
     try:
-        preview = await services.rules.run_preview(actor, rule_id)
+        preview = await services.previews.run_preview(actor, rule_id)
     except ValidationFailed as refusal:
         return _failure_page(
             request, "Run automation", rule_id, refusal, title="The automation cannot be run"
@@ -1497,13 +1498,13 @@ async def _delete_page(
     status_code: int = 200,
     errors: dict[str, str] | None = None,
 ) -> Response:
-    preview = await services.rules.delete_preview(actor, rule_id)
+    preview = await services.previews.delete_preview(actor, rule_id)
     return html_page(
         request,
         "automation/delete_confirm.html",
         {
             "preview": preview,
-            "waiting": await services.rules.waiting_images(actor, rule_id),
+            "waiting": await services.queries.waiting_images(actor, rule_id),
             "errors": errors or {},
             "retention_on": settings.activity_retention_days is not None,
         },
@@ -1588,7 +1589,7 @@ async def run_detail(
     run_id: RunId,
 ) -> Response:
     """Show one run of the rule: when it ran, how it ended, why, and the detail it recorded."""
-    view, run = await services.rules.run(actor, rule_id, run_id)
+    view, run = await services.queries.run(actor, rule_id, run_id)
     context: dict[str, Any] = {
         "view": view,
         "row": run_row(run),

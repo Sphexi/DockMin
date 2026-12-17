@@ -9,7 +9,7 @@ from app.auth.dependencies import CurrentUser
 from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.services.activity_log import ActivityLogService
-from app.services.automation_rules import PanelRules
+from app.services.automation_rule_views import PanelRules
 from app.services.containers import AccessPanel
 from app.services.swarm_stacks import ManagedStackDetail
 from app.web.activity_routes import (
@@ -43,11 +43,12 @@ from app.web.object_pages import (
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
+from app.web.problems import HOST_FAILURES
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_log_routes import LOGS_TAB, logs_status, logs_tab_context
 from app.web.stack_pages import DISMISSED_PAGE, DISMISSED_PARAM
 from app.web.stack_routes import compose_notice
-from app.web.swarm_routes import UNAVAILABLE, Namespace, swarm_path, swarm_router
+from app.web.swarm_routes import Namespace, swarm_path, swarm_router
 from app.web.templating import is_htmx_request
 from app.wiring.automation import JobServices
 from app.wiring.providers.hosts import Environments, Stacks, Swarm
@@ -159,7 +160,7 @@ async def list_response(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     rows = list(page.rows) if page is not None else []
     params = ((DISMISSED_PARAM, DISMISSED_PAGE),) if show_dismissed else ()
@@ -264,7 +265,7 @@ async def _stack_response(
                 fields=fields,
                 automation=(
                     await _automation_panel(jobs, actor, managed)
-                    if jobs is not None and (tab == "automation" or not is_htmx_request(request))
+                    if jobs is not None and tab == "automation"
                     else None
                 ),
                 activity_log=await build_tab_activity_panel(
@@ -290,7 +291,7 @@ async def _stack_response(
                 request, swarm.stack_logs, "swarm", actor, environment_id, namespace, detail_href
             )
             status_code = logs_status(logs, status_code)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Stack", unavailable, list_href, "Back to Swarm stacks", region=TABS_REGION
         )
@@ -320,7 +321,7 @@ async def _stack_response(
 async def _automation_panel(
     jobs: JobServices, actor: Principal, detail: ManagedStackDetail
 ) -> PanelRules:
-    return await jobs.rules.for_object(
+    return await jobs.panels.for_object(
         actor,
         detail.environment_id,
         name=detail.stack.name,
@@ -429,7 +430,7 @@ async def save_stack_access(
     """Create or replace the stack control, then refresh its member list; administrators only."""
     try:
         context = await swarm.stacks.access_context(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Stack",
@@ -474,7 +475,7 @@ async def delete_stack_access(
     """Remove the stack control; administrators only."""
     try:
         panel = await swarm.stacks.access_panel(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Stack",

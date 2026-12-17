@@ -35,7 +35,7 @@ from app.services.stack_document import (
     swarm_stack_name,
 )
 from app.services.stack_file_views import secret_file_names
-from app.services.stack_queries import StackQueryService
+from app.services.stack_inputs import StackInputs
 from app.services.stack_read_result import HostReadResult, adoption_inputs, swarm_host_state
 from app.services.stack_views import StackAdopted, ValidationReport, VariableSet
 from app.services.swarm_gate import require_swarm
@@ -63,7 +63,7 @@ class SwarmStackAdopter(SwarmStackFiles):
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
         planner: SwarmStackPlanner,
-        queries: StackQueryService,
+        inputs: StackInputs,
         stacks: StackRepository,
         environments: EnvironmentRepository,
         controls: ResourceControlService,
@@ -77,7 +77,7 @@ class SwarmStackAdopter(SwarmStackFiles):
         self._authoriser = authoriser
         self._hosts = inspector.hosts
         self._planner = planner
-        self._queries = queries
+        self._inputs = inputs
         self._stacks = stacks
         self._dismissals = StackDismissalRepository(db, clock)
         self._environments = environments
@@ -129,9 +129,9 @@ class SwarmStackAdopter(SwarmStackFiles):
             checked = _checked_name(namespace)
             audit.target_id = checked
             audit.detail["kind"] = "swarm"
-            await self._queries.ready()
+            await self._inputs.ready()
             environment = await self._hosts.environment(environment_id)
-            values = await self._queries.variable_set(None, variables)
+            values = await self._inputs.variable_set(None, variables)
             client = await audited_client(self._hosts, environment_id)
             holder = LockHolder(UserActor.of(actor), actor.username, "adopt")
             directories = self._runtime.files

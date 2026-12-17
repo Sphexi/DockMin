@@ -43,6 +43,20 @@ CONTAINER_IMPORT_UPLOAD_PATH: Final = re.compile(
 TOKEN_AUTHENTICATED_PATH: Final = re.compile(rf"{re.escape(HOOKS_PATH)}(/[^/]*)?")
 
 
+class StalePage(HTTPException):
+    """Raised when a request does not carry the token this browser's pages hold now."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=403)
+
+
+class OriginRefused(HTTPException):
+    """Raised when a request names neither this host nor a trusted origin as its source."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=403)
+
+
 def is_context_upload(method: str, path: str) -> bool:
     """Report whether the request is the build context upload of a stack."""
     return method == "POST" and CONTEXT_UPLOAD_PATH.fullmatch(path) is not None
@@ -182,16 +196,17 @@ def _origin_is_acceptable(
 
 
 def verify_presented_token(request: Request, presented: str | None) -> None:
-    """Raise a 403 unless the presented token equals the cookie's and the Origin is acceptable."""
+    """Raise StalePage for a token unlike the cookie's, OriginRefused for a foreign source."""
     settings = _settings(request)
     cookie = request.cookies.get(csrf_cookie_name(settings), "")
     if (
         not _TOKEN_PATTERN.fullmatch(cookie)
         or presented is None
         or not hmac.compare_digest(cookie.encode("utf-8"), presented.encode("utf-8"))
-        or not _origin_is_acceptable(request, settings.trusted_origins)
     ):
-        raise HTTPException(status_code=403)
+        raise StalePage
+    if not _origin_is_acceptable(request, settings.trusted_origins):
+        raise OriginRefused
 
 
 async def enforce_csrf(connection: HTTPConnection) -> None:

@@ -8,50 +8,29 @@ from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import ResourceNotFound, ValidationFailed
+from app.auth.errors import ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.services.authorisation import ObjectInspector
-from app.services.container_actions import EngineRefused
-from app.services.host_objects import NetworkListTooLarge, ServiceListTooLarge, VolumeListTooLarge
-from app.services.object_inspector import (
-    SWARM_OBJECT_ID,
-    EngineObjectInspector,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-)
-from app.services.object_locks import ObjectBusy
+from app.services.object_inspector import SWARM_OBJECT_ID, EngineObjectInspector
 from app.services.pull_credentials import CredentialChoiceRequired
-from app.services.registry_resolution import CredentialSetUnavailable
-from app.services.swarm import NodeChangedSinceReview, NodeGone, NodeRefused, SwarmListTooLarge
+from app.services.swarm import NodeChangedSinceReview
 from app.services.swarm_configs import (
     SwarmObjectChangedSinceReview,
-    SwarmObjectGone,
     SwarmObjectInUse,
-    SwarmObjectListTooLarge,
     SwarmObjectNameInUse,
-    SwarmObjectRefused,
 )
 from app.services.swarm_gate import require_swarm
 from app.services.swarm_service_views import (
     NoPreviousSpec,
     NotReplicated,
     ServiceChangedSinceReview,
-    ServiceGone,
     ServiceNameInUse,
-    ServiceRefused,
 )
 from app.services.swarm_stacks import NAMESPACE_ROUTE
 from app.web.flash import Flash, FlashLevel
 from app.web.identifiers import PathId
-from app.web.object_pages import (
-    Failure,
-    administrator_detail,
-    busy_message,
-    page_response,
-    route,
-    unavailable_page,
-)
-from app.web.problems import unreachable_copy
+from app.web.object_pages import Failure, failure_of, page_response, route, unavailable_page
+from app.web.problems import HOST_FAILURES, Titles
 from app.wiring.providers.hosts import Swarm
 from app.wiring.providers.request import Access, get_object_inspector
 from app.wiring.swarm import SwarmServices
@@ -158,69 +137,24 @@ NodeId = Annotated[str, Depends(_node_id)]
 ObjectId = Annotated[str, Depends(_object_id)]
 Namespace = Annotated[str, Depends(_namespace)]
 
-ACTION_ERRORS: Final = (
-    ObjectBusy,
-    ValidationFailed,
-    NotReplicated,
-    NoPreviousSpec,
-    SwarmObjectInUse,
-    ServiceGone,
-    NodeGone,
-    SwarmObjectGone,
-    ServiceRefused,
-    NodeRefused,
-    SwarmObjectRefused,
-    EngineRefused,
-    CredentialSetUnavailable,
-    EnvironmentUnavailable,
-    SwarmListTooLarge,
-    SwarmObjectListTooLarge,
-    ServiceListTooLarge,
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-    ObjectTooLarge,
-)
-UNAVAILABLE: Final = (
-    EnvironmentUnavailable,
-    SwarmListTooLarge,
-    SwarmObjectListTooLarge,
-    ServiceListTooLarge,
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-    ObjectTooLarge,
-)
+TITLES: Final[Titles] = {
+    CredentialChoiceRequired: "Choose a credential set",
+    NoPreviousSpec: "There is nothing to roll back to",
+    NodeChangedSinceReview: "It changed since you reviewed it",
+    NotReplicated: "This service cannot be scaled",
+    ServiceChangedSinceReview: "It changed since you reviewed it",
+    ServiceNameInUse: "The name is already used",
+    SwarmObjectChangedSinceReview: "It changed since you reviewed it",
+    SwarmObjectInUse: "It is in use",
+    SwarmObjectNameInUse: "The name is already used",
+}
 
 
-def failure_of(error: Exception, swarm: SwarmServices, actor: Principal) -> Failure:
-    """Map an error a Swarm action can raise to the notice the caller is shown."""
-    if isinstance(error, ObjectBusy):
-        busy = swarm.service_actions.describe_busy(error, actor)
-        return Failure(409, "This object is busy", busy_message(busy, "it"))
-    if isinstance(
-        error, ServiceChangedSinceReview | SwarmObjectChangedSinceReview | NodeChangedSinceReview
-    ):
-        return Failure(409, "It changed since you reviewed it", "; ".join(error.fields.values()))
-    if isinstance(error, ServiceNameInUse | SwarmObjectNameInUse):
-        return Failure(409, "The name is already used", "; ".join(error.fields.values()))
-    if isinstance(error, CredentialChoiceRequired):
-        return Failure(400, "Choose a credential set", "; ".join(error.fields.values()))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, NotReplicated):
-        return Failure(409, "This service cannot be scaled", str(error))
-    if isinstance(error, NoPreviousSpec):
-        return Failure(409, "There is nothing to roll back to", str(error))
-    if isinstance(error, SwarmObjectInUse):
-        return Failure(409, "It is in use", str(error))
-    if isinstance(error, CredentialSetUnavailable):
-        return Failure(409, "The credential set cannot be used", str(error))
-    if isinstance(error, ServiceGone | NodeGone | SwarmObjectGone):
-        return Failure(404, "It no longer exists", str(error))
-    if isinstance(error, ServiceRefused | NodeRefused | SwarmObjectRefused | EngineRefused):
-        return Failure(
-            502, "Docker refused the action", str(error), administrator_detail(error, actor)
-        )
-    return Failure(503, *unreachable_copy(error))
+def swarm_failure(
+    error: ProductError, swarm: SwarmServices, actor: Principal, titles: Titles = TITLES
+) -> Failure:
+    """Return the notice a Swarm action shows for an error."""
+    return failure_of(error, actor, titles, swarm.service_actions.describe_busy)
 
 
 def swarm_path(request: Request, name: str, /, **params: Any) -> str:
@@ -280,7 +214,7 @@ async def overview(
     """Describe the cluster: counts for everyone, cluster and node facts for administrators."""
     try:
         summary = await swarm.queries.overview(actor, environment_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Swarm",

@@ -47,8 +47,8 @@ async def test_adopting_stores_the_project_under_a_control_without_touching_the_
     adopted = await rig.fresh().actions.adopt(ADMIN, ENV_B, name=PROJECT, compose_text=TWO_SERVICES)
     with pytest.raises(StackNameInUse):
         await rig.fresh().actions.adopt(ADMIN, ENV_B, name=PROJECT, compose_text=TWO_SERVICES)
-    detail = await rig.fresh().queries.detail(ADMIN, ENV_B, PROJECT)
-    unmanaged = await rig.fresh().queries.unmanaged(ADMIN, ENV_B)
+    detail = await rig.fresh().details.detail(ADMIN, ENV_B, PROJECT)
+    unmanaged = await rig.fresh().lists.unmanaged(ADMIN, ENV_B)
 
     assert list(unknown.value.fields) == ["name"]
     assert (adopted.containers, adopted.control_created) == (CONTAINERS_ON_HOST, True)
@@ -101,7 +101,7 @@ async def test_forgetting_removes_the_record_and_leaves_the_containers_running(
     adopted = await rig.fresh().actions.adopt(
         ADMIN, ENV_B, name=PROJECT, compose_text=compose_doc()
     )
-    review = await rig.fresh().queries.forget_confirmation(ADMIN, ENV_B, PROJECT)
+    review = await rig.fresh().confirmations.forget_confirmation(ADMIN, ENV_B, PROJECT)
     mutations = rig.host.mutations()
 
     with pytest.raises(ResourceNotFound):
@@ -111,7 +111,7 @@ async def test_forgetting_removes_the_record_and_leaves_the_containers_running(
             ADMIN, ENV_B, PROJECT, expected_stack_id=adopted.stack_id + STALE_ID_OFFSET
         )
     await rig.fresh().actions.forget(ADMIN, ENV_B, PROJECT, expected_stack_id=review.stack_id)
-    unmanaged = await rig.fresh().queries.unmanaged(ADMIN, ENV_B)
+    unmanaged = await rig.fresh().lists.unmanaged(ADMIN, ENV_B)
 
     assert (review.stack_id, review.containers) == (adopted.stack_id, 1)
     assert await rig.db.fetch_one("SELECT 1 FROM stack") is None
@@ -136,13 +136,13 @@ async def test_adopting_with_a_deploy_asks_for_a_credential_choice_before_it_sto
     await register(rig, "first", environments=(ENV_B,))
     second = await register(rig, "second", environments=(ENV_B,))
     choice = {REFERENCE: CredentialChoice(second)}
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
-    plain = await queries.validate(
+    plain = await services.candidates.validate(
         ADMIN, ENV_B, name=PROJECT, compose_text=APP_FILE, variables=None, adopt=True
     )
     with pytest.raises(StackRejected) as needed:
-        await queries.validate(
+        await services.candidates.validate(
             ADMIN,
             ENV_B,
             name=PROJECT,
@@ -151,8 +151,8 @@ async def test_adopting_with_a_deploy_asks_for_a_credential_choice_before_it_sto
             adopt=True,
             deploy=True,
         )
-    offers = await queries.credential_offers(ADMIN, ENV_B, list(needed.value.fields))
-    chosen = await queries.validate(
+    offers = await services.offers.credential_offers(ADMIN, ENV_B, list(needed.value.fields))
+    chosen = await services.candidates.validate(
         ADMIN,
         ENV_B,
         name=PROJECT,
@@ -183,14 +183,14 @@ async def test_adopt_validation_refuses_a_standard_user_an_unknown_project_and_a
 ) -> None:
     rig = stack_rig
     project_box(rig.host, 1, "Ext")
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
     with pytest.raises(PermissionDenied):
-        await queries.validate(
+        await services.candidates.validate(
             STANDARD, ENV_A, name=PROJECT, compose_text=compose_doc(), variables=None, adopt=True
         )
     with pytest.raises(StackRejected) as unknown:
-        await queries.validate(
+        await services.candidates.validate(
             ADMIN,
             ENV_B,
             name=UNKNOWN_PROJECT,
@@ -200,7 +200,7 @@ async def test_adopt_validation_refuses_a_standard_user_an_unknown_project_and_a
         )
     await rig.fresh().actions.adopt(ADMIN, ENV_B, name=PROJECT, compose_text=compose_doc())
     with pytest.raises(StackNameInUse):
-        await queries.validate(
+        await services.candidates.validate(
             ADMIN, ENV_B, name=PROJECT, compose_text=compose_doc(), variables=None, adopt=True
         )
 
@@ -218,7 +218,7 @@ async def test_adopt_and_deploy_takes_the_project_over_and_removing_orphans_need
         rig.fresh().actions, ADMIN, ENV_B, name=PROJECT, compose_text=compose_doc()
     )
     orphan_survived = orphan.id in rig.host.boxes
-    review = await rig.fresh().queries.redeploy_confirmation(ADMIN, ENV_B, PROJECT)
+    review = await rig.fresh().confirmations.redeploy_confirmation(ADMIN, ENV_B, PROJECT)
     before = rig.host.mutations()
     with pytest.raises(StackRejected) as unreviewed:
         await rig.fresh().actions.redeploy(ADMIN, ENV_B, PROJECT, remove_orphans=True)
@@ -291,6 +291,6 @@ async def test_a_compose_project_folding_to_a_managed_swarm_stack_stays_in_the_u
     project_box(rig.host, 1, "ext")
     await seed_swarm_stack(rig, simple_file(), name=NAMESPACE)
 
-    unmanaged = await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
+    unmanaged = await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
 
     assert [p.name for p in unmanaged] == [PROJECT]

@@ -4,7 +4,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal
 
-from app.auth.errors import ProductError, ResourceNotFound
+from app.auth.errors import Category, ProductError, ResourceNotFound
 from app.db.repositories.environment import Environment, EnvironmentRepository
 from app.db.repositories.environment_tls import EnvironmentTlsRepository
 from app.docker_engine.client import EngineClient
@@ -59,6 +59,8 @@ _UNAVAILABLE_MESSAGES: Mapping[UnavailableKind, str] = {
 class EnvironmentUnavailable(ProductError):
     """The environment's host cannot be used now; the message is fixed and holds no Engine text."""
 
+    category = Category.UNAVAILABLE
+
     def __init__(self, kind: UnavailableKind = "unreachable") -> None:
         super().__init__(_UNAVAILABLE_MESSAGES[kind])
         self.kind = kind
@@ -73,6 +75,8 @@ class SwarmUnavailable(EnvironmentUnavailable):
 
 class ObjectTooLarge(ProductError):
     """An inspect reply is over the read limit; nothing partial is used."""
+
+    category = Category.UNAVAILABLE
 
     def __init__(self, message: str = "This object's configuration is too large to read.") -> None:
         super().__init__(message)

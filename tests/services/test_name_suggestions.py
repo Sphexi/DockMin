@@ -681,7 +681,7 @@ async def test_stacks_offer_managed_names_by_prefix_from_the_database_without_a_
     stack_rig: Rig,
 ) -> None:
     await seed_stacks(stack_rig, "shop", "shelf", "shed", "blog")
-    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().queries))
+    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().lists))
     requests_before = len(stack_rig.host.requests)
 
     found = await suggestions.in_environment(ADMIN, ENV_A, "stacks", "SH")
@@ -695,7 +695,7 @@ async def test_stacks_answer_a_prefix_matching_only_hidden_stacks_like_no_match(
 ) -> None:
     await seed_stacks(stack_rig, "shed")
     await seed_stacks(stack_rig, "shop", owner=STANDARD.user_id)
-    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().queries))
+    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().lists))
 
     hidden = await suggestions.in_environment(STANDARD, ENV_A, "stacks", "she")
     nothing = await suggestions.in_environment(STANDARD, ENV_A, "stacks", UNMATCHED)
@@ -709,7 +709,7 @@ async def test_stacks_treat_an_underscore_in_the_prefix_as_a_literal_character(
     stack_rig: Rig,
 ) -> None:
     await seed_stacks(stack_rig, "a_b", "axb", "a-b")
-    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().queries))
+    suggestions = NameSuggestions(sources(stacks=stack_rig.fresh().lists))
 
     found = await suggestions.in_environment(ADMIN, ENV_A, "stacks", "a_")
 

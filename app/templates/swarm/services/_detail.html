@@ -205,16 +205,16 @@
 {% endif %}
 {% endmacro %}
 
-{# The panel polls itself while any task is still moving toward its desired state, and carries no polling attributes once all have settled. #}
+{# The panel polls itself only while a task is getting closer to its desired state. #}
 {% macro tasks_panel(tasks) %}
-{% set poll_href = route_path("environment_swarm_service_tasks", environment_id=tasks.environment_id, service_id=tasks.service_id) %}
+{% set poll_href = route_path("environment_swarm_service_tasks", environment_id=tasks.environment_id, service_id=tasks.service_id) ~ "?since=" ~ tasks.watched_since %}
 {% set tab_href = route_path("environment_swarm_service_detail", environment_id=tasks.environment_id, service_id=tasks.service_id) ~ "?tab=tasks" %}
 <div id="service-tasks" aria-busy="{{ 'true' if tasks.polling else 'false' }}"
      {%- if tasks.polling %} hx-get="{{ poll_href }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
   <h2 id="tab-heading">Tasks</h2>
   <p class="field__help" role="status">
     {%- if tasks.total == 0 %}This service has no tasks.
-    {%- else %}{{ tasks.shown }} of {{ tasks.total }} {{ "task" if tasks.total == 1 else "tasks" }}, newest first{% if tasks.polling %}. Some are still changing state; this list updates itself{% endif %}.
+    {%- else %}{{ tasks.shown }} of {{ tasks.total }} {{ "task" if tasks.total == 1 else "tasks" }}, newest first{% if tasks.polling %}. Some are still changing state; this list updates itself{% elif tasks.stalled %}. Not changing{% endif %}.
     {%- endif %}
     <a href="{{ tab_href }}">Refresh</a>
   </p>

@@ -11,13 +11,10 @@ from app.auth.principal import Principal
 from app.services.access import COMPOSE_PROJECT_LABEL, SWARM_SERVICE_LABEL
 from app.services.authorisation import Authoriser
 from app.services.automation_quick_add import QuickAddObject
-from app.services.automation_rules import (
-    CHANGED_BEFORE_ADD,
-    NO_WRITE_ACCESS,
-    OBJECT_RENAMED,
-    PRUNE_NEEDS_ADMINISTRATOR,
-    PanelRules,
-)
+from app.services.automation_rule_access import NO_WRITE_ACCESS
+from app.services.automation_rule_additions import CHANGED_BEFORE_ADD, OBJECT_RENAMED
+from app.services.automation_rule_parameters import PRUNE_NEEDS_ADMINISTRATOR
+from app.services.automation_rule_views import PanelRules
 from app.subsystems.base import Subsystem
 from app.wiring.automation import JobServices
 from tests.access_support import service_id
@@ -63,7 +60,7 @@ UPDATE_AND_PRUNE = '{"action": "update", "prune_replaced": true}'
 async def panel_for(
     services: JobServices, viewer: Principal, obj: QuickAddObject, *, stack: str | None = None
 ) -> PanelRules:
-    return await services.rules.for_object(
+    return await services.panels.for_object(
         viewer,
         obj.environment_id,
         name=obj.name,
@@ -92,10 +89,10 @@ async def refusal_of(
 ) -> tuple[str, bool]:
     """Return the reason a confirmed add is refused for, and whether its review showed a refusal."""
     reviewed = await review(services, ADMIN, rule_id, obj)
-    preview = await services.rules.quick_add_preview(ADMIN, rule_id, obj)
+    preview = await services.additions.quick_add_preview(ADMIN, rule_id, obj)
     mark = await last_event_id(app)
     with pytest.raises(ValidationFailed):
-        await services.rules.quick_add(ADMIN, rule_id, obj, **reviewed)
+        await services.additions.quick_add(ADMIN, rule_id, obj, **reviewed)
     return await failure_reason(app, mark), preview.refusal is not None and preview.target is None
 
 
@@ -243,10 +240,10 @@ async def test_a_confirmed_add_appends_one_name_and_leaves_the_automation_runnin
     job_before = await job_of_rule(started_app, rule_id)
 
     async with job_services_on_hosts(started_app) as services:
-        preview = await services.rules.quick_add_preview(ADMIN, rule_id, cache)
-        after_failures = await services.rules.quick_add_preview(ADMIN, failing, cache)
+        preview = await services.additions.quick_add_preview(ADMIN, rule_id, cache)
+        after_failures = await services.additions.quick_add_preview(ADMIN, failing, cache)
         mark = await last_event_id(started_app)
-        saved = await services.rules.quick_add(
+        saved = await services.additions.quick_add(
             ADMIN, rule_id, cache, **await review(services, ADMIN, rule_id, cache)
         )
 
@@ -303,20 +300,20 @@ async def test_an_add_is_refused_after_the_automation_or_the_object_changed_sinc
         mark = await last_event_id(started_app)
         await services.rules.pause(ADMIN, rule_id, duration="1h")
         with pytest.raises(ValidationFailed) as paused:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
         await services.rules.resume(ADMIN, rule_id)
         with pytest.raises(ValidationFailed) as resumed:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
         await services.rules.update(ADMIN, rule_id, **edit)
         with pytest.raises(ValidationFailed) as saved:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
         await services.rules.disable(ADMIN, rule_id)
         with pytest.raises(ValidationFailed) as disabled:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
         await services.rules.enable(ADMIN, rule_id)
         fresh = await review(services, ADMIN, rule_id, cache)
         with pytest.raises(ValidationFailed) as rename:
-            await services.rules.quick_add(ADMIN, rule_id, renamed, **fresh)
+            await services.additions.quick_add(ADMIN, rule_id, renamed, **fresh)
         after = await rows(started_app, "SELECT target_selector FROM automation_rule")
 
     stale = {"rule": CHANGED_BEFORE_ADD}
@@ -375,9 +372,9 @@ async def test_a_hidden_rule_is_not_found_and_a_read_only_object_is_refused_with
 
     async with job_services_on_hosts(started_app) as services:
         with pytest.raises(ResourceNotFound):
-            await services.rules.quick_add_preview(STANDARD, theirs, read_only)
+            await services.additions.quick_add_preview(STANDARD, theirs, read_only)
         with pytest.raises(ResourceNotFound):
-            await services.rules.quick_add(
+            await services.additions.quick_add(
                 STANDARD,
                 theirs,
                 read_only,
@@ -387,9 +384,9 @@ async def test_a_hidden_rule_is_not_found_and_a_read_only_object_is_refused_with
             )
         hidden_rows = await events(started_app, since=mark)
         reviewed = await review(services, STANDARD, mine, read_only)
-        preview = await services.rules.quick_add_preview(STANDARD, mine, read_only)
+        preview = await services.additions.quick_add_preview(STANDARD, mine, read_only)
         with pytest.raises(PermissionDenied):
-            await services.rules.quick_add(STANDARD, mine, read_only, **reviewed)
+            await services.additions.quick_add(STANDARD, mine, read_only, **reviewed)
 
     assert hidden_rows == []
     assert (preview.refusal, preview.target) == (NO_WRITE_ACCESS, None)
@@ -430,10 +427,10 @@ async def test_an_add_to_a_pruning_automation_a_standard_user_owns_is_refused_an
 
     async with job_services_on_hosts(started_app) as services:
         reviewed = await review(services, ADMIN, rule_id, cache)
-        preview = await services.rules.quick_add_preview(ADMIN, rule_id, cache)
+        preview = await services.additions.quick_add_preview(ADMIN, rule_id, cache)
         mark = await last_event_id(started_app)
         with pytest.raises(ValidationFailed) as refused:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
 
     assert (preview.refusal, preview.target) == (PRUNE_NEEDS_ADMINISTRATOR, None)
     assert refused.value.fields == {"prune_replaced": PRUNE_NEEDS_ADMINISTRATOR}
@@ -471,7 +468,7 @@ async def test_the_standing_of_an_owner_other_than_the_viewer_is_resolved_agains
     async with job_services_on_hosts(started_app) as services:
         standing = {
             name: (
-                await services.rules.quick_add_preview(ADMIN, rule_ids[name], obj)
+                await services.additions.quick_add_preview(ADMIN, rule_ids[name], obj)
             ).owner_standing
             for name, (_, _, obj) in cases.items()
         }
@@ -539,7 +536,7 @@ async def test_an_add_is_refused_when_the_automation_changes_after_the_access_ch
         monkeypatch.setattr(handler, "authorise_target", edited_first)
         mark = await last_event_id(started_app)
         with pytest.raises(ValidationFailed) as raced:
-            await services.rules.quick_add(ADMIN, rule_id, cache, **reviewed)
+            await services.additions.quick_add(ADMIN, rule_id, cache, **reviewed)
         stored = await rows(started_app, "SELECT target_selector FROM automation_rule")
 
     assert raced.value.fields == {"rule": CHANGED_BEFORE_ADD}

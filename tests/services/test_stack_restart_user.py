@@ -83,7 +83,7 @@ async def test_a_user_restart_stops_then_starts_the_running_services_and_records
     assert (row["result"], row["actor_type"], row["actor_user_id"]) == ("success", "user", ADMIN_ID)
     assert row["actor_subsystem"] is None and row["rule_id"] is None
     assert row["detail"]["method"] == "stop_start" and row["detail"]["services"] == "web"
-    shown = await stack_rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    shown = await stack_rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
     assert (shown.row.last_operation, shown.row.last_outcome) == ("start", "success")
     assert len(stack_rig.engine.locks) == 0
 

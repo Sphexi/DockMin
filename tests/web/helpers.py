@@ -535,7 +535,7 @@ async def rule_binding(app: FastAPI, rule_id: int) -> dict[str, str]:
     """Return the values a run confirmation binds a run to, read for a rule in any state."""
     from app.db.repositories.automation_rule import AutomationRuleRepository
     from app.db.repositories.scheduled_job import ScheduledJobRepository
-    from app.services.automation_rules import rule_digest
+    from app.services.automation_rule_views import rule_digest
 
     clock = app.state.runtime.auth.clock
     async with app.state.runtime.database.session() as db:

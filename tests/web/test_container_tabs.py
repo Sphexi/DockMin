@@ -26,6 +26,7 @@ from tests.web.test_container_pages import containers
 
 HTMX = {"HX-Request": "true"}
 OK = 200
+AUTOMATION_REQUESTS = 2
 ADD_AUTOMATION = "Add to new automation"
 TABS = ("overview", "labels", "mounts", "networks", "environment", "stats", "logs", "automation")
 ADMIN_TAB_ORDER = [*TABS, "access"]
@@ -63,8 +64,11 @@ def health_check(status: str, streak: int, *, output: str = CHECK_FAILED) -> dic
     }
 
 
-async def test_the_automation_tab_holds_the_rules_panel_and_no_other_tab_renders_it(
-    admin_client: AsyncClient, world: World, container_host: ContainerEngine
+async def test_the_automation_tab_holds_the_rules_panel_and_no_other_tab_builds_it(
+    admin_client: AsyncClient,
+    world: World,
+    container_host: ContainerEngine,
+    panel_reads: list[str],
 ) -> None:
     pages = {tab: await admin_client.get(detail_path(world, WEB, tab)) for tab in ADMIN_TAB_ORDER}
     fragments = {
@@ -72,6 +76,7 @@ async def test_the_automation_tab_holds_the_rules_panel_and_no_other_tab_renders
         for tab in ("labels", "automation")
     }
 
+    assert panel_reads == ["container"] * AUTOMATION_REQUESTS
     assert {tab: automation_panel_present(page.text) for tab, page in pages.items()} == {
         tab: tab == "automation" for tab in ADMIN_TAB_ORDER
     }

@@ -13,7 +13,7 @@ from app.db.repositories.stack import StackKind
 from app.services.containers import ContainerService
 from app.services.image_queries import ImageQueryService
 from app.services.networks import NetworkQueryService
-from app.services.stack_queries import StackQueryService
+from app.services.stack_list_queries import StackListQueries
 from app.services.swarm_configs import SwarmConfigQueries, SwarmSecretQueries
 from app.services.swarm_service_queries import SwarmServiceQueries
 from app.services.teams import TeamService
@@ -48,7 +48,7 @@ class SuggestionSources:
     images: Callable[[], ImageQueryService]
     volumes: Callable[[], VolumeQueryService]
     networks: Callable[[], NetworkQueryService]
-    stacks: Callable[[], StackQueryService]
+    stacks: Callable[[], StackListQueries]
     services: Callable[[], SwarmServiceQueries]
     configs: Callable[[], SwarmConfigQueries]
     secrets: Callable[[], SwarmSecretQueries]

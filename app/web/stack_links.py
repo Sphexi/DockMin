@@ -21,4 +21,4 @@ async def stack_links(
     if not wanted:
         return {}
     async with app_stack_services(runtime_of(request)) as stacks:
-        return await stacks.queries.stack_links(actor, environment_id, wanted)
+        return await stacks.lists.stack_links(actor, environment_id, wanted)

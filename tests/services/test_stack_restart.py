@@ -94,7 +94,7 @@ async def test_a_restart_stops_then_starts_the_running_services_and_records_the_
     assert (row["detail"]["stop_exit_code"], row["detail"]["exit_code"]) == (0, 0)
     assert row["detail"]["rule_name"] == RULE_NAME
     assert "phase" not in row["detail"]
-    shown = await stack_rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    shown = await stack_rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
     assert (shown.row.last_operation, shown.row.last_outcome) == ("start", "success")
     assert stack_rig.engine.locks.holder_of(STACK_KEY) is None
 
@@ -132,7 +132,7 @@ async def test_a_failed_start_names_the_phase_and_the_services_left_unstarted(
     assert (detail["phase"], detail["method"]) == ("start", "stop_start")
     assert (detail["stop_exit_code"], detail["exit_code"]) == (0, 1)
     assert detail["unstarted"] == "db,web"
-    shown = await stack_rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)
+    shown = await stack_rig.fresh().details.detail(ADMIN, ENV_A, SHOP)
     assert (shown.row.last_operation, shown.row.last_outcome) == ("start", "failure")
 
 

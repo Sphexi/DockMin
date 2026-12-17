@@ -40,6 +40,7 @@ Partials are in [`app/templates/partials/`](https://github.com/Sphexi/DockMin/tr
 |---|---|---|
 | `form_field` | Label, input, help text, error text, wired `aria-describedby` | `name`, `label`; optional `value`, `error`, `type`, `help`, `required`, `autocomplete` |
 | `select_field` | Label and `<select>` over a list of option strings, each shown capitalised | `name`, `label`, `options`; optional `value`, `error`, `help`, `required` |
+| `default_submit` | An unseen first submit button that repeats the main action ([Default button](#default-button)) | `label`; optional `name`, `value`, `formaction`, `disabled` |
 | `pem_field` | A `<textarea>` for PEM text and a file input `<name>_file` (`.pem`, `.crt`, `.cer`, `.key`) | `name`, `label`, `help`; optional `error` |
 | `name_field` | A text input whose `<datalist>` fills with existing object names ([Name suggestions](#name-suggestions)). Also defines `name_cell(name, label, subject, suggest_href, …)`, the same input as one cell of a repeated row | `name`, `label`, `suggest_href`; optional `value`, `error`, `help`, `required`, `placeholder`, `type` (`text` or `search`), `include`, `choices_href` |
 | `name_options` | The `<option>` elements of a suggestion answer. Defines `name_options(options)` | `options`: one name, or a list of names and objects with `value` and optional `label` |
@@ -101,6 +102,14 @@ A route answers an htmx request for one of these macros with `render_fragment(re
 | Wide sections | A section holding `.field--wide`, `.field__input--code`, a repeat group for mounts, ports, stack variables or service files, or a `.data-table__scroll` takes the width of the page |
 | Section order | New automation: Name, Schedule, Target, Settings, then the buttons |
 | Other forms | `.form` is at most `30rem` wide; `.form--wide` at most `--size-form` (`48rem`) |
+
+### Default button
+
+Enter in a field presses the first submit button of the form.
+
+- A form whose first submit button is not its main action starts with `default_submit`, after the hidden inputs. `Add rows` is a submit button, so every form with repeat rows needs it.
+- It takes the label, `name`, `value`, `formaction` and disabled state of the main button. It is hidden from sight, from `Tab` and from screen readers, and works without script.
+- The main button carries `btn--primary` or `btn--danger`. `tests/web/test_default_submit.py` checks every rendered form and every template.
 
 ### Name suggestions
 

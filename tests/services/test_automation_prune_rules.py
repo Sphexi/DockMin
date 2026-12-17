@@ -10,7 +10,7 @@ from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.replaced_image import ReplacedImageRepository
-from app.services.automation_rules import (
+from app.services.automation_rule_parameters import (
     PRUNE_NEEDS_ADMINISTRATOR,
     PRUNE_NEEDS_UPDATE,
     PRUNE_NOT_FOR_SERVICES,

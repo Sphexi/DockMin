@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.crypto.envelope import DecryptionError
 from app.db.repositories.environment import (
     ConnectionKind,
@@ -118,6 +118,8 @@ class ConnectionTestReport:
 
 class ConnectionTestFailed(ProductError):
     """Raised when a save is refused because the connection test failed; carries the report."""
+
+    category = Category.CONFLICT
 
     def __init__(self, report: ConnectionTestReport) -> None:
         super().__init__(report.message)

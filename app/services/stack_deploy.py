@@ -9,7 +9,13 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, Protocol
 
-from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
+from app.auth.errors import (
+    Category,
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    ValidationFailed,
+)
 from app.compose_cli.cli import ComposeCli, ComposeProject
 from app.compose_cli.errors import (
     ComposeBusy,
@@ -155,6 +161,7 @@ class JobResult(Protocol):
 class StackError(ProductError):
     """A refusal or failure of a stack operation; `reason` is the activity failure reason."""
 
+    category = Category.CONFLICT
     reason = "failed"
 
 
@@ -205,6 +212,7 @@ class NotDeployed(StackError):
 class StackBusy(StackError):
     """The server has no free Compose process slot."""
 
+    category = Category.UNAVAILABLE
     reason = "compose_busy"
 
     def __init__(self) -> None:
@@ -213,6 +221,8 @@ class StackBusy(StackError):
 
 class ComposeNotReady(StackError):
     """Docker Compose is missing on this server or older than the floor."""
+
+    category = Category.UNAVAILABLE
 
     def __init__(
         self, *, installed: str | None = None, required: str | None = None, message: str
@@ -228,6 +238,8 @@ class StackOperationFailed(StackError):
 
     `result` is what the operation had done when it stopped, for an operation that tracks it.
     """
+
+    category = Category.REFUSED
 
     def __init__(
         self,

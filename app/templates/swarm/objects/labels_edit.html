@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "partials/key_value_rows.html" import key_value_rows with context %}
 {% from "partials/page_header.html" import page_header %}
@@ -41,6 +42,7 @@
 
 <form class="form create-form" method="post" action="{{ post_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ default_submit("Review changes") }}
   <input type="hidden" name="stage" value="review">
   <section class="panel create-section" aria-labelledby="labels-title">
     <h2 class="create-section__title" id="labels-title">Labels</h2>

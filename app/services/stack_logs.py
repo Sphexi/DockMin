@@ -87,7 +87,7 @@ from app.services.swarm_gate import require_swarm
 from app.services.swarm_stacks import NAMESPACE_ROUTE, read_namespace
 
 if TYPE_CHECKING:
-    from app.services.stack_queries import StackQueryService
+    from app.services.stack_gate import StackGate
 
 __all__ = [
     "MAX_MEMBERS",
@@ -901,7 +901,7 @@ class StackLogService:
         *,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        stacks: "StackQueryService",
+        stacks: "StackGate",
         rows: StackRepository,
         slots: StreamSlots,
         limits: LogLimits | None = None,

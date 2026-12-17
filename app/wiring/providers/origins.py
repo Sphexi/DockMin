@@ -68,7 +68,7 @@ def build_origin_resolver(
             raise ResourceNotFound("not found")
         stacks = stack_services_for(parts)
         try:
-            name = await stacks.queries.origin_name(actor, environment_id, key)
+            name = await stacks.gate.origin_name(actor, environment_id, key)
         except ResourceNotFound:
             if not reachable:
                 raise
@@ -90,7 +90,7 @@ def build_origin_resolver(
             inspector,
             parts.engine,
         )
-        return OriginTarget(await jobs.rules.origin_name(actor, int(key)), key)
+        return OriginTarget(await jobs.queries.origin_name(actor, int(key)), key)
 
     async def event(
         actor: Principal, environment_id: int | None, key: str, reachable: bool

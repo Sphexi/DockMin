@@ -56,7 +56,7 @@ async def stored(rig: Rig, kind: Any, key: str) -> StoredDismissal | None:
 
 
 async def compose_digest(rig: Rig, name: str = KEY) -> str:
-    projects = await rig.fresh().queries.unmanaged(ADMIN, ENV_A)
+    projects = await rig.fresh().lists.unmanaged(ADMIN, ENV_A)
     return next(p.objects_digest for p in projects if p.name == name)
 
 
@@ -219,15 +219,15 @@ async def test_a_dismissed_project_leaves_the_list_and_shows_again_when_somethin
     leave_project(stack_rig)
     await dismiss_project(stack_rig)
 
-    hidden = await stack_rig.fresh().queries.page(ADMIN, ENV_A)
-    shown = await stack_rig.fresh().queries.page(ADMIN, ENV_A, show_dismissed=True)
-    unmanaged, covered = await stack_rig.fresh().queries.undismissed_unmanaged(ADMIN, ENV_A)
+    hidden = await stack_rig.fresh().lists.page(ADMIN, ENV_A)
+    shown = await stack_rig.fresh().lists.page(ADMIN, ENV_A, show_dismissed=True)
+    unmanaged, covered = await stack_rig.fresh().lists.undismissed_unmanaged(ADMIN, ENV_A)
     stack_rig.host.add_network("gone_extra", NETWORK_NUMBER + 1, Labels={PROJECT_LABEL: PROJECT})
-    with_object = await stack_rig.fresh().queries.page(ADMIN, ENV_A)
+    with_object = await stack_rig.fresh().lists.page(ADMIN, ENV_A)
     project_box(stack_rig.host, FIRST_CONTAINER, PROJECT, state="exited")
-    with_container = await stack_rig.fresh().queries.page(ADMIN, ENV_A)
+    with_container = await stack_rig.fresh().lists.page(ADMIN, ENV_A)
     with pytest.raises(PermissionDenied):
-        await stack_rig.fresh().queries.undismissed_unmanaged(STANDARD, ENV_A)
+        await stack_rig.fresh().lists.undismissed_unmanaged(STANDARD, ENV_A)
 
     assert hidden.unmanaged == () and hidden.dismissed_hidden == 1
     assert [p.name for p in shown.unmanaged] == [KEY] and shown.dismissed_hidden == 1

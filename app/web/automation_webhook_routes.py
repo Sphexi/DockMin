@@ -15,9 +15,8 @@ from app.db.engine import Session, get_session
 from app.db.repositories.automation_rule import AutomationRule
 from app.db.repositories.setting import SettingRepository
 from app.paths import HOOKS_PATH
-from app.services.automation_rules import RuleView
+from app.services.automation_rule_views import RuleView
 from app.services.notifications import LINK_BASE_URL_KEY
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.webhooks import (
     WEBHOOK_SUBSYSTEM,
     IssuedWebhook,
@@ -28,12 +27,13 @@ from app.services.webhooks import (
 from app.web.flash import Flash
 from app.web.job_routes import html_page, path_identifier
 from app.web.object_pages import Failure, problem_page, redirect, route
+from app.web.problems import HOST_FAILURES
 from app.wiring.providers.instance import Jobs, Webhooks
 
 router = APIRouter(prefix="/automation", dependencies=[Depends(require_user)])
 
 PREFIX_MAX: Final = 16
-REFUSALS: Final = (ValidationFailed, EnvironmentUnavailable, ObjectTooLarge)
+REFUSALS: Final = (ValidationFailed, *HOST_FAILURES)
 REVOKED: Final = "The webhook URL is revoked. It no longer starts the automation."
 ALREADY_REVOKED: Final = "The webhook URL is already revoked."
 CHANGED: Final = "The webhook changed since you reviewed it; nothing was changed."
@@ -154,7 +154,7 @@ async def _webhook_rule(
     services: Jobs, pages: WebhookPages, actor: Principal, rule_id: int, *, owner_only: bool
 ) -> tuple[AutomationRule, WebhookView]:
     """Return a webhook rule the caller may act on, else raise a missing page."""
-    rule = await services.rules.get(actor, rule_id)
+    rule = await services.access.get(actor, rule_id)
     if rule.subsystem != WEBHOOK_SUBSYSTEM or (
         owner_only and rule.created_by_user_id != actor.user_id
     ):
@@ -180,7 +180,7 @@ async def confirm_rotate(
     """Name what rotating the URL changes; nothing changes until it is confirmed."""
     rule, webhook = await _webhook_rule(services, pages, actor, rule_id, owner_only=True)
     try:
-        await services.rules.authorise_write(actor, rule)
+        await services.access.authorise_write(actor, rule)
     except REFUSALS as refusal:
         message = _message(refusal)
         return _problem(

@@ -12,14 +12,12 @@ from pydantic import StringConstraints
 from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import require_administrator_or_not_found, require_user
-from app.auth.errors import SelfProtected, ValidationFailed
+from app.auth.errors import ProductError, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.stack import StackKind
 from app.runtime import runtime_of
 from app.services.export_manifest import MAX_VOLUMES
 from app.services.export_sealing import PASSPHRASE_MAX_CHARS, check_passphrase
-from app.services.host_objects import busy_view
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.stack_export import (
     StackChangedSinceReview,
@@ -28,8 +26,16 @@ from app.services.stack_export import (
     StackExportStream,
 )
 from app.web.identifiers import PathId
-from app.web.object_pages import Failure, Field, busy_message, page_response, problem_page, route
-from app.web.problems import unreachable_copy
+from app.web.object_pages import (
+    Failure,
+    Field,
+    failure_of,
+    holder_at,
+    page_response,
+    problem_page,
+    route,
+)
+from app.web.problems import Titles
 from app.web.stack_routes import StackName
 from app.web.swarm_routes import Namespace, swarm_path, swarm_router
 from app.wiring.providers.hosts import StackExports
@@ -58,13 +64,13 @@ ChosenVolumes = Annotated[
     Form(max_length=MAX_VOLUMES + 1),
 ]
 
-REFUSALS: Final = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    StackExportRefused,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
+TITLES: Final[Titles] = {
+    ObjectBusy: "This stack is busy",
+    SelfProtected: "Protected",
+    StackExportRefused: "The stack cannot be exported",
+}
+STACK_CHANGED: Final = Failure(
+    409, "The stack changed", "The stack changed after you reviewed it. Review it again."
 )
 
 
@@ -92,21 +98,10 @@ def _export_href(
     )
 
 
-def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
-    if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, runtime_of(request).auth.clock())
-        return Failure(409, "This stack is busy", busy_message(busy, "it"))
-    if isinstance(error, SelfProtected):
-        return Failure(409, "Protected", str(error))
+def _failure_of(request: Request, error: ProductError, actor: Principal) -> Failure:
     if isinstance(error, StackChangedSinceReview):
-        return Failure(
-            409, "The stack changed", "The stack changed after you reviewed it. Review it again."
-        )
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, StackExportRefused):
-        return Failure(409, "The stack cannot be exported", str(error))
-    return Failure(503, *unreachable_copy(error))
+        return STACK_CHANGED
+    return failure_of(error, actor, TITLES, holder_at(request))
 
 
 async def _confirm(
@@ -120,7 +115,7 @@ async def _confirm(
     detail_href = _detail_href(request, kind, environment_id, name)
     try:
         confirmation = await exports.confirmation(actor, environment_id, kind, name)
-    except REFUSALS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading=HEADING,
@@ -223,7 +218,7 @@ async def _run(
         )
         refused.headers["Retry-After"] = RETRY_SECONDS
         return refused
-    except REFUSALS as error:
+    except ProductError as error:
         await stack.aclose()
         return problem_page(
             request,

@@ -13,6 +13,7 @@ from typing import Final
 import anyio
 
 from app.auth.errors import (
+    Category,
     ProductError,
     ResourceNotFound,
     SelfIdentityIncomplete,
@@ -139,9 +140,13 @@ _LABELS: Final[dict[StackKind, str]] = {"compose": "Compose stack", "swarm": "Sw
 class StackExportBusy(ProductError):
     """No export slot is free; the message says which limit was reached."""
 
+    category = Category.LIMITED
+
 
 class StackExportRefused(ProductError):
     """The stack cannot be exported now; `reason` is the stable code recorded on the row."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
@@ -150,6 +155,8 @@ class StackExportRefused(ProductError):
 
 class StackChangedSinceReview(ValidationFailed):
     """The stack is no longer the one the caller reviewed; nothing was read."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"stack": CHANGED_SINCE_REVIEW})

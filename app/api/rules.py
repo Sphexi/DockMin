@@ -36,10 +36,10 @@ from app.auth.errors import ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE, InvalidCursorError
 from app.scheduler.loop import SchedulerBusy
-from app.services.automation_rules import RuleView, rule_digest
+from app.services.automation_rule_views import RuleView, rule_digest
 from app.services.environments import DEFAULT_PAGE_SIZE
 from app.services.jobs import JobNotRunnable
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
+from app.services.object_inspector import EnvironmentUnavailable
 from app.web.identifiers import MAX_ID, PathId, QueryId
 from app.wiring.providers.instance import Jobs
 
@@ -244,8 +244,6 @@ async def _attempt[T](call: Callable[[], Awaitable[T]]) -> T | JSONResponse:
         return _problem(HTTPStatus.CONFLICT, str(error), reason=reason)
     except EnvironmentUnavailable as error:
         return _problem(HTTPStatus.SERVICE_UNAVAILABLE, str(error), reason=error.kind)
-    except ObjectTooLarge as error:
-        return _problem(HTTPStatus.SERVICE_UNAVAILABLE, str(error))
 
 
 _RULE_NOT_FOUND = error_response("No such rule or run, or a rule the token's user may not see")
@@ -322,7 +320,7 @@ async def list_rules(
     environment_id: QueryId = None,
 ) -> RulePageModel:
     try:
-        page = await services.rules.overview(
+        page = await services.queries.overview(
             principal,
             limit=limit,
             cursor=cursor,
@@ -345,7 +343,7 @@ async def list_rules(
     responses=_ITEM_RESPONSES,
 )
 async def get_rule(rule_id: PathId, principal: Token, services: Jobs) -> RuleModel:
-    return _rule(await services.rules.detail(principal, rule_id), principal)
+    return _rule(await services.queries.detail(principal, rule_id), principal)
 
 
 @router.get(
@@ -366,7 +364,7 @@ async def list_rule_runs(
     cursor: Annotated[str | None, Query(max_length=MAX_CURSOR, description=CURSOR_TEXT)] = None,
 ) -> JobRunPageModel:
     try:
-        page = await services.rules.runs(principal, rule_id, limit=limit, cursor=cursor)
+        page = await services.queries.runs(principal, rule_id, limit=limit, cursor=cursor)
     except InvalidCursorError:
         _invalid_cursor()
     return JobRunPageModel(
@@ -387,7 +385,7 @@ async def list_rule_runs(
 async def get_rule_run(
     rule_id: PathId, run_id: PathId, principal: Token, services: Jobs
 ) -> JobRunModel:
-    _, run = await services.rules.run(principal, rule_id, run_id)
+    _, run = await services.queries.run(principal, rule_id, run_id)
     return run_model(run)
 
 
@@ -402,7 +400,7 @@ async def pause_rule(
 ) -> RuleModel | JSONResponse:
     async def act() -> RuleModel:
         await services.rules.pause(principal, rule_id, duration=body.duration)
-        return _rule(await services.rules.detail(principal, rule_id), principal)
+        return _rule(await services.queries.detail(principal, rule_id), principal)
 
     return await _attempt(act)
 
@@ -422,7 +420,7 @@ async def resume_rule(
 ) -> RuleModel | JSONResponse:
     async def act() -> RuleModel:
         await services.rules.resume(principal, rule_id)
-        return _rule(await services.rules.detail(principal, rule_id), principal)
+        return _rule(await services.queries.detail(principal, rule_id), principal)
 
     return await _attempt(act)
 
@@ -440,7 +438,7 @@ async def disable_rule(
 ) -> RuleModel | JSONResponse:
     async def act() -> RuleModel:
         await services.rules.disable(principal, rule_id)
-        return _rule(await services.rules.detail(principal, rule_id), principal)
+        return _rule(await services.queries.detail(principal, rule_id), principal)
 
     return await _attempt(act)
 

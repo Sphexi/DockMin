@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import BinaryIO, Final, Self
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.auth.principal import Principal
 from app.backup import ProducedArchive, ProductionFailed, paths, produce_archive
 from app.backup.manifest import ProductionReason
@@ -32,9 +32,13 @@ REKEY_BUSY_MESSAGE: Final = "Stored secrets are being re-encrypted. Try again wh
 class ProductionBusy(ProductError):
     """Another production holds the lock, or a restore does."""
 
+    category = Category.LIMITED
+
 
 class BackupFailed(ProductError):
     """An archive could not be produced; the message is product text."""
+
+    category = Category.UNAVAILABLE
 
     def __init__(self, reason: ProductionReason, message: str) -> None:
         super().__init__(message)

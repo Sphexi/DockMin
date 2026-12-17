@@ -2,18 +2,23 @@
 
 import io
 import re
+from datetime import timedelta
 from html import unescape
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
+from app.db.repositories.clocked import utc_now
+from app.services.origins import list_ref
+from app.services.swarm import SETTLING_BOUND
 from app.services.swarm_node_environments import NodeEnvironmentChoice
 from app.services.swarm_service_queries import SwarmServiceQueries
 from app.services.swarm_service_views import ServiceInvalid
 from app.services.swarm_services import SwarmServiceActions
-from tests.auth_support import csrf_form
+from tests.auth_support import FakeClock, csrf_form
 from tests.container_support import plant_control
 from tests.docker_engine.swarm_engine import SwarmEngine, plain_spec
 from tests.environment_passes import passed
@@ -266,22 +271,111 @@ async def test_the_tasks_poll_fragment_does_not_read_the_service_detail(
     assert "/swarm/tasks/" in fragment.text
 
 
-async def test_the_tasks_fragment_polls_only_while_a_task_is_moving_and_has_a_no_script_refresh(
-    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine
+@pytest.fixture
+def page_clock(started_app: FastAPI) -> FakeClock:
+    """The clock of the request's services, stopped at a time the signed-in session allows."""
+    clock = FakeClock(utc_now())
+    started_app.state.runtime.auth.clock = clock
+    return clock
+
+
+async def test_the_tasks_fragment_polls_only_while_a_task_is_moving_and_links_to_a_refresh(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine, page_clock: FakeClock
 ) -> None:
     service_id = swarm_host.add_service(plain_spec("web"))
     task = swarm_host.service_tasks(service_id)[0]
     base = f"{base_of(world)}/services/{service_id}"
-    swarm_host.tasks[task]["DesiredState"] = "ready"
+    long_ago = swarm_host.tasks[task]["UpdatedAt"]
+    swarm_host.tasks[task] |= {"DesiredState": "ready", "UpdatedAt": page_clock().isoformat()}
 
     moving = await admin_client.get(f"{base}/tasks", headers=HTMX)
     page = await admin_client.get(f"{base}?tab=tasks")
+    swarm_host.tasks[task]["UpdatedAt"] = long_ago
+    stuck = await admin_client.get(f"{base}/tasks", headers=HTMX)
     swarm_host.tasks[task]["DesiredState"] = "running"
     settled = await admin_client.get(f"{base}/tasks", headers=HTMX)
 
     assert "<html" not in moving.text and 'hx-trigger="every 5s"' in moving.text
     assert '<noscript><meta http-equiv="refresh"' in page.text and "Refresh" in page.text
-    assert "hx-trigger" not in settled.text
+    assert "hx-trigger" not in stuck.text and "hx-trigger" not in settled.text
+    assert re.search(rf'Not changing\.\s+<a href="[^"]*{base}\?tab=tasks">Refresh</a>', stuck.text)
+    assert "Not changing" not in moving.text and "Not changing" not in settled.text
+
+
+def reload_link(html: str) -> str:
+    found = re.search(r'<noscript><meta http-equiv="refresh" content="10;url=([^"]+)">', html)
+    assert found is not None
+    return unescape(found[1])
+
+
+def poll_link(html: str) -> str:
+    found = re.search(r'hx-get="([^"]+/tasks\?since=[0-9]+)" hx-trigger="every 5s"', html)
+    assert found is not None
+    return found[1]
+
+
+async def test_the_tasks_poll_hands_on_when_it_began_and_ends_at_the_bound_until_refreshed(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine, page_clock: FakeClock
+) -> None:
+    service_id = swarm_host.add_service(plain_spec("web"))
+    base = f"{base_of(world)}/services/{service_id}"
+    task = swarm_host.tasks[swarm_host.service_tasks(service_id)[0]]
+    task["Status"]["State"] = "starting"
+    task |= {"CreatedAt": page_clock().isoformat(), "UpdatedAt": page_clock().isoformat()}
+
+    opened = poll_link((await admin_client.get(f"{base}?tab=tasks")).text)
+    page_clock.advance(SETTLING_BOUND - timedelta(seconds=10))
+    task |= {"CreatedAt": page_clock().isoformat(), "UpdatedAt": page_clock().isoformat()}
+    followed = poll_link((await admin_client.get(opened, headers=HTMX)).text)
+    page_clock.advance(timedelta(seconds=10))
+    over = await admin_client.get(followed, headers=HTMX)
+    refreshed = poll_link((await admin_client.get(f"{base}?tab=tasks")).text)
+
+    assert followed == opened != refreshed
+    assert "hx-trigger" not in over.text and "Not changing" in over.text
+
+
+async def test_the_page_without_scripts_reloads_with_when_it_began_and_stops_at_the_bound(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine, page_clock: FakeClock
+) -> None:
+    service_id = swarm_host.add_service(plain_spec("web"))
+    page = f"{base_of(world)}/services/{service_id}?tab=tasks"
+    origin = urlencode({"from": list_ref("services", world.remote_id)})
+    task = swarm_host.tasks[swarm_host.service_tasks(service_id)[0]]
+    task["Status"]["State"] = "starting"
+    task |= {"CreatedAt": page_clock().isoformat(), "UpdatedAt": page_clock().isoformat()}
+    began = int(page_clock().timestamp())
+
+    opened = reload_link((await admin_client.get(f"{page}&{origin}")).text)
+    page_clock.advance(SETTLING_BOUND - timedelta(seconds=10))
+    task |= {"CreatedAt": page_clock().isoformat(), "UpdatedAt": page_clock().isoformat()}
+    followed = reload_link((await admin_client.get(opened)).text)
+    page_clock.advance(timedelta(seconds=10))
+    over = await admin_client.get(followed)
+    malformed = await admin_client.get(f"{page}&since=soon")
+
+    assert opened == followed == f"{page}&since={began}&{origin}"
+    assert 'http-equiv="refresh"' not in over.text and "Not changing" in over.text
+    assert malformed.status_code == OK and 'http-equiv="refresh"' not in malformed.text
+
+
+async def test_a_poll_link_with_a_start_that_is_not_a_past_time_ends_the_poll(
+    admin_client: AsyncClient, world: World, swarm_host: SwarmEngine, page_clock: FakeClock
+) -> None:
+    service_id = swarm_host.add_service(plain_spec("web"))
+    task = swarm_host.tasks[swarm_host.service_tasks(service_id)[0]]
+    task["Status"]["State"] = "starting"
+    task |= {"CreatedAt": page_clock().isoformat(), "UpdatedAt": page_clock().isoformat()}
+    path = f"{base_of(world)}/services/{service_id}/tasks"
+    ahead = str(int(page_clock().timestamp()) + 60)
+
+    answers = [
+        await admin_client.get(path, params={"since": since}, headers=HTMX)
+        for since in ("", "soon", "-1", "1e9", "\u0661", "9" * 10, "9" * 32, ahead)
+    ]
+
+    assert {a.status_code for a in answers} == {OK}
+    assert all("hx-trigger" not in a.text and "Not changing" in a.text for a in answers)
 
 
 async def test_scaling_up_is_one_post_and_scaling_down_needs_a_confirmation_that_binds_the_counts(

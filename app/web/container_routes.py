@@ -28,15 +28,13 @@ from app.runtime import runtime_of
 from app.self_identity import SelfIdentity, source_of
 from app.services.access import is_canonical_id
 from app.services.activity_log import ActivityLogService
-from app.services.automation_rules import PanelRules
+from app.services.automation_rule_views import PanelRules
 from app.services.container_actions import (
     MAX_BATCH,
     ActionConfirmation,
     ActionOutcome,
     BusyView,
-    ContainerGone,
     ContainerStateConflict,
-    EngineRefused,
     VolumeMount,
     conflict_message,
 )
@@ -66,15 +64,13 @@ from app.services.containers import (
     ContainerAction,
     ContainerDetail,
     ContainerFilters,
-    ContainerListTooLarge,
     ContainerRow,
     marked_self,
     offered,
     parse_action,
 )
-from app.services.host_objects import NetworkListTooLarge
 from app.services.networks import AttachOffer
-from app.services.object_inspector import ContainerTooLarge, EnvironmentUnavailable, ObjectTooLarge
+from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy, TooManyStreams
 from app.services.origins import list_ref
 from app.services.terminals import TerminalForm
@@ -99,12 +95,13 @@ from app.web.object_pages import (
     active_region,
     apply_access,
     bind_digest,
+    failure_of,
     redirect,
     remove_access,
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import error_copy, unreachable_copy
+from app.web.problems import HOST_FAILURES, Titles, error_copy, unreachable_copy
 from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
@@ -341,50 +338,35 @@ class _Failure:
     unknown: bool = False
 
 
-def _failure_of(error: Exception, services: ContainerServices, actor: Principal) -> _Failure:
+TITLES: Final[Titles] = {
+    ContainerStateConflict: "The action could not be carried out",
+    ObjectBusy: "This container is busy",
+    ObjectTooLarge: "The container cannot be read",
+    SelfProtected: "This container is protected",
+}
+
+
+def _failure_of(error: ProductError, services: ContainerServices, actor: Principal) -> _Failure:
     """Map an error an action can raise to the notice the caller is shown."""
-    if isinstance(error, SelfProtected):
-        return _Failure(409, "This container is protected", str(error))
-    if isinstance(error, ObjectBusy):
-        busy = services.actions.describe_busy(error, actor)
-        return _Failure(409, "This container is busy", str(error), busy)
-    if isinstance(error, ContainerStateConflict):
-        return _Failure(409, "The action could not be carried out", str(error))
-    if isinstance(error, ValidationFailed):
-        message = "; ".join(error.fields.values())
-        if "name" in error.fields:
-            return _Failure(409, "The container changed", message)
-        return _Failure(400, "Check the request", message)
-    if isinstance(error, ContainerGone):
-        return _Failure(404, "The container no longer exists", str(error))
-    if isinstance(error, EngineRefused):
-        return _Failure(502, "Docker refused the action", str(error))
-    if isinstance(error, EnvironmentUnavailable):
-        unknown = error.kind == "outcome_unknown"
-        return _Failure(503, *unreachable_copy(error), unknown=unknown)
-    if isinstance(error, ContainerTooLarge):
-        return _Failure(503, "The container cannot be read", str(error))
     if isinstance(error, PermissionDenied):
         return _Failure(
             403, "You cannot change this container", "You can read it but not change it."
         )
+    if isinstance(error, ResourceNotFound):
+        return _Failure(
+            404, "Container not found", "It does not exist, or you do not have access to it."
+        )
+    if isinstance(error, ValidationFailed) and "name" in error.fields:
+        return _Failure(409, "The container changed", "; ".join(error.fields.values()))
+    describe = services.actions.describe_busy
+    failure = failure_of(error, actor, TITLES, describe)
     return _Failure(
-        404, "Container not found", "It does not exist, or you do not have access to it."
+        failure.status,
+        failure.title,
+        str(error) if isinstance(error, ObjectBusy) else failure.message,
+        describe(error, actor) if isinstance(error, ObjectBusy) else None,
+        unknown=isinstance(error, EnvironmentUnavailable) and error.kind == "outcome_unknown",
     )
-
-
-ACTION_ERRORS = (
-    SelfProtected,
-    ObjectBusy,
-    ContainerStateConflict,
-    ValidationFailed,
-    ContainerGone,
-    EngineRefused,
-    EnvironmentUnavailable,
-    ContainerTooLarge,
-    PermissionDenied,
-    ResourceNotFound,
-)
 
 
 def _columns(writable: bool, may_create: bool) -> tuple[Column, ...]:
@@ -450,7 +432,7 @@ async def list_containers(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except (EnvironmentUnavailable, ContainerListTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         page, total = result.page, result.total
@@ -563,7 +545,7 @@ async def container_effective_access(
         result = await containers.queries.effective_access(actor, environment_id, username)
     except ValidationFailed as invalid:
         return prompt("; ".join(invalid.fields.values()), 400)
-    except (EnvironmentUnavailable, ContainerListTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             environment.name,
@@ -627,7 +609,7 @@ async def _batch_volumes(
             confirmation = await containers.actions.confirmation(
                 actor, environment_id, container_id, "remove"
             )
-        except (ResourceNotFound, PermissionDenied, ContainerTooLarge, EnvironmentUnavailable):
+        except (ResourceNotFound, PermissionDenied, *HOST_FAILURES):
             return None
         return BatchVolumes(
             confirmation.volumes, confirmation.volumes_hidden, _volumes_token(confirmation)
@@ -694,7 +676,7 @@ async def confirm_batch(
         )
     except ValidationFailed as invalid:
         fields = invalid.fields
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             environment.name,
@@ -899,7 +881,7 @@ async def _logs_context(
     if query is not None and recent:
         try:
             tail = await containers.logs.tail(actor, environment_id, container_id, query)
-        except (EnvironmentUnavailable, ContainerTooLarge, TooManyStreams) as error:
+        except (*HOST_FAILURES, TooManyStreams) as error:
             failure = _log_failure(error)
         else:
             total = len(tail.lines)
@@ -1017,7 +999,7 @@ async def _attach_panel(
         return None
     try:
         offer = await networks.queries.attach_offer(actor, environment_id, container_id)
-    except (EnvironmentUnavailable, ObjectTooLarge, NetworkListTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return AttachPanel(None, str(unavailable))
     return AttachPanel(offer)
 
@@ -1041,7 +1023,7 @@ async def _tab_context(
             context["sample"] = await containers.stats.sample(actor, environment_id, container_id)
         except ContainerNotRunning as stopped:
             context["stats_failure"] = str(stopped)
-        except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+        except HOST_FAILURES as unavailable:
             context["stats_failure"] = str(unavailable)
     elif tab == "access":
         context["panel"] = await containers.queries.access_panel(
@@ -1062,7 +1044,7 @@ async def _last_output(
     href = f"{_detail_path(request, detail.environment_id, detail.id)}?{urlencode({'tab': 'logs'})}"
     try:
         tail = await containers.logs.last_output(actor, detail.environment_id, detail.id)
-    except (EnvironmentUnavailable, ContainerTooLarge, TooManyStreams) as error:
+    except (*HOST_FAILURES, TooManyStreams) as error:
         return {"lines": [], "cut": False, "note": _log_failure(error).message, "href": href}
     return {"lines": _log_lines(tail, ""), "cut": tail.cut, "note": None, "href": href}
 
@@ -1107,7 +1089,7 @@ async def _detail_response(
                 status_code = 400
             elif logs_failure is not None:
                 status_code = logs_failure.status
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             "",
@@ -1133,7 +1115,7 @@ async def _detail_response(
         "tab_keys": visible,
         "automation": (
             await _automation_panel(jobs, actor, detail)
-            if jobs is not None and (tab == "automation" or not is_htmx_request(request))
+            if jobs is not None and tab == "automation"
             else None
         ),
         "activity_log": await build_tab_activity_panel(
@@ -1184,7 +1166,7 @@ async def _detail_response(
 async def _automation_panel(
     jobs: JobServices, actor: Principal, detail: ContainerDetail
 ) -> PanelRules:
-    return await jobs.rules.for_object(
+    return await jobs.panels.for_object(
         actor,
         detail.environment_id,
         name=detail.name,
@@ -1263,7 +1245,7 @@ async def container_files(
     detail_href = _detail_path(request, environment_id, container_id)
     try:
         detail = await containers.queries.detail(actor, environment_id, container_id)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _problem(
             request,
             "",
@@ -1284,8 +1266,7 @@ async def container_files(
         ContainerFileBusy,
         ContainerFileRefused,
         SelfProtected,
-        EnvironmentUnavailable,
-        ObjectTooLarge,
+        *HOST_FAILURES,
     ) as error:
         failure = _files_failure(error)
     ids = {"environment_id": environment_id, "container_id": container_id}
@@ -1407,7 +1388,7 @@ async def stats_stream(
         return _error_fragment(request, "Too many live views are open", str(refused), 429, None)
     except ContainerNotRunning as stopped:
         return _error_fragment(request, "The container is not running", str(stopped), 409, None)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _error_fragment(request, "Readings are not available", str(unavailable), 503, None)
     try:
         return _StatsResponse(stream, _frames(request, stream))
@@ -1449,12 +1430,7 @@ async def confirm_action(
             raise SelfProtected.container()
         if not offered(chosen, confirmation.state):
             raise ContainerStateConflict(conflict_message(chosen, confirmation.state))
-    except (
-        SelfProtected,
-        ContainerStateConflict,
-        EnvironmentUnavailable,
-        ContainerTooLarge,
-    ) as refused:
+    except (SelfProtected, ContainerStateConflict, *HOST_FAILURES) as refused:
         failure = _failure_of(refused, containers, actor)
         if is_htmx_request(request):
             return _fragment(
@@ -1584,7 +1560,7 @@ async def _updated_fragment(
             ),
             **common,
         )
-    except (ResourceNotFound, PermissionDenied, EnvironmentUnavailable, ContainerTooLarge):
+    except (ResourceNotFound, PermissionDenied, *HOST_FAILURES):
         return _fragment(
             request,
             UPDATES,
@@ -1633,7 +1609,7 @@ async def run_action(
             volumes=volumes == CHECKED,
             joiners=_confirmed_joiners(joiners_reviewed, joiner),
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         failure = _failure_of(error, containers, actor)
         if is_htmx_request(request):
             confirm_href = (
@@ -1685,7 +1661,7 @@ async def save_access(
     """Create or replace the resource control over one container; administrators only."""
     try:
         panel = await containers.queries.access_panel(actor, environment_id, container_id)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await apply_access(actor, access.controls, containers.queries, panel, data)
     if refusal is not None:
@@ -1724,7 +1700,7 @@ async def delete_access(
     """Remove the resource control over one container; administrators only."""
     try:
         panel = await containers.queries.access_panel(actor, environment_id, container_id)
-    except (EnvironmentUnavailable, ContainerTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await remove_access(actor, access.controls, panel, expected_digest)
     if refusal is not None:

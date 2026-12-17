@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentAdministrator, CurrentUser, require_user
-from app.auth.errors import ResourceNotFound
+from app.auth.errors import ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.db.repositories import stack_build_context as context_limits
 from app.runtime import runtime_of
@@ -26,6 +26,7 @@ from app.web.object_pages import (
     route,
     unavailable_page,
 )
+from app.web.problems import HOST_FAILURES
 from app.web.restore_upload import read_archive_upload
 from app.web.stack_file_pages import (
     FileState,
@@ -39,7 +40,6 @@ from app.web.stack_routes import (
     FILES_TAB,
     MEMBERS_REFUSED,
     STACK_ERRORS,
-    UNAVAILABLE,
     FileName,
     StackName,
     _busy_refusal,
@@ -80,8 +80,10 @@ async def restart_confirm(
 ) -> Response:
     """Name the services a restart stops and starts; write access is needed."""
     try:
-        confirmation = await stacks.queries.restart_confirmation(actor, environment_id, stack_name)
-    except UNAVAILABLE as unavailable:
+        confirmation = await stacks.confirmations.restart_confirmation(
+            actor, environment_id, stack_name
+        )
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Restart stack",
@@ -132,8 +134,10 @@ async def restart_run(
         )
 
     try:
-        confirmation = await stacks.queries.restart_confirmation(actor, environment_id, stack_name)
-    except UNAVAILABLE as unavailable:
+        confirmation = await stacks.confirmations.restart_confirmation(
+            actor, environment_id, stack_name
+        )
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Restart stack", unavailable, detail_href, "Back to the stack", region=None
         )
@@ -252,7 +256,7 @@ async def new_file(
     environment_id: PathId,
 ) -> Response:
     """Show the form that adds one companion file; write access is needed."""
-    form = await stacks.queries.file_form(actor, environment_id, stack_name, None)
+    form = await stacks.details.file_form(actor, environment_id, stack_name, None)
     return _file_form_page(
         request,
         stacks,
@@ -268,7 +272,7 @@ async def _exists(
     stacks: StackServices, actor: Principal, environment_id: int, stack_name: str, file: str
 ) -> bool:
     try:
-        await stacks.queries.file_form(actor, environment_id, stack_name, file)
+        await stacks.details.file_form(actor, environment_id, stack_name, file)
     except ResourceNotFound:
         return False
     return True
@@ -285,7 +289,7 @@ async def create_file(
     environment_id: PathId,
 ) -> Response:
     """Add one companion file, checking the whole stack with it; nothing is deployed."""
-    form = await stacks.queries.file_form(actor, environment_id, stack_name, None)
+    form = await stacks.details.file_form(actor, environment_id, stack_name, None)
     submission = await read_submission(request, fixed_name=None, keeps=False)
     errors = dict(submission.errors)
     if "name" not in errors and await _exists(
@@ -344,7 +348,7 @@ async def edit_file(
     environment_id: PathId,
 ) -> Response:
     """Show one companion file for editing; write access is needed."""
-    form = await stacks.queries.file_form(actor, environment_id, stack_name, file)
+    form = await stacks.details.file_form(actor, environment_id, stack_name, file)
     stored = form.file
     if stored is None:
         raise ResourceNotFound("not found")
@@ -375,7 +379,7 @@ async def save_file(
     environment_id: PathId,
 ) -> Response:
     """Replace one companion file, checking the whole stack with it; nothing is deployed."""
-    form = await stacks.queries.file_form(actor, environment_id, stack_name, file)
+    form = await stacks.details.file_form(actor, environment_id, stack_name, file)
     stored = form.file
     if stored is None:
         raise ResourceNotFound("not found")
@@ -436,7 +440,7 @@ async def remove_file_confirm(
     environment_id: PathId,
 ) -> Response:
     """Name the file a remove deletes and where it is still used; write access is needed."""
-    confirmation = await stacks.queries.file_remove_confirmation(
+    confirmation = await stacks.details.file_remove_confirmation(
         actor, environment_id, stack_name, file
     )
     return _file_page(
@@ -516,7 +520,7 @@ async def remove_file_run(
     )
 
 
-def _context_failure(error: Exception, stacks: StackServices, actor: Principal) -> Failure:
+def _context_failure(error: ProductError, stacks: StackServices, actor: Principal) -> Failure:
     if isinstance(error, StackRejected):
         status = CONTEXT_STATUSES.get(error.reason, 422)
         title = "Build context refused" if status == 422 else "Build context not changed"

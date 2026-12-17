@@ -8,7 +8,7 @@ from typing import Literal, Self
 
 import anyio
 
-from app.auth.errors import ProductError, ResourceNotFound
+from app.auth.errors import Category, ProductError, ResourceNotFound
 from app.auth.principal import Principal
 from app.docker_engine.client import EngineClient
 from app.docker_engine.errors import EngineError, NotFound
@@ -31,6 +31,8 @@ type StreamEnd = Literal["lifetime", "finished", "unavailable", "closed"]
 
 class ContainerNotRunning(ProductError):
     """Stats were asked of a container that is not running."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__("The container is not running.")

@@ -2,6 +2,7 @@
 
 import shlex
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from app.auth.errors import (
@@ -11,6 +12,7 @@ from app.auth.errors import (
     ValidationFailed,
 )
 from app.auth.principal import Principal
+from app.db.repositories.clocked import Clock, utc_now
 from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.pagination import Page
 from app.docker_engine.client import EngineClient
@@ -177,6 +179,7 @@ class SwarmServiceQueries(SwarmServiceBase):
         pull: PullCredentialResolver,
         controls_read: AccessPanelReader,
         poke: Callable[[int], None],
+        clock: Clock = utc_now,
     ) -> None:
         self._authoriser = authoriser
         self._inspector = inspector
@@ -186,6 +189,7 @@ class SwarmServiceQueries(SwarmServiceBase):
         self._panels = controls_read
         self.grantees = controls_read.grantees
         self._poke = poke
+        self._clock = clock
 
     async def page(
         self,
@@ -381,12 +385,19 @@ class SwarmServiceQueries(SwarmServiceBase):
         """
         return page_tasks(await self.tasks(actor, environment_id, service_id), limit, cursor)
 
-    async def tasks(self, actor: Principal, environment_id: int, service_id: str) -> TaskTable:
+    async def tasks(
+        self,
+        actor: Principal,
+        environment_id: int,
+        service_id: str,
+        *,
+        watched_since: datetime | None = None,
+    ) -> TaskTable:
         """Return the service's tasks grouped by slot or node; read access to the service.
 
         This is all the tasks panel needs: the table names its environment and service, so a
         poll does not read the service detail. Container links are offered only for tasks that
-        ran on the connected manager.
+        ran on the connected manager. Without `watched_since` the watch starts now.
         """
         environment_id, service = await self._load(actor, environment_id, service_id, "read")
         client = await self._hosts.client(environment_id)
@@ -400,13 +411,16 @@ class SwarmServiceQueries(SwarmServiceBase):
         linkable = await linkable_tasks(
             self._authoriser, actor, environment_id, client, link_candidates(tasks, manager)
         )
+        now = self._clock()
         return build_task_table(
             tasks,
+            service=service,
+            now=now,
+            watched_since=watched_since or now,
             mode=mode_text(spec_view_model(service)),
             hostnames=node_hostnames(nodes),
             linkable=linkable,
             environment_id=environment_id,
-            service_id=service_id,
         )
 
     async def access_panel(

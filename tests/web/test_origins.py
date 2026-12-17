@@ -7,7 +7,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.services import origins
-from app.services.stack_queries import StackQueryService
+from app.services.stack_gate import StackGate
 from tests.access_support import container_id
 from tests.auth_support import STANDARD_USERNAME, csrf_form
 from tests.container_support import JOB, WEB
@@ -166,7 +166,7 @@ async def test_an_origin_whose_read_outlasts_the_budget_shows_no_second_button(
         await asyncio.sleep(60)
         return SHOP
 
-    monkeypatch.setattr(StackQueryService, "origin_name", slow)
+    monkeypatch.setattr(StackGate, "origin_name", slow)
     monkeypatch.setattr(origins, "HOST_BUDGET_SECONDS", BUDGET)
 
     page = await admin_client.get(with_from(container_path(world), origin_ref(world)))

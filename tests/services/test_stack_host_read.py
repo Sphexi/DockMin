@@ -108,8 +108,8 @@ async def test_a_project_is_read_audited_and_adopted_as_is_without_touching_the_
         ADMIN, ENV_B, name=PROJECT, prepared=result, as_is=True
     )
 
-    stored = await rig.fresh().queries.require_stack(ADMIN, ENV_B, PROJECT, "read")
-    detail = await rig.fresh().queries.detail(ADMIN, ENV_B, PROJECT)
+    stored = await rig.fresh().gate.require_stack(ADMIN, ENV_B, PROJECT, "read")
+    detail = await rig.fresh().details.detail(ADMIN, ENV_B, PROJECT)
     assert adopted.containers == 1
     assert stored.deployed_file_digest == stored.compose_file_digest
     assert stored.deployed_inputs_digest == stored.inputs_digest is not None
@@ -125,7 +125,7 @@ async def test_a_project_is_read_audited_and_adopted_as_is_without_touching_the_
     assert rig.sim.created == 0 and host.boxes[box.id].state == "running"
     commands = {call["cmd"] for call in read_records(record)}
     assert commands and commands <= {"config"}
-    files = {f.name: f.secret for f in await rig.fresh().queries.stored_files(stored)}
+    files = {f.name: f.secret for f in await rig.parts().inputs.stored_files(stored)}
     assert files == {"env_app.env": True, "conf_site.conf": False, "secrets_token.txt": True}
     [adopt_row] = await rig.rows("stack_adopted")
     assert adopt_row["result"] == "success"
@@ -279,7 +279,7 @@ async def test_adopting_as_is_after_the_project_was_redeployed_is_refused_and_st
             ADMIN, ENV_B, name=PROJECT, prepared=report.outcome, as_is=True
         )
 
-    assert [u.name for u in await rig.fresh().queries.unmanaged(ADMIN, ENV_B)] == [PROJECT]
+    assert [u.name for u in await rig.fresh().lists.unmanaged(ADMIN, ENV_B)] == [PROJECT]
     [attempt] = await rig.rows("stack_adopted")
     assert (attempt["result"], attempt["detail"]["reason"]) == ("failure", "changed_since_review")
 

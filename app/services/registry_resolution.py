@@ -10,7 +10,7 @@ from typing import Final, Literal
 
 from pydantic import SecretStr
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.auth.principal import Principal
 from app.crypto.vault import Vault
 from app.db.engine import Database
@@ -69,6 +69,8 @@ class CredentialSetUnavailable(ProductError):
     `reason` says why. A set that does not exist, one not granted to the environment and one the
     user holds no grant on read alike, so a caller learns nothing about sets they cannot use.
     """
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: UnavailableReason, message: str | None = None) -> None:
         super().__init__(message or _MESSAGES[reason])

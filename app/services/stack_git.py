@@ -44,10 +44,13 @@ from app.services.git_source import GitSourceForm, GitSourceUnavailable, Snapsho
 from app.services.host_objects import audited_client, hold_all, in_transaction
 from app.services.object_inspector import EngineObjectInspector
 from app.services.object_locks import LockHolder, ObjectLockRegistry
+from app.services.stack_candidates import validation_request
 from app.services.stack_deploy import ChangedSinceReview, StackRejected, StackValidator
 from app.services.stack_document import ComposeDocumentRejected, VariableInput
 from app.services.stack_file_views import stored_file_error
-from app.services.stack_queries import StackQueryService, stack_key, validation_request
+from app.services.stack_gate import StackGate
+from app.services.stack_inputs import StackInputs
+from app.services.stack_projects import stack_key
 from app.services.stack_runs import merged_with_snapshot, named_reasons
 from app.services.stack_views import StackCreated, checked_name
 from app.services.stacks import StackService
@@ -111,7 +114,8 @@ class StackGitService:
         actions: StackService,
         authoriser: Authoriser,
         inspector: EngineObjectInspector,
-        queries: StackQueryService,
+        gate: StackGate,
+        inputs: StackInputs,
         stacks: StackRepository,
         environments: EnvironmentRepository,
         validator: StackValidator,
@@ -127,7 +131,8 @@ class StackGitService:
         self._actions = actions
         self._authoriser = authoriser
         self._hosts = inspector.hosts
-        self._queries = queries
+        self._gate = gate
+        self._inputs = inputs
         self._stacks = stacks
         self._environments = environments
         self._validator = validator
@@ -235,9 +240,7 @@ class StackGitService:
         """
         audit = current_audit()
         with _reasons():
-            environment_id, row = await self._queries.reach_stack(
-                actor, environment_id, name, "write"
-            )
+            environment_id, row = await self._gate.reach_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             source = await self._required_source(row)
@@ -280,7 +283,7 @@ class StackGitService:
     ) -> PullOutcome:
         audit = current_audit()
         environment = await self._hosts.environment(environment_id)
-        cli = await self._queries.ready()
+        cli = await self._inputs.ready()
         client = await audited_client(self._hosts, environment_id)
         target = await build_target(environment, self._tls)
         holder = LockHolder(UserActor.of(actor), actor.username, "update")
@@ -309,14 +312,14 @@ class StackGitService:
             ):
                 audit.unchanged()
                 return PullOutcome(False, snapshot.commit)
-            companions = merged_with_snapshot(await self._queries.stored_files(row), snapshot)
-            values = await self._queries.variable_set(row, None)
-            async with self._queries.scratch(
+            companions = merged_with_snapshot(await self._inputs.stored_files(row), snapshot)
+            values = await self._inputs.variable_set(row, None)
+            async with self._inputs.scratch(
                 row.name,
                 snapshot.compose_text,
                 kind=row.kind,
                 files=companions,
-                builds=await self._queries.build_check(row, actor),
+                builds=await self._inputs.build_check(row, actor),
             ) as project:
                 validated = await self._validator.validate(
                     actor,
@@ -330,7 +333,7 @@ class StackGitService:
                         text=snapshot.compose_text,
                         values=values,
                         files=companions,
-                        builds=await self._queries.build_inputs(row),
+                        builds=await self._inputs.build_inputs(row),
                     ),
                 )
             audit.detail.update(
@@ -408,7 +411,7 @@ class StackGitService:
         """
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            row = await self._gate.require_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             holder = LockHolder(UserActor.of(actor), actor.username, "update")
@@ -511,7 +514,7 @@ class StackGitService:
         """Delete the stack's source; its file and plain files stay and become editable."""
         audit = current_audit()
         with named_reasons():
-            row = await self._queries.require_stack(actor, environment_id, name, "write")
+            row = await self._gate.require_stack(actor, environment_id, name, "write")
             audit.target_id = row.name
             audit.detail["stack_id"] = row.id
             holder = LockHolder(UserActor.of(actor), actor.username, "update")

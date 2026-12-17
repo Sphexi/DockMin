@@ -6,7 +6,8 @@
 {% set crumb_object = detail.name %}
 {% block head_extra %}
 {% if tab == "tasks" and tasks and tasks.polling %}
-<noscript><meta http-equiv="refresh" content="10"></noscript>
+{% set tasks_href = route_path("environment_swarm_service_detail", environment_id=detail.environment_id, service_id=detail.id) ~ "?tab=tasks&since=" ~ tasks.watched_since %}
+<noscript><meta http-equiv="refresh" content="10;url={{ with_origin(tasks_href, origin_ref) }}"></noscript>
 {% endif %}
 {% endblock %}
 {% block content %}

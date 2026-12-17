@@ -1,0 +1,4 @@
+{# Enter in a field presses a form's first submit button, so this one comes first and repeats the main action. It takes the main button's disabled state, or Enter would submit a form the page has blocked. #}
+{% macro default_submit(label, name=none, value=none, formaction=none, disabled=false) %}
+<button type="submit" class="visually-hidden" {%- if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if formaction %} formaction="{{ formaction }}"{% endif %} tabindex="-1" aria-hidden="true"{% if disabled %} disabled{% endif %}>{{ label }}</button>
+{% endmacro %}

@@ -93,7 +93,7 @@ async def test_a_standard_user_creates_a_controlled_stack_whose_secret_is_only_s
     rig = stack_rig
     variables = form_variables(("GREETING", GREETING, False), ("TOKEN", SECRET_SENTINEL, True))
 
-    report = await rig.fresh().queries.validate(
+    report = await rig.fresh().candidates.validate(
         STANDARD, ENV_A, name=SHOP, compose_text=SHOP_FILE, variables=variables
     )
     created = await rig.fresh().actions.create(
@@ -119,8 +119,8 @@ async def test_a_standard_user_creates_a_controlled_stack_whose_secret_is_only_s
     )
     assert stored["value"] is None
     assert SECRET_SENTINEL not in stored["value_ciphertext"]
-    detail = await rig.fresh().queries.detail(STANDARD, ENV_A, SHOP)
-    edit = await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)
+    detail = await rig.fresh().details.detail(STANDARD, ENV_A, SHOP)
+    edit = await rig.fresh().details.edit_context(STANDARD, ENV_A, SHOP)
     assert {(v.name, v.secret, v.value) for v in detail.variables} == {
         ("GREETING", False, GREETING),
         ("TOKEN", True, None),
@@ -177,7 +177,7 @@ async def test_saving_changes_flags_the_stack_until_it_is_redeployed_and_a_no_op
         compose_text=SHOP_FILE,
         variables=form_variables(("A", "1", False)),
     )
-    deployed = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    deployed = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
 
     unchanged = await rig.fresh().actions.update(
         ADMIN, ENV_B, SHOP, expected_file_digest=deployed.compose_file_digest
@@ -190,7 +190,7 @@ async def test_saving_changes_flags_the_stack_until_it_is_redeployed_and_a_no_op
         expected_file_digest=deployed.compose_file_digest,
         variables=form_variables(("A", "2", False), ("B", "x", True)),
     )
-    after_variables = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    after_variables = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
     rig.clock.advance(timedelta(seconds=5))
     edited_text = SHOP_FILE.replace("8080", "9090")
     file_only = await rig.fresh().actions.update(
@@ -200,9 +200,9 @@ async def test_saving_changes_flags_the_stack_until_it_is_redeployed_and_a_no_op
         expected_file_digest=deployed.compose_file_digest,
         compose_text=edited_text,
     )
-    after_file = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    after_file = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
     await rig.fresh().actions.redeploy(ADMIN, ENV_B, SHOP)
-    redeployed = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    redeployed = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
 
     assert not deployed.row.changed_since_deploy
     assert not unchanged.changed
@@ -231,10 +231,10 @@ async def test_changed_since_deploy_follows_the_inputs_not_the_clock(stack_rig: 
     )
 
     async def changed() -> bool:
-        return (await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)).row.changed_since_deploy
+        return (await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)).row.changed_since_deploy
 
     async def save(*variables: tuple[str, str | None, bool]) -> None:
-        digest = (await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)).compose_file_digest
+        digest = (await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)).compose_file_digest
         await rig.fresh().actions.update(
             ADMIN, ENV_B, SHOP, expected_file_digest=digest, variables=form_variables(*variables)
         )
@@ -265,8 +265,8 @@ async def test_a_redeploy_bound_to_stale_inputs_is_refused_and_nothing_runs(
         compose_text=SHOP_FILE,
         variables=form_variables(("A", "1", False)),
     )
-    review = await rig.fresh().queries.redeploy_confirmation(ADMIN, ENV_B, SHOP)
-    digest = (await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)).compose_file_digest
+    review = await rig.fresh().confirmations.redeploy_confirmation(ADMIN, ENV_B, SHOP)
+    digest = (await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)).compose_file_digest
     await rig.fresh().actions.update(
         ADMIN,
         ENV_B,
@@ -322,9 +322,9 @@ async def test_redeploy_is_bound_to_the_reviewed_file_and_containers_and_keeps_g
         variables=form_variables(("TOKEN", SECRET_SENTINEL, True)),
     )
     await grant_write(rig, key, STANDARD, MEMBER)
-    before = await rig.fresh().queries.detail(MEMBER, ENV_A, SHOP)
+    before = await rig.fresh().details.detail(MEMBER, ENV_A, SHOP)
     ids_before = {c.id for s in before.services for c in s.containers}
-    review = await rig.fresh().queries.redeploy_confirmation(STANDARD, ENV_A, SHOP)
+    review = await rig.fresh().confirmations.redeploy_confirmation(STANDARD, ENV_A, SHOP)
 
     outcome = await rig.fresh().actions.redeploy(
         STANDARD,
@@ -342,7 +342,7 @@ async def test_redeploy_is_bound_to_the_reviewed_file_and_containers_and_keeps_g
     with pytest.raises(ChangedSinceReview):
         await rig.fresh().actions.redeploy(STANDARD, ENV_A, SHOP, expected_file_digest=STALE_DIGEST)
 
-    after = await rig.fresh().queries.detail(MEMBER, ENV_A, SHOP)
+    after = await rig.fresh().details.detail(MEMBER, ENV_A, SHOP)
     ids_after = {c.id for s in after.services for c in s.containers}
     assert len(ids_before) == 1 and len(ids_after) == 1 and ids_after != ids_before
     assert outcome.pulled == ("nginx:1",) and outcome.services_running == 1
@@ -407,9 +407,9 @@ async def test_start_before_any_deploy_is_refused_and_stop_and_start_follow_the_
         await rig.fresh().actions.start(ADMIN, ENV_B, SHOP)
     deployed = await rig.fresh().actions.deploy(ADMIN, ENV_B, SHOP)
     stopped = await rig.fresh().actions.stop(ADMIN, ENV_B, SHOP)
-    stopped_detail = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    stopped_detail = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
     started = await rig.fresh().actions.start(ADMIN, ENV_B, SHOP)
-    started_detail = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    started_detail = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
 
     assert deployed.status == "active"
     assert (stopped.status, stopped.services_running) == ("inactive", 0)
@@ -529,19 +529,21 @@ async def test_compose_below_the_floor_refuses_operations_with_both_versions_and
 
     monkeypatch.setattr(cli, "run", counting_run)
     rig.compose.version = OLD_VERSION
-    queries = rig.fresh().queries
+    services = rig.fresh()
 
-    context = await queries.create_context(ADMIN, ENV_B)
-    page = await queries.page(ADMIN, ENV_B)
-    detail = await queries.detail(ADMIN, ENV_B, SHOP)
-    await queries.edit_context(ADMIN, ENV_B, SHOP)
-    await queries.redeploy_confirmation(ADMIN, ENV_B, SHOP)
-    await queries.remove_confirmation(ADMIN, ENV_B, SHOP)
-    await queries.forget_confirmation(ADMIN, ENV_B, SHOP)
+    context = await services.details.create_context(ADMIN, ENV_B)
+    page = await services.lists.page(ADMIN, ENV_B)
+    detail = await services.details.detail(ADMIN, ENV_B, SHOP)
+    await services.details.edit_context(ADMIN, ENV_B, SHOP)
+    await services.confirmations.redeploy_confirmation(ADMIN, ENV_B, SHOP)
+    await services.confirmations.remove_confirmation(ADMIN, ENV_B, SHOP)
+    await services.confirmations.forget_confirmation(ADMIN, ENV_B, SHOP)
     with pytest.raises(ComposeNotReady) as below:
         await rig.fresh().actions.redeploy(ADMIN, ENV_B, SHOP)
     with pytest.raises(ComposeNotReady) as validating:
-        await queries.validate(ADMIN, ENV_B, name="fresh", compose_text=SHOP_FILE, variables=None)
+        await services.candidates.validate(
+            ADMIN, ENV_B, name="fresh", compose_text=SHOP_FILE, variables=None
+        )
 
     assert spawned == []
     assert not context.compose_ready and context.compose_floor == FLOOR_TEXT
@@ -555,7 +557,9 @@ async def test_compose_below_the_floor_refuses_operations_with_both_versions_and
     assert failed["detail"]["reason"] == "compose_version_unsupported"
 
     rig.compose.version = ComposeVersion("v2.33.0", 2, 33, 0)
-    await queries.validate(ADMIN, ENV_B, name="fresh", compose_text=SHOP_FILE, variables=None)
+    await services.candidates.validate(
+        ADMIN, ENV_B, name="fresh", compose_text=SHOP_FILE, variables=None
+    )
     assert [command[0] for command in spawned] == ["config"]
 
 
@@ -569,7 +573,7 @@ async def test_a_missing_compose_refuses_operations_as_unavailable_and_names_no_
 
     with pytest.raises(ComposeNotReady) as missing:
         await rig.fresh().actions.start(ADMIN, ENV_B, SHOP)
-    context = await rig.fresh().queries.create_context(ADMIN, ENV_B)
+    context = await rig.fresh().details.create_context(ADMIN, ENV_B)
 
     assert missing.value.installed is None and missing.value.required is None
     assert (await rig.rows("stack_started"))[0]["detail"]["reason"] == "compose_unavailable"
@@ -590,8 +594,8 @@ async def test_a_stack_operation_and_a_container_action_exclude_each_other(
     async with rig.engine.locks.hold(ObjectKey(ENV_B, "stack", SHOP), holder):
         with pytest.raises(ObjectBusy):
             await rig.fresh().actions.stop(ADMIN, ENV_B, SHOP)
-        busy = await rig.fresh().queries.busy(ADMIN, ENV_B, SHOP)
-        detail = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+        busy = await rig.fresh().gate.busy(ADMIN, ENV_B, SHOP)
+        detail = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
 
     assert container_busy.value.holder.action == "restart"
     assert busy is not None and busy.action == "restart"
@@ -612,10 +616,10 @@ async def test_a_standard_user_is_read_only_on_the_local_socket_even_with_a_writ
     with pytest.raises(PermissionDenied):
         await rig.fresh().actions.create(STANDARD, ENV_B, name="fresh", compose_text=SHOP_FILE)
     with pytest.raises(PermissionDenied):
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             STANDARD, ENV_B, name="fresh", compose_text=SHOP_FILE, variables=None
         )
-    detail = await rig.fresh().queries.detail(STANDARD, ENV_B, SHOP)
+    detail = await rig.fresh().details.detail(STANDARD, ENV_B, SHOP)
     with pytest.raises(PermissionDenied):
         await rig.fresh().actions.stop(STANDARD, ENV_B, SHOP)
 
@@ -774,7 +778,7 @@ async def test_without_the_namespace_check_a_create_would_take_the_control_over(
     async def nothing(*args: Any, **kwargs: Any) -> frozenset[str]:
         return frozenset()
 
-    monkeypatch.setattr("app.services.stack_queries.namespace_keys", nothing)
+    monkeypatch.setattr("app.services.stack_name_checks.namespace_keys", nothing)
     created = await rig.fresh().actions.create(
         STANDARD, ENV_A, name=CONTESTED_KEY, compose_text=PLAIN_FILE
     )
@@ -801,13 +805,13 @@ async def test_the_compose_list_and_json_page_carry_compose_rows_only_and_a_swar
             created_by_user_id=None,
         )
 
-    html = await rig.fresh().queries.page(ADMIN, ENV_A)
-    json_page = await rig.fresh().queries.page(ADMIN, ENV_A, include_unmanaged=False)
+    html = await rig.fresh().lists.page(ADMIN, ENV_A)
+    json_page = await rig.fresh().lists.page(ADMIN, ENV_A, include_unmanaged=False)
 
     assert [r.name for r in html.items] == ["alpha"]
     assert [r.name for r in json_page.items] == ["alpha"]
     with pytest.raises(ResourceNotFound):
-        await rig.fresh().queries.require_stack(ADMIN, ENV_A, "Beta", "read")
+        await rig.fresh().gate.require_stack(ADMIN, ENV_A, "Beta", "read")
 
 
 async def test_saving_a_file_that_changed_since_the_edit_began_is_refused_and_writes_nothing(
@@ -830,7 +834,7 @@ async def test_saving_a_file_that_changed_since_the_edit_began_is_refused_and_wr
             compose_text=SHOP_FILE + "# my edit\n",
         )
 
-    stored = await rig.fresh().queries.detail(ADMIN, ENV_B, SHOP)
+    stored = await rig.fresh().details.detail(ADMIN, ENV_B, SHOP)
     assert stored.compose_file_digest == file_digest(newer)
     [accepted, refused] = await rig.rows("stack_updated")
     assert (accepted["result"], refused["result"]) == ("success", "failure")
@@ -885,7 +889,7 @@ async def test_a_save_is_refused_when_the_inputs_changed_or_a_container_is_not_t
     await create_then_deploy(
         rig.fresh().actions, STANDARD, ENV_A, name=SHOP, compose_text=SHOP_FILE
     )
-    edit = await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)
+    edit = await rig.fresh().details.edit_context(STANDARD, ENV_A, SHOP)
 
     async def save(inputs: str) -> None:
         await rig.fresh().actions.update(
@@ -906,4 +910,4 @@ async def test_a_save_is_refused_when_the_inputs_changed_or_a_container_is_not_t
         await save(edit.inputs_digest)
 
     assert foreign.value.reason == "restricted"
-    assert (await rig.fresh().queries.edit_context(STANDARD, ENV_A, SHOP)).variables == ()
+    assert (await rig.fresh().details.edit_context(STANDARD, ENV_A, SHOP)).variables == ()

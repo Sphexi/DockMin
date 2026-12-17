@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.logging import get_logger
 
 logger = get_logger(__name__)
@@ -18,6 +18,8 @@ type Abandoned = Callable[[], Awaitable[None]]
 
 class ShuttingDown(ProductError):
     """The process is closing, so work that must not be cut short is not started."""
+
+    category = Category.UNAVAILABLE
 
     def __init__(self) -> None:
         super().__init__("dockmin is shutting down; nothing was changed.")

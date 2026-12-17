@@ -10,7 +10,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final, Literal
 
-from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
+from app.auth.errors import Category, PermissionDenied, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.auth.token_format import PREFIX_ATTEMPTS, WEBHOOK_TOKEN_MARK, new_token, token_pattern
 from app.auth.tokens import hash_token
@@ -96,6 +96,8 @@ class WebhookView:
 
 class WebhookChangedSinceReview(ValidationFailed):
     """Raised when the webhook's token is not the one the caller reviewed."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"webhook": CHANGED_SINCE_REVIEW})

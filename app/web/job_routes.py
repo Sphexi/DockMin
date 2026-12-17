@@ -16,11 +16,11 @@ from app.db.repositories.pagination import MAX_PAGE_SIZE, MAX_ROW_ID, InvalidCur
 from app.scheduler.loop import SchedulerBusy
 from app.services.activity import SUBSYSTEMS
 from app.services.jobs import JOB_KINDS, PAUSE_OPTIONS, JobNotRunnable, RefusalReason
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.web.flash import Flash
 from app.web.navigation import no_store
 from app.web.object_pages import Failure, problem_page, redirect, route
 from app.web.pagination import DEFAULT_LIMIT, Column, PageView
+from app.web.problems import HOST_FAILURES
 from app.web.templating import is_htmx_request, render_fragment, render_page
 from app.wiring.automation import JobServices
 from app.wiring.providers.instance import Jobs
@@ -468,7 +468,7 @@ async def resume_job(
         return await _detail(
             request, services, actor, job_id, status_code=422, errors=invalid.fields
         )
-    except (EnvironmentUnavailable, ObjectTooLarge) as unavailable:
+    except HOST_FAILURES as unavailable:
         return problem_page(
             request,
             heading="Resume job",

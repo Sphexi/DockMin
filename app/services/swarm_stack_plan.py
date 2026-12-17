@@ -69,6 +69,7 @@ from app.services.registry_resolution import CredentialSetUnavailable
 from app.services.service_restrictions import find_restricted_service
 from app.services.stack_collisions import CollisionChecker
 from app.services.stack_common import settled_in_order, stronger_reason
+from app.services.stack_credential_offers import StackCredentialOffers
 from app.services.stack_deploy import (
     CONFIG_SLOT_WAIT_SECONDS,
     PreexistingObjects,
@@ -90,7 +91,9 @@ from app.services.stack_document import (
     VariableInput,
     precheck,
 )
-from app.services.stack_queries import StackQueryService, host_projects
+from app.services.stack_inputs import StackInputs
+from app.services.stack_name_checks import StackNameChecks
+from app.services.stack_projects import host_projects
 from app.services.stack_restrictions import (
     StackFinding,
     refused_stack_options,
@@ -607,7 +610,9 @@ class SwarmStackPlanner:
         hosts: HostClients,
         environments: EnvironmentRepository,
         stacks: StackRepository,
-        queries: StackQueryService,
+        inputs: StackInputs,
+        names: StackNameChecks,
+        offers: StackCredentialOffers,
         credentials: PullCredentialResolver,
         control_repo: ResourceControlRepository,
         tls: EnvironmentTlsRepository,
@@ -621,7 +626,9 @@ class SwarmStackPlanner:
         self._hosts = hosts
         self._environments = environments
         self._stacks = stacks
-        self._queries = queries
+        self._inputs = inputs
+        self._names = names
+        self._offers = offers
         self._credentials = credentials
         self._control_repo = control_repo
         self._tls = tls
@@ -760,8 +767,8 @@ class SwarmStackPlanner:
         if adopt:
             await self.require_adoptable(environment_id, name, client)
         elif stack is None:
-            await self._queries.require_free(environment_id, name, client)
-        values = await self._queries.variable_set(stack, variables)
+            await self._names.require_free(environment_id, name, client)
+        values = await self._inputs.variable_set(stack, variables)
         loaded = await self._load(
             environment_id,
             environment,
@@ -814,7 +821,7 @@ class SwarmStackPlanner:
         environment_id = await self._require_stack_access(actor, environment_id, stack, "write")
         client = await self._hosts.client(environment_id)
         if resolved is None:
-            values = await self._queries.variable_set(stack, None)
+            values = await self._inputs.variable_set(stack, None)
             loaded = await self._load(
                 environment_id,
                 environment,
@@ -889,11 +896,15 @@ class SwarmStackPlanner:
         self, actor: Principal, environment_id: int, references: Sequence[str]
     ) -> tuple[CredentialOffer, ...]:
         """Describe the credential picker each image reference shows; none without registries."""
-        return await self._queries.credential_pickers(actor, environment_id, references)
+        return await self._offers.credential_pickers(actor, environment_id, references)
 
     def compose_status(self) -> ComposeStatus:
         """Describe Compose from what is already known; it never starts a process."""
-        return self._queries.compose_status()
+        return self._inputs.compose_status()
+
+    def server_paths(self) -> tuple[str, ...]:
+        """Return the directories on this server that a stack must not name as a host path."""
+        return self._inputs.server_paths()
 
     async def require_adoptable(
         self,
@@ -973,7 +984,7 @@ class SwarmStackPlanner:
             variable: stored.get(variable, PLACEHOLDER_TOKEN if submitted else "")
             for variable in secret_names
         }
-        files = await self._queries.stored_files(stack) if candidate is None else tuple(candidate)
+        files = await self._inputs.stored_files(stack) if candidate is None else tuple(candidate)
         file_tokens = (
             {item.name: item.value_token for item in await self._stacks.files.files(stack.id)}
             if stack is not None and files and candidate is None
@@ -1006,7 +1017,7 @@ class SwarmStackPlanner:
             delivery,
             _Checks(findings=list(scanned.findings)),
             loaded.client,
-            self._queries.server_paths(),
+            self._inputs.server_paths(),
         )
         _secret_in_output(translation, loaded.values.secrets | delivery.whole_files)
         return ResolvedStack(loaded, project, delivery, tuple(scanned.findings), translation)
@@ -1095,7 +1106,7 @@ class SwarmStackPlanner:
         return raise_if_refused(report)
 
     async def _config(self, loaded: _Loaded) -> tuple[ResolvedProject, Path, _Delivery]:
-        cli = await self._queries.ready()
+        cli = await self._inputs.ready()
         try:
             uses = await asyncio.to_thread(
                 precheck,
@@ -1110,7 +1121,7 @@ class SwarmStackPlanner:
         sensitive = file_secret_values(loaded.files, uses)
         secrets = loaded.values.secrets | sensitive
         scrubber = await make_scrubber(secrets)
-        async with self._queries.scratch(
+        async with self._inputs.scratch(
             canonical_stack_key(loaded.name), loaded.text, kind="swarm", files=loaded.files
         ) as project:
             delivery = _Delivery(

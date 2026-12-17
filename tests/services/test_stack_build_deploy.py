@@ -211,7 +211,7 @@ async def test_a_standard_user_with_write_cannot_deploy_a_stack_that_builds(
     with pytest.raises(StackRejected) as redeploy:
         await rig.fresh().actions.redeploy(STANDARD, ENV_A, STACK)
     with pytest.raises(StackRejected) as edited:
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             STANDARD, ENV_A, name=STACK, compose_text=BUILD_FILE, variables=None, existing=True
         )
 
@@ -278,12 +278,12 @@ async def test_the_confirmation_names_the_builds_and_a_change_after_review_is_re
     rig = stack_rig
     seeded = await seed_build_stack(rig)
 
-    review = await rig.fresh().queries.redeploy_confirmation(ADMIN, ENV_A, STACK)
+    review = await rig.fresh().confirmations.redeploy_confirmation(ADMIN, ENV_A, STACK)
     await add_context(rig, seeded.stack_id, CONTEXT, {"Dockerfile": DOCKERFILE, "app.py": "x"})
 
     assert review.builds == (BuildSummary("web", TAG, CONTEXT, (REFERENCE,), False),)
     assert len(review.expected_builds) == 64 and review.conflicts == ()
-    current_inputs = (await rig.fresh().queries.require_stack(ADMIN, ENV_A, STACK)).inputs_digest
+    current_inputs = (await rig.fresh().gate.require_stack(ADMIN, ENV_A, STACK)).inputs_digest
     for inputs_digest, builds_digest in (
         (review.expected_inputs_digest, None),
         (current_inputs or "", STALE_DIGEST),
@@ -329,9 +329,9 @@ async def test_an_administrator_saves_a_building_file_and_a_refused_dockerfile_i
     assert rig.buildx is not None
     syntax = "# syntax=docker/dockerfile:1\nFROM nginx:1\n"
     seeded = await seed_build_stack(rig, dockerfile=syntax)
-    stored = await rig.fresh().queries.require_stack(ADMIN, ENV_A, STACK, "write")
+    stored = await rig.fresh().gate.require_stack(ADMIN, ENV_A, STACK, "write")
 
-    report = await rig.fresh().queries.validate(
+    report = await rig.fresh().candidates.validate(
         ADMIN, ENV_A, name=STACK, compose_text=BUILD_FILE, variables=None, existing=True
     )
     saved = await rig.fresh().actions.update(

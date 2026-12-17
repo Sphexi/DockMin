@@ -196,7 +196,7 @@ def build_environment_overview(
         containers=build_container_queries(db, runtime, access, inspector),
         stacks=build_stack_parts(
             db, runtime, engine, compose, registries, access, inspector, activity
-        ).queries,
+        ).lists,
         images=(
             None
             if registries is None

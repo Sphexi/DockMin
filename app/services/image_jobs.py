@@ -11,6 +11,7 @@ from functools import partial
 from typing import Final, Literal
 
 from app.auth.errors import (
+    Category,
     PermissionDenied,
     ProductError,
     ResourceNotFound,
@@ -104,6 +105,8 @@ _TRANSFERRING: Final = frozenset({"downloading", "pushing"})
 
 class TooManyJobs(ProductError):
     """A user or the process has no free job slot; the message names the limit reached."""
+
+    category = Category.LIMITED
 
     def __init__(self, scope: Literal["user", "process"], noun: str = "transfers") -> None:
         if scope == "user":

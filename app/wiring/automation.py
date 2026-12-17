@@ -12,6 +12,12 @@ from app.db.repositories.user import UserRepository
 from app.db.repositories.webhook import WebhookRepository
 from app.scheduler.setup import SchedulerRuntime
 from app.services.activity import ActivityRecorder
+from app.services.automation_rule_access import AutomationRuleAccess
+from app.services.automation_rule_additions import AutomationRuleAdditions
+from app.services.automation_rule_jobs import AutomationRuleJobs
+from app.services.automation_rule_panels import AutomationRulePanels
+from app.services.automation_rule_previews import AutomationRulePreviews
+from app.services.automation_rule_queries import AutomationRuleQueries
 from app.services.automation_rules import AutomationRuleService
 from app.services.engine_setup import EngineRuntime
 from app.services.jobs import JobService
@@ -26,6 +32,11 @@ class JobServices:
     """The job and rule services for one request."""
 
     rules: AutomationRuleService
+    access: AutomationRuleAccess
+    queries: AutomationRuleQueries
+    previews: AutomationRulePreviews
+    panels: AutomationRulePanels
+    additions: AutomationRuleAdditions
     jobs: JobService
 
 
@@ -58,24 +69,60 @@ def build_job_services(
         activity=activity,
         clock=clock,
     )
+    authoriser, handlers = access.authoriser, scheduler.handlers
+    rule_access = AutomationRuleAccess(
+        db=db, rules=rules, authoriser=authoriser, subsystems=handlers, clock=clock
+    )
+    rule_jobs = AutomationRuleJobs(
+        jobs=jobs, settings_repo=settings, subsystems=handlers, clock=clock
+    )
+    queries = AutomationRuleQueries(
+        db=db,
+        rules=rules,
+        access=rule_access,
+        rule_jobs=rule_jobs,
+        authoriser=authoriser,
+        subsystems=handlers,
+        clock=clock,
+        containers=(
+            None if inspector is None else build_container_queries(db, runtime, access, inspector)
+        ),
+    )
     return JobServices(
         rules=AutomationRuleService(
             db=db,
             rules=rules,
             jobs=jobs,
-            settings_repo=settings,
-            authoriser=access.authoriser,
-            subsystems=scheduler.handlers,
+            access=rule_access,
+            rule_jobs=rule_jobs,
+            authoriser=authoriser,
             activity=activity,
             clock=clock,
             wake=scheduler.scheduler.wake,
             job_service=job_service,
             history=build_history_detacher(db, clock, engine),
-            containers=(
-                None
-                if inspector is None
-                else build_container_queries(db, runtime, access, inspector)
-            ),
+        ),
+        access=rule_access,
+        queries=queries,
+        previews=AutomationRulePreviews(db=db, access=rule_access, queries=queries, clock=clock),
+        panels=AutomationRulePanels(
+            db=db,
+            rules=rules,
+            access=rule_access,
+            rule_jobs=rule_jobs,
+            authoriser=authoriser,
+            subsystems=handlers,
+            clock=clock,
+        ),
+        additions=AutomationRuleAdditions(
+            db=db,
+            rules=rules,
+            access=rule_access,
+            rule_jobs=rule_jobs,
+            queries=queries,
+            authoriser=authoriser,
+            activity=activity,
+            clock=clock,
         ),
         jobs=job_service,
     )

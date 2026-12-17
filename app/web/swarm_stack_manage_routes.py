@@ -30,6 +30,7 @@ from app.web.object_pages import (
     self_href,
     unavailable_page,
 )
+from app.web.problems import HOST_FAILURES
 from app.web.registry_providers import CATALOGUE
 from app.web.stack_file_pages import (
     FileState,
@@ -74,7 +75,7 @@ from app.web.stack_routes import (
     refusal_failure,
 )
 from app.web.stack_template_forms import custom_panel, custom_state, usable_ref
-from app.web.swarm_routes import UNAVAILABLE, Namespace, swarm_path, swarm_router
+from app.web.swarm_routes import Namespace, swarm_path, swarm_router
 from app.web.swarm_stack_routes import DETAIL_NOTICES, LIST_NOTICES
 from app.web.template_forms import RequestTemplate, unavailable_panel
 from app.web.templating import is_htmx_request, render_partial
@@ -84,7 +85,6 @@ from app.wiring.swarm import SwarmServices
 
 router = swarm_router()
 
-SWARM_ERRORS: Final = (*STACK_ERRORS, *UNAVAILABLE)
 VALIDATION: Final = "swarm/stacks/_validation.html"
 JOB_PROGRESS: Final = "swarm/stacks/_job.html"
 JOB_MACRO: Final = "swarm_job_progress"
@@ -142,7 +142,7 @@ async def _refused(
         await stacks.swarm_actions.record_refusal(
             actor, environment_id, namespace, operation=operation, error=error
         )
-    except SWARM_ERRORS as recorded:
+    except STACK_ERRORS as recorded:
         return problem_of(recorded, stacks, actor)
     raise RuntimeError("a recorded refusal raises")
 
@@ -255,7 +255,7 @@ async def _check(
             check_collisions=True,
             files=None if existing else form.file_inputs(),
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         return None, await located(problem_of(error, stacks, actor), form.display_text())
     return report, None
 
@@ -396,7 +396,7 @@ async def create_stack(
                 check_collisions=True,
                 template=usable_ref(request, "swarm"),
             )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
     else:
         name = created.name
@@ -548,7 +548,7 @@ async def _adopt_page(
     environment = (await environments.environments.get(actor, environment_id)).summary
     try:
         found = await swarm.stacks.adopt_context(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     return page_response(
         request,
@@ -612,7 +612,7 @@ async def validate_adopt(
     """Check the file for adopting a namespace; nothing is stored or run."""
     try:
         found = await swarm.stacks.adopt_context(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     form = await read_stack_form(request)
     report, problem = await _check(stacks, actor, environment_id, form, name=found.name, adopt=True)
@@ -649,7 +649,7 @@ async def adopt_run(
     """Record the namespace as a managed stack; the cluster is not changed."""
     try:
         found = await swarm.stacks.adopt_context(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     form = await read_stack_form(request)
     if form.adding_rows():
@@ -672,7 +672,7 @@ async def adopt_run(
             variables=form.variable_inputs(),
             files=form.file_inputs(),
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = await located(problem_of(error, stacks, actor), form.display_text())
     else:
         return redirect(
@@ -837,7 +837,7 @@ async def save_stack(
             expected_file_digest=posted_digest,
             expected_inputs_digest=form.bound_inputs(),
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = await located(problem_of(error, stacks, actor), form.display_text())
         return await _edit_page(
             request,
@@ -937,11 +937,11 @@ async def _redeploy_review(
             choices=choices,
             check_collisions=True,
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Redeploy stack", unavailable, detail_href, "Back to the stack", region=None
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
         credential = isinstance(error, StackRejected) and error.reason in CREDENTIAL_REASONS
         return await _blocked_page(
@@ -1107,11 +1107,11 @@ async def remove_confirm(
     detail_href = _detail_path(request, environment_id, namespace)
     try:
         confirmation = await swarm.stacks.remove_confirmation(actor, environment_id, namespace)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Remove stack", unavailable, detail_href, "Back to the stack", region=None
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         return problem_page(
             request,
             heading="Remove stack",
@@ -1234,7 +1234,7 @@ async def forget_run(
             namespace,
             stack_id=posted_stack_id(form.get("expected_stack_id")),
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         return problem_page(
             request,
             heading="Forget stack",
@@ -1346,7 +1346,7 @@ async def new_file(
     """Show the form that adds one companion file; write access is needed."""
     try:
         form = await swarm.stacks.file_form(actor, environment_id, namespace, None)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _file_unavailable(request, unavailable, environment_id, namespace)
     return _file_form_page(
         request,
@@ -1385,7 +1385,7 @@ async def create_file(
     """Add one companion file, checking the whole stack with it; nothing is deployed."""
     try:
         form = await swarm.stacks.file_form(actor, environment_id, namespace, None)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _file_unavailable(request, unavailable, environment_id, namespace)
     submission = await read_submission(request, fixed_name=None, keeps=False)
     errors = dict(submission.errors)
@@ -1414,7 +1414,7 @@ async def create_file(
             secret=submission.secret,
             expected_inputs_digest=submission.expected_inputs_digest,
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
         return _file_form_page(
             request,
@@ -1448,7 +1448,7 @@ async def edit_file(
     """Show one companion file for editing; write access is needed."""
     try:
         form = await swarm.stacks.file_form(actor, environment_id, namespace, file)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _file_unavailable(request, unavailable, environment_id, namespace)
     stored = form.file
     if stored is None:
@@ -1483,7 +1483,7 @@ async def save_file(
     """Replace one companion file, checking the whole stack with it; nothing is deployed."""
     try:
         form = await swarm.stacks.file_form(actor, environment_id, namespace, file)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _file_unavailable(request, unavailable, environment_id, namespace)
     stored = form.file
     if stored is None:
@@ -1512,7 +1512,7 @@ async def save_file(
             secret=submission.secret,
             expected_inputs_digest=submission.expected_inputs_digest,
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
         return _file_form_page(
             request,
@@ -1550,7 +1550,7 @@ async def remove_file_confirm(
         confirmation = await swarm.stacks.file_remove_confirmation(
             actor, environment_id, namespace, file
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _file_unavailable(request, unavailable, environment_id, namespace)
     return _file_page(
         request,
@@ -1609,7 +1609,7 @@ async def remove_file_run(
             file,
             expected_inputs_digest=form.get("expected_inputs_digest") or "",
         )
-    except SWARM_ERRORS as error:
+    except STACK_ERRORS as error:
         problem = problem_of(error, stacks, actor)
         return problem_page(
             request,

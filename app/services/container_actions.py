@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     PermissionDenied,
     ProductError,
     ResourceNotFound,
@@ -182,6 +183,8 @@ def engine_detail(error: EngineError) -> str | None:
 class ContainerGone(ProductError):
     """The container vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self) -> None:
         super().__init__("The container no longer exists.")
 
@@ -189,12 +192,16 @@ class ContainerGone(ProductError):
 class ContainerStateConflict(ProductError):
     """The Engine refused the action for the container's state; the message is the product's."""
 
+    category = Category.CONFLICT
+
 
 class EngineRefused(ProductError):
     """The Engine rejected or failed the action; the Engine's text is not part of the message.
 
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
+
+    category = Category.REFUSED
 
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__("Docker refused the action.")

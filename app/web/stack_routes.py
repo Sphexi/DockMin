@@ -11,16 +11,13 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import PermissionDenied, ResourceNotFound, ValidationFailed
+from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.runtime import runtime_of
 from app.self_identity import source_of
 from app.services.activity_log import ActivityLogService
 from app.services.compose_setup import ComposeStatus
-from app.services.containers import ContainerListTooLarge
-from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.stack_collisions import REASON_NAME, REASON_PORT
 from app.services.stack_deploy import (
@@ -78,9 +75,10 @@ from app.web.object_pages import (
     self_href,
     unavailable_page,
 )
+from app.web.object_pages import failure_of as shared_failure
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, Titles, unreachable_copy
 from app.web.registry_providers import CATALOGUE
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_git_pages import create_panel, presented
@@ -211,24 +209,20 @@ ProjectName = Annotated[str, Depends(_canonical_project)]
 JobId = Annotated[str, Depends(_canonical_job_id)]
 
 STACK_ERRORS: Final = (
-    StackRejected,
     StackError,
     ObjectBusy,
-    EnvironmentUnavailable,
-    ContainerListTooLarge,
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-    ObjectTooLarge,
     TooManyStackJobs,
     ValidationFailed,
+    *HOST_FAILURES,
 )
-UNAVAILABLE: Final = (
-    EnvironmentUnavailable,
-    ContainerListTooLarge,
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-    ObjectTooLarge,
-)
+TITLES: Final[Titles] = {
+    ChangedSinceReview: "The stack changed",
+    ComposeNotReady: "Docker Compose is not ready",
+    NotDeployed: "The stack is not deployed",
+    ObjectBusy: "This stack is busy",
+    PreexistingObjects: "Objects with these names already exist",
+    StackBusy: "The server is busy",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +253,7 @@ def _rejection_status(reason: str) -> int:
     return 403 if reason == "restricted" else 400
 
 
-def problem_of(error: Exception, stacks: StackServices, actor: Principal) -> Problem:
+def problem_of(error: ProductError, stacks: StackServices, actor: Principal) -> Problem:
     """Map an error a stack action can raise to the answer the caller is shown."""
     if isinstance(error, StackRejected):
         status = _rejection_status(error.reason)
@@ -270,30 +264,16 @@ def problem_of(error: Exception, stacks: StackServices, actor: Principal) -> Pro
         )
     if isinstance(error, StackNameInUse):
         return Problem(409, {"name": str(error)})
-    if isinstance(error, ObjectBusy):
-        busy = stacks.queries.describe_busy(error, actor)
-        return Problem(
-            409, failure=Failure(409, "This stack is busy", busy_message(busy, "the stack"))
-        )
-    if isinstance(error, PreexistingObjects):
-        return Problem(
-            409, failure=Failure(409, "Objects with these names already exist", str(error))
-        )
-    if isinstance(error, ChangedSinceReview):
-        return Problem(409, failure=Failure(409, "The stack changed", str(error)))
-    if isinstance(error, NotDeployed):
-        return Problem(409, failure=Failure(409, "The stack is not deployed", str(error)))
-    if isinstance(error, ComposeNotReady):
-        return Problem(503, failure=Failure(503, "Docker Compose is not ready", str(error)))
-    if isinstance(error, StackBusy):
-        return Problem(503, failure=Failure(503, "The server is busy", str(error)))
     if isinstance(error, StackOperationFailed):
         return _operation_problem(error)
-    if isinstance(error, TooManyStackJobs):
-        return Problem(429, failure=Failure(429, "Too many operations are running", str(error)))
-    if isinstance(error, ValidationFailed):
-        return Problem(400, failure=Failure(400, "Check the request", str(error)))
-    return Problem(503, failure=Failure(503, *unreachable_copy(error)))
+    failure = shared_failure(
+        error,
+        actor,
+        TITLES,
+        lambda busy, viewer: stacks.gate.describe_busy(busy, viewer),
+        subject="the stack",
+    )
+    return Problem(failure.status, failure=failure)
 
 
 def compose_notice(status: ComposeStatus) -> ComposeNotice | None:
@@ -305,7 +285,7 @@ def compose_notice(status: ComposeStatus) -> ComposeNotice | None:
 
 
 def compose_for(stacks: StackServices) -> ComposeNotice | None:
-    return compose_notice(stacks.queries.compose_status())
+    return compose_notice(stacks.swarm_planner.compose_status())
 
 
 async def _refused(
@@ -334,7 +314,7 @@ async def _busy_refusal(
     operation: RefusableOperation,
 ) -> Failure | None:
     """Record and return the notice for a stack another action holds, or None when it is free."""
-    busy = await stacks.queries.busy_error(actor, environment_id, stack_name)
+    busy = await stacks.gate.busy_error(actor, environment_id, stack_name)
     if busy is None:
         return None
     return failure_of(await _refused(stacks, actor, environment_id, stack_name, operation, busy))
@@ -391,7 +371,7 @@ async def list_response(
     failure: str | None = None
     status_code = refusal.status if refusal else 200
     try:
-        page = await stacks.queries.page(
+        page = await stacks.lists.page(
             actor,
             environment_id,
             limit=limit,
@@ -403,7 +383,7 @@ async def list_response(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         rows = page.items
@@ -588,7 +568,7 @@ async def new_stack(
     environment_id: PathId,
 ) -> Response:
     """Show the create form, blank or filled from a template; create access is needed."""
-    await stacks.queries.create_context(actor, environment_id)
+    await stacks.details.create_context(actor, environment_id)
     state = FormState(rows=padded([]), file_rows=padded_files([]))
     entry = bound_entry(request)
     if (filled := custom_state(request, "compose")) is not None:
@@ -617,7 +597,7 @@ async def _check(
 ) -> tuple[ValidationReport | None, Problem | None]:
     """Validate the posted file, variables and companion files; return the report or the problem."""
     try:
-        report = await stacks.queries.validate(
+        report = await stacks.candidates.validate(
             actor,
             environment_id,
             name=name,
@@ -670,7 +650,7 @@ async def validate_new(
     environment_id: PathId,
 ) -> Response:
     """Check a new stack's file and variables; nothing is stored or run."""
-    await stacks.queries.create_context(actor, environment_id)
+    await stacks.details.create_context(actor, environment_id)
     form = await read_stack_form(request)
     report, problem = await _check(stacks, actor, environment_id, form, name=form.get("name"))
     offers = await offers_for_report(stacks, actor, environment_id, form, report)
@@ -731,7 +711,7 @@ async def create_stack(
     environment_id: PathId,
 ) -> Response:
     """Check the stack again, create it and start its first deployment as a job."""
-    await stacks.queries.create_context(actor, environment_id)
+    await stacks.details.create_context(actor, environment_id)
     form = await read_stack_form(request)
     if form.adding_rows():
         return await _new_page(
@@ -800,7 +780,7 @@ async def _detail_response(
         raise ResourceNotFound("not found")
     try:
         detail = presented(
-            await stacks.queries.detail(
+            await stacks.details.detail(
                 actor, environment_id, stack_name, open_masks=tab == "variables"
             )
         )
@@ -809,7 +789,7 @@ async def _detail_response(
         if tab == "access":
             if not detail.can_manage:
                 raise PermissionDenied("administrator role required")
-            panel = await stacks.queries.access_panel(actor, environment_id, stack_name)
+            panel = await stacks.details.access_panel(actor, environment_id, stack_name)
         elif tab == LOGS_TAB:
             logs = await logs_tab_context(
                 request,
@@ -821,7 +801,7 @@ async def _detail_response(
                 detail_path(request, environment_id, detail.row.name),
             )
             status_code = logs_status(logs, status_code)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Stack",
@@ -843,7 +823,7 @@ async def _detail_response(
     additions: dict[str, Any] = {
         "tab_keys": visible,
         "automation": (
-            await jobs.rules.for_object(
+            await jobs.panels.for_object(
                 actor,
                 environment_id,
                 name=detail.row.name,
@@ -852,7 +832,7 @@ async def _detail_response(
                 kind="stack",
                 key=detail.row.name,
             )
-            if jobs is not None and (tab == "automation" or not is_htmx_request(request))
+            if jobs is not None and tab == "automation"
             else None
         ),
         "activity_log": await build_tab_activity_panel(
@@ -958,7 +938,7 @@ async def edit_form(
     environment_id: PathId,
 ) -> Response:
     """Show the file and variables of a stack for editing; write access is needed."""
-    edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
+    edit = await stacks.details.edit_context(actor, environment_id, stack_name)
     state = FormState(
         name=edit.row.name,
         compose_text=edit.compose_file,
@@ -974,7 +954,7 @@ async def edit_form(
         state,
         file_digest=edit.compose_file_digest,
         inputs_digest=edit.inputs_digest,
-        git=await stacks.queries.git_source(actor, environment_id, stack_name),
+        git=await stacks.details.git_source(actor, environment_id, stack_name),
     )
 
 
@@ -989,9 +969,9 @@ async def validate_existing(
     environment_id: PathId,
 ) -> Response:
     """Check a changed file and variable set of an existing stack; nothing is stored or run."""
-    edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
+    edit = await stacks.details.edit_context(actor, environment_id, stack_name)
     form = await read_stack_form(request)
-    git = await stacks.queries.git_source(actor, environment_id, stack_name)
+    git = await stacks.details.git_source(actor, environment_id, stack_name)
     if git is not None:
         form.scalars["compose_file"] = edit.compose_file
     report, problem = await _check(
@@ -1032,9 +1012,9 @@ async def save_stack(
     environment_id: PathId,
 ) -> Response:
     """Save the file and variables without deploying; optionally go on to the redeploy review."""
-    edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
+    edit = await stacks.details.edit_context(actor, environment_id, stack_name)
     form = await read_stack_form(request)
-    git = await stacks.queries.git_source(actor, environment_id, stack_name)
+    git = await stacks.details.git_source(actor, environment_id, stack_name)
     if git is not None:
         form.scalars["compose_file"] = edit.compose_file
     stored = rows_from_stored(edit.variables)
@@ -1132,7 +1112,7 @@ async def _redeploy_offers(
     confirmation: RedeployConfirmation,
 ) -> tuple[OfferChoice, ...]:
     """Build the credential pickers for the images the stored file names outright and the bases."""
-    declared = await stacks.queries.declared_images(actor, environment_id, stack_name)
+    declared = await stacks.details.declared_images(actor, environment_id, stack_name)
     bases = [base for build in confirmation.builds if not build.reuse for base in build.bases]
     offers, _ = await offers_for(
         stacks,
@@ -1163,10 +1143,10 @@ async def redeploy_confirm(
     the file defines.
     """
     try:
-        confirmation = await stacks.queries.redeploy_confirmation(
+        confirmation = await stacks.confirmations.redeploy_confirmation(
             actor, environment_id, stack_name, check_collisions=True
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Redeploy stack",
@@ -1213,8 +1193,10 @@ async def redeploy_run(
     if orphans:
         review = f"{review}?{query_of('orphans', ORPHANS_PAGE)}"
     try:
-        confirmation = await stacks.queries.redeploy_confirmation(actor, environment_id, stack_name)
-    except UNAVAILABLE as unavailable:
+        confirmation = await stacks.confirmations.redeploy_confirmation(
+            actor, environment_id, stack_name
+        )
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Redeploy stack", unavailable, detail_href, "Back to the stack", region=None
         )
@@ -1264,14 +1246,14 @@ async def redeploy_run(
             environment_name=confirmation.environment_name,
             region=None,
         )
-    edit = await stacks.queries.edit_context(actor, environment_id, stack_name)
+    edit = await stacks.details.edit_context(actor, environment_id, stack_name)
     try:
         choices = form.choices()
     except ValidationFailed as invalid:
         problem = problem_of(invalid, stacks, actor)
     else:
         try:
-            await stacks.queries.validate(
+            await stacks.candidates.validate(
                 actor,
                 environment_id,
                 name=stack_name,
@@ -1343,7 +1325,7 @@ async def _start_lifecycle(
     stack_name: str,
     kind: Literal["start", "stop"],
 ) -> Response:
-    await stacks.queries.require_stack(actor, environment_id, stack_name, "write")
+    await stacks.gate.require_stack(actor, environment_id, stack_name, "write")
     detail_href = detail_path(request, environment_id, stack_name)
     busy = await _busy_refusal(stacks, actor, environment_id, stack_name, kind)
     if busy is not None:
@@ -1434,7 +1416,7 @@ async def remove_confirm(
     with_orphans = orphans == ORPHANS_PAGE
     detail_href = detail_path(request, environment_id, stack_name)
     try:
-        confirmation = await stacks.queries.remove_confirmation(
+        confirmation = await stacks.confirmations.remove_confirmation(
             actor, environment_id, stack_name, volumes=with_volumes
         )
     except STACK_ERRORS as error:
@@ -1514,7 +1496,7 @@ async def remove_run(
     if orphans and form.get("confirm_force") != CONFIRMED:
         return refuse(Failure(400, "", ""))
     try:
-        confirmation = await stacks.queries.remove_confirmation(
+        confirmation = await stacks.confirmations.remove_confirmation(
             actor, environment_id, stack_name, volumes=False
         )
     except STACK_ERRORS as error:
@@ -1570,7 +1552,7 @@ async def forget_confirm(
     environment_id: PathId,
 ) -> Response:
     """Say what forgetting leaves on the host; administrators only."""
-    confirmation = await stacks.queries.forget_confirmation(actor, environment_id, stack_name)
+    confirmation = await stacks.confirmations.forget_confirmation(actor, environment_id, stack_name)
     return page_response(
         request,
         "stacks/forget_confirm.html",
@@ -1643,8 +1625,8 @@ async def _adopt_page(
 ) -> Response:
     environment = (await environments.environments.get(actor, environment_id)).summary
     try:
-        found = await stacks.queries.adopt_context(actor, environment_id, project)
-    except UNAVAILABLE as unavailable:
+        found = await stacks.lists.adopt_context(actor, environment_id, project)
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     return page_response(
         request,
@@ -1706,8 +1688,8 @@ async def validate_adopt(
 ) -> Response:
     """Check the file for adopting an unmanaged project; nothing is stored or run."""
     try:
-        await stacks.queries.adopt_context(actor, environment_id, project)
-    except UNAVAILABLE as unavailable:
+        await stacks.lists.adopt_context(actor, environment_id, project)
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     form = await read_stack_form(request)
     report, problem = await _check(
@@ -1754,8 +1736,8 @@ async def adopt_run(
 ) -> Response:
     """Adopt the project, and redeploy it as a job when asked."""
     try:
-        await stacks.queries.adopt_context(actor, environment_id, project)
-    except UNAVAILABLE as unavailable:
+        await stacks.lists.adopt_context(actor, environment_id, project)
+    except HOST_FAILURES as unavailable:
         return _adopt_unavailable(request, unavailable, environment_id)
     form = await read_stack_form(request)
     if form.adding_rows():
@@ -1832,10 +1814,10 @@ async def save_access(
 ) -> Response:
     """Create or replace the resource control over one stack; administrators only."""
     try:
-        panel = await stacks.queries.access_panel(actor, environment_id, stack_name)
-    except UNAVAILABLE as unavailable:
+        panel = await stacks.details.access_panel(actor, environment_id, stack_name)
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
-    refusal = await apply_access(actor, access.controls, stacks.queries, panel, data)
+    refusal = await apply_access(actor, access.controls, stacks.details, panel, data)
     if refusal is not None:
         return await _detail_response(
             request,
@@ -1871,8 +1853,8 @@ async def delete_access(
 ) -> Response:
     """Remove the resource control over one stack; administrators only."""
     try:
-        panel = await stacks.queries.access_panel(actor, environment_id, stack_name)
-    except UNAVAILABLE as unavailable:
+        panel = await stacks.details.access_panel(actor, environment_id, stack_name)
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await remove_access(actor, access.controls, panel, expected_digest)
     if refusal is not None:

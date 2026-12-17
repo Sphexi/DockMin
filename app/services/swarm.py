@@ -4,10 +4,12 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from itertools import takewhile
 from typing import Final, Literal
 
 from app.auth.errors import (
+    Category,
     ProductError,
     ResourceNotFound,
     ValidationFailed,
@@ -104,6 +106,7 @@ MAX_MESSAGE_CHARS: Final = 512
 MAX_SERVICES_NAMED: Final = 50
 MAX_LABEL_SERVICES_NAMED: Final = 20
 SETTLE_SECONDS: Final = 120.0
+SETTLING_BOUND: Final = timedelta(minutes=5)
 AVAILABILITIES: Final = ("active", "pause", "drain")
 CHANGED_SINCE_REVIEW: Final = "This node changed since you reviewed it; nothing was changed."
 NODE_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
@@ -129,10 +132,15 @@ NODE_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
 TERMINAL_STATES: Final = frozenset(
     {"complete", "shutdown", "failed", "rejected", "remove", "orphaned"}
 )
+ENDED_UNASKED: Final = frozenset({"complete", "failed", "rejected"})
+UPDATE_RUNNING: Final = frozenset({"updating", "rollback_started"})
 
 _CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
 _HOSTNAME_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 _NO_SLOT = 2**62
+_LONG_AGO = datetime.min.replace(tzinfo=UTC)
+
+type Motion = Literal["advancing", "unproven", "stuck"]
 
 
 class SwarmListTooLarge(ObjectTooLarge):
@@ -145,6 +153,8 @@ class SwarmListTooLarge(ObjectTooLarge):
 class NodeGone(ProductError):
     """The node vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self) -> None:
         super().__init__("The node no longer exists.")
 
@@ -155,6 +165,8 @@ class NodeRefused(ProductError):
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
 
+    category = Category.REFUSED
+
     def __init__(self, engine_detail: str | None = None) -> None:
         super().__init__("Docker refused the change to this node.")
         self.engine_detail = engine_detail
@@ -162,6 +174,8 @@ class NodeRefused(ProductError):
 
 class NodeChangedSinceReview(ValidationFailed):
     """The node is no longer the one the caller reviewed; nothing was changed."""
+
+    category = Category.CONFLICT
 
     def __init__(self) -> None:
         super().__init__({"node": CHANGED_SINCE_REVIEW})
@@ -209,7 +223,11 @@ class TaskGroup:
 
 @dataclass(frozen=True, slots=True)
 class TaskTable:
-    """The tasks of a service; polling is true while any of them is still moving.
+    """The tasks of a service.
+
+    `polling` is true while a task is getting closer to its desired state, or may be and the table
+    has been watched for less than the bound. `stalled` is true when tasks have not reached their
+    desired state and the table does not poll. `watched_since` is in epoch seconds.
 
     `environment_id` and `service_id` name the service the table belongs to, so a panel that
     shows it needs nothing else.
@@ -220,6 +238,8 @@ class TaskTable:
     total: int
     truncated: bool
     polling: bool
+    stalled: bool
+    watched_since: int
     environment_id: int = 0
     service_id: str = ""
 
@@ -674,20 +694,97 @@ def task_view(
     )
 
 
+def _created(task: SwarmTask) -> datetime:
+    return parse_engine_time(task.created_at) or _LONG_AGO
+
+
+def _ended_soon(task: SwarmTask, service_changed: datetime) -> bool:
+    """Report a task of the current service version that ended by itself within the bound."""
+    created = _created(task)
+    ended = parse_engine_time(task.updated_at)
+    return (
+        _state_of(task) in ENDED_UNASKED
+        and ended is not None
+        and created >= service_changed
+        and ended - created < SETTLING_BOUND
+    )
+
+
+def _place(task: SwarmTask) -> tuple[int | None, str]:
+    return (None, task.node_id) if task.slot is None else (task.slot, "")
+
+
+def _by_place(tasks: Sequence[SwarmTask]) -> dict[tuple[int | None, str], list[SwarmTask]]:
+    """Group tasks by the slot or node they fill, last created first."""
+    places: dict[tuple[int | None, str], list[SwarmTask]] = {}
+    for task in sorted(tasks, key=lambda t: (_created(t), t.version.index), reverse=True):
+        places.setdefault(_place(task), []).append(task)
+    return places
+
+
+def _motion(
+    task: SwarmTask,
+    tasks: Sequence[SwarmTask],
+    history: Sequence[SwarmTask],
+    service: SwarmService,
+    mode: str | None,
+    now: datetime,
+) -> Motion:
+    """Judge an unsettled task from its times and from the tasks before it in its slot or node.
+
+    Only the age of the last change uses this host's clock; the rest compares times the manager
+    wrote, so it holds when the two clocks differ.
+    """
+    updated = parse_engine_time(task.updated_at)
+    if updated is not None and now - updated >= SETTLING_BOUND:
+        return "stuck"
+    newest, *earlier = history
+    created = _created(task)
+    service_changed = parse_engine_time(service.updated_at) or _LONG_AGO
+    ended = list(takewhile(lambda t: _ended_soon(t, service_changed), earlier))
+    if newest.id == task.id and ended and created - _created(ended[-1]) >= SETTLING_BOUND:
+        return "stuck"
+    if updated is None or created == _LONG_AGO or updated - now >= SETTLING_BOUND:
+        return "unproven"
+    update = service.update_status
+    if (
+        newest.id != task.id
+        or created - service_changed < SETTLING_BOUND
+        or (update is not None and update.state in UPDATE_RUNNING)
+    ):
+        return "advancing"
+    if earlier:
+        return "unproven" if _state_of(earlier[0]) in ENDED_UNASKED else "advancing"
+    return "advancing" if mode == "job" and _completed_lately(tasks, created) else "unproven"
+
+
+def _completed_lately(tasks: Sequence[SwarmTask], moment: datetime) -> bool:
+    return any(
+        _state_of(task) == "complete"
+        and moment - (parse_engine_time(task.updated_at) or _LONG_AGO) < SETTLING_BOUND
+        for task in tasks
+    )
+
+
 def build_task_table(
     tasks: Sequence[SwarmTask],
     *,
+    service: SwarmService,
+    now: datetime,
+    watched_since: datetime,
     mode: str | None,
     hostnames: Mapping[str, str],
     linkable: frozenset[str],
     environment_id: int = 0,
-    service_id: str = "",
 ) -> TaskTable:
     """Group tasks by slot (replicated) or node (global), newest first, at most 500 shown."""
     kept = sorted(tasks, key=lambda task: task.version.index, reverse=True)[:MAX_TASK_ROWS]
     groups: dict[tuple[int, str], tuple[str, list[TaskView]]] = {}
+    unsettled: list[SwarmTask] = []
     for task in kept:
         view = task_view(task, hostnames, linkable)
+        if view.settling:
+            unsettled.append(task)
         if mode == "global":
             name = view.node_hostname or "Unassigned"
             key, label = (0, name.casefold()), name
@@ -700,14 +797,20 @@ def build_task_table(
         TaskGroup(label, tuple(views))
         for _, (label, views) in sorted(groups.items(), key=lambda item: item[0])
     )
+    places = _by_place(tasks) if unsettled else {}
+    motions = {_motion(task, tasks, places[_place(task)], service, mode, now) for task in unsettled}
+    watching = timedelta(0) <= now - watched_since < SETTLING_BOUND
+    polling = "advancing" in motions or (watching and "unproven" in motions)
     return TaskTable(
         groups=built,
         shown=len(kept),
         total=len(tasks),
         truncated=len(tasks) > len(kept),
-        polling=any(view.settling for group in built for view in group.tasks),
+        polling=polling,
+        stalled=bool(unsettled) and not polling,
+        watched_since=int(watched_since.timestamp()),
         environment_id=environment_id,
-        service_id=service_id,
+        service_id=service.id,
     )
 
 

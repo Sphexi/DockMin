@@ -10,18 +10,15 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import require_administrator_or_not_found, require_user
-from app.auth.errors import ResourceNotFound, ValidationFailed
+from app.auth.errors import ProductError, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
-from app.runtime import runtime_of
 from app.services.container_import import (
     ContainerImportFailed,
     ContainerImportReview,
     ContainerPrepared,
 )
 from app.services.container_import_plan import ContainerChoices
-from app.services.host_objects import NetworkListTooLarge, VolumeListTooLarge, busy_view
 from app.services.networks import NetworkRefused
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.stack_import import (
     ArchiveAltered,
@@ -34,16 +31,8 @@ from app.services.stack_import import (
 from app.services.volume_views import VolumeRefused
 from app.web.flash import Flash
 from app.web.identifiers import PathId
-from app.web.object_pages import (
-    Failure,
-    administrator_detail,
-    busy_message,
-    page_response,
-    problem_page,
-    redirect,
-    route,
-)
-from app.web.problems import unreachable_copy
+from app.web.object_pages import failure_of, holder_at, page_response, problem_page, redirect, route
+from app.web.problems import Titles
 from app.web.restore_upload import read_archive_upload
 from app.wiring.providers.hosts import ContainerImports, Environments
 
@@ -66,20 +55,15 @@ router = APIRouter(
 )
 Administrator = Annotated[Principal, Depends(require_administrator_or_not_found)]
 
-REFUSALS: Final = (
-    StackUploadGone,
-    ContainerImportFailed,
-    ImportBlocked,
-    StackImportChanged,
-    ValidationFailed,
-    NetworkRefused,
-    VolumeRefused,
-    ObjectBusy,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-    NetworkListTooLarge,
-    VolumeListTooLarge,
-)
+TITLES: Final[Titles] = {
+    ArchiveAltered: "The archive was changed",
+    ContainerImportFailed: "The import failed",
+    ImportBlocked: "The import cannot start",
+    NetworkRefused: "Docker refused the request",
+    ObjectBusy: "An object is busy",
+    StackUploadGone: "The upload is gone",
+    VolumeRefused: "Docker refused the request",
+}
 
 
 def _upload_id(upload_id: Annotated[str, Path(max_length=64)]) -> str:
@@ -146,34 +130,13 @@ async def _read_form(request: Request) -> _Posted:
     )
 
 
-def _failure_of(error: Exception, request: Request, actor: Principal) -> Failure:
-    if isinstance(error, ArchiveAltered):
-        return Failure(409, "The archive was changed", str(error))
-    if isinstance(error, StackUploadGone):
-        return Failure(409, "The upload is gone", str(error))
-    if isinstance(error, ContainerImportFailed):
-        return Failure(502, "The import failed", str(error))
-    if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, runtime_of(request).auth.clock())
-        return Failure(409, "An object is busy", busy_message(busy, "it"))
-    if isinstance(error, NetworkRefused | VolumeRefused):
-        return Failure(
-            502, "Docker refused the request", str(error), administrator_detail(error, actor)
-        )
-    if isinstance(error, ImportBlocked):
-        return Failure(409, "The import cannot start", str(error))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    return Failure(503, *unreachable_copy(error))
-
-
 def _href(request: Request, name: str, environment_id: int, **params: Any) -> str:
     return route(request, name, environment_id=environment_id, **params)
 
 
 def _problem(
     request: Request,
-    error: Exception,
+    error: ProductError,
     actor: Principal,
     environment_id: int,
     review_href: str | None = None,
@@ -182,7 +145,7 @@ def _problem(
     return problem_page(
         request,
         heading=HEADING,
-        failure=_failure_of(error, request, actor),
+        failure=failure_of(error, actor, TITLES, holder_at(request)),
         back_href=_href(
             request,
             "environment_container_import_form" if gone else "environment_container_list",
@@ -268,7 +231,7 @@ async def _show_review(
             upload_id,
             None if posted is None else posted.choices,
         )
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return _review_page(request, review, posted, errors or {}, status_code)
 
@@ -323,7 +286,7 @@ async def upload_archive(
         return await _upload_page(
             request, environments, actor, environment_id, errors=invalid.fields, status_code=422
         )
-    except (EnvironmentUnavailable, ObjectBusy) as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return redirect(
         request,
@@ -384,7 +347,7 @@ async def run_import(
             errors={"import": text},
             status_code=409,
         )
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id, review_href)
     return _created(request, result)
 
@@ -434,7 +397,7 @@ async def unlock_import(
             errors=invalid.fields,
             status_code=status_code,
         )
-    except (StackUploadGone, EnvironmentUnavailable) as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return redirect(
         request,
@@ -458,7 +421,7 @@ async def cancel_import(
     """Discard the held upload and remove its file."""
     try:
         await imports.cancel(actor, _session_id(actor), environment_id, upload_id)
-    except EnvironmentUnavailable as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return redirect(
         request,

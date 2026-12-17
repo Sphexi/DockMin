@@ -118,6 +118,7 @@ def build_swarm_services(
             pull=credentials,
             controls_read=panels,
             poke=poke,
+            clock=clock,
         ),
         service_actions=SwarmServiceActions(
             db=db,

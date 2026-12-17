@@ -117,7 +117,7 @@ def stack_fetch(rig: Rig, actor: Principal = ADMIN) -> Fetch:
     async def fetch(
         sort: str | None, direction: str | None, size: int, cursor: str | None
     ) -> Fetched:
-        page = await rig.fresh().queries.page(
+        page = await rig.fresh().lists.page(
             actor,
             ENV_A,
             limit=size,

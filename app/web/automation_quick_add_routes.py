@@ -25,6 +25,7 @@ from app.web.automation_routes import (
 from app.web.flash import Flash
 from app.web.job_routes import html_page
 from app.web.object_pages import Failure, problem_page, query_of, redirect, route
+from app.web.problems import HOST_FAILURES
 from app.wiring.providers.hosts import (
     container_services_for,
     stack_services_for,
@@ -37,7 +38,6 @@ router = APIRouter(prefix="/automation", dependencies=[Depends(require_user)])
 
 CONFIRM_TEMPLATE: Final = "automation/quick_add_confirm.html"
 HEADING: Final = "Add to automation"
-UNAVAILABLE: Final = (EnvironmentUnavailable, ObjectTooLarge)
 NOT_ADDED: Final = "The object was not added"
 Text = Annotated[str, Form(max_length=FIELD_MAX)]
 
@@ -60,7 +60,7 @@ class ObjectReader:
                 return QuickAddObject(environment_id, kind, detail.id, detail.name, labels)
             case "stack":
                 stacks = stack_services_for(self.parts)
-                name = await stacks.queries.origin_name(actor, environment_id, key)
+                name = await stacks.gate.origin_name(actor, environment_id, key)
                 return QuickAddObject(environment_id, kind, name, name)
             case "swarm_stack":
                 swarm = swarm_services_for(self.parts)
@@ -144,14 +144,14 @@ async def confirm_quick_add(
     """Name the automation, the object and the targets before and after; nothing changes."""
     number = rule_id_of(rule_id)
     kind, key = parse_object(object_ref)
-    rule = await services.rules.get(actor, number)
+    rule = await services.access.get(actor, number)
     if rule.environment_id is None:
         raise ResourceNotFound("not found")
     back_href = _return_href(request, rule, object_ref)
     try:
         obj = await reader.read(actor, rule.environment_id, kind, key)
-        preview = await services.rules.quick_add_preview(actor, number, obj)
-    except UNAVAILABLE as unavailable:
+        preview = await services.additions.quick_add_preview(actor, number, obj)
+    except HOST_FAILURES as unavailable:
         return _refused(request, number, back_href, object_ref, unavailable)
     return html_page(
         request,
@@ -192,13 +192,13 @@ async def quick_add(
     """Add the object's name to the automation as it was reviewed; the automation stays enabled."""
     number = rule_id_of(rule_id)
     kind, key = parse_object(object_ref)
-    rule = await services.rules.get(actor, number)
+    rule = await services.access.get(actor, number)
     if rule.environment_id is None:
         raise ResourceNotFound("not found")
     back_href = _return_href(request, rule, object_ref)
     try:
         obj = await reader.read(actor, rule.environment_id, kind, key)
-        await services.rules.quick_add(
+        await services.additions.quick_add(
             actor,
             number,
             obj,
@@ -206,7 +206,7 @@ async def quick_add(
             expected_digest=expected_digest,
             expected_name=expected_name,
         )
-    except (ValidationFailed, PermissionDenied, *UNAVAILABLE) as refusal:
+    except (ValidationFailed, PermissionDenied, *HOST_FAILURES) as refusal:
         return _refused(request, number, back_href, object_ref, refusal)
     return redirect(
         request,

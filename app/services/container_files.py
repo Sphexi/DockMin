@@ -12,7 +12,13 @@ from urllib.parse import quote
 
 import anyio
 
-from app.auth.errors import SELF_PROTECTED_REASON, ProductError, ResourceNotFound, SelfProtected
+from app.auth.errors import (
+    SELF_PROTECTED_REASON,
+    Category,
+    ProductError,
+    ResourceNotFound,
+    SelfProtected,
+)
 from app.auth.principal import Principal
 from app.db.repositories.activity_event import DetailValue
 from app.docker_engine.archive import (
@@ -98,9 +104,13 @@ _CODE_OF_ARCHIVE_ERROR: Final = {
 class ContainerFileBusy(ProductError):
     """No listing or download slot is free; the message says which limit was reached."""
 
+    category = Category.LIMITED
+
 
 class ContainerFileRefused(ProductError):
     """The path cannot be listed or downloaded; `reason` is the stable code recorded on the row."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str) -> None:
         super().__init__(_REFUSALS[reason])

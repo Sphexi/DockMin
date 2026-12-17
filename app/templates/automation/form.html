@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "automation/_fields.html" import choice_select, number_param, storage_target_param with context %}
+{% from "partials/default_submit.html" import default_submit %}
 {% from "partials/error_state.html" import error_state %}
 {% from "partials/error_summary.html" import error_summary %}
 {% from "automation/_target_rows.html" import target_rows with context %}
@@ -34,7 +35,7 @@
 <form class="form create-form" method="post" action="{{ submit_href }}" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" id="field-subsystem" name="subsystem" value="{{ info.name }}">
-  <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">{{ "Save automation" if editing else "Create automation" }}</button>
+  {{ default_submit("Save automation" if editing else "Create automation") }}
   {% if environment %}
   <input type="hidden" name="environment_id" value="{{ environment.id }}">
   {% endif %}

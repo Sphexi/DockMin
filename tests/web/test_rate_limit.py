@@ -252,7 +252,10 @@ async def test_probes_static_files_and_the_icon_are_not_counted(
 ) -> None:
     paths = (HEALTH_PATH, READY_PATH, "/static/icons/favicon.svg", FAVICON_PATH)
 
-    answers = [await call(started_app, tls_scope(path=path)) for path in paths]
+    # From this version a file response does not read `call`'s early disconnect as a lost client.
+    asgi = {"spec_version": "2.4"}
+
+    answers = [await call(started_app, tls_scope(path=path, asgi=asgi)) for path in paths]
 
     assert [a.status for a in answers] == [OK, OK, OK, PERMANENT_REDIRECT]
     assert frozen_limiter.taken == 0

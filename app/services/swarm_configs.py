@@ -10,7 +10,13 @@ from typing import Any, Final, Literal, NoReturn
 
 import anyio
 
-from app.auth.errors import PermissionDenied, ProductError, ResourceNotFound, ValidationFailed
+from app.auth.errors import (
+    Category,
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
@@ -209,6 +215,8 @@ class SecretValue:
 class SwarmObjectGone(ProductError):
     """The config or secret vanished between authorisation and the Engine call."""
 
+    category = Category.GONE
+
     def __init__(self, kind: ObjectKind) -> None:
         super().__init__(f"The {kind} no longer exists.")
         self.kind = kind
@@ -216,6 +224,8 @@ class SwarmObjectGone(ProductError):
 
 class SwarmObjectInUse(ProductError):
     """Services use the config or secret; `users` names the ones the caller may see."""
+
+    category = Category.CONFLICT
 
     def __init__(
         self,
@@ -239,6 +249,8 @@ class SwarmObjectRefused(ProductError):
     engine_detail is that text, scrubbed and cut, for a page shown to an administrator.
     """
 
+    category = Category.REFUSED
+
     def __init__(self, kind: ObjectKind, engine_detail: str | None = None) -> None:
         super().__init__(f"Docker refused this {kind}.")
         self.kind = kind
@@ -248,12 +260,16 @@ class SwarmObjectRefused(ProductError):
 class SwarmObjectChangedSinceReview(ValidationFailed):
     """The object is no longer the one the caller reviewed; nothing was changed."""
 
+    category = Category.CONFLICT
+
     def __init__(self, kind: ObjectKind) -> None:
         super().__init__({kind: f"This {kind} changed since you reviewed it; nothing was changed."})
 
 
 class SwarmObjectNameInUse(ValidationFailed):
     """A config or secret with the requested name already exists."""
+
+    category = Category.CONFLICT
 
     def __init__(self, kind: ObjectKind) -> None:
         super().__init__({"name": f"A {kind} with this name already exists."})

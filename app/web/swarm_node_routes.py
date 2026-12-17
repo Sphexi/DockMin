@@ -1,20 +1,19 @@
 """Swarm node and task pages."""
 
 from collections.abc import Mapping
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser
-from app.auth.errors import SelfProtected, ValidationFailed
+from app.auth.errors import ProductError, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
 from app.services.swarm import NODE_REFUSALS, NodeDetail
 from app.web.identifiers import PathId
 from app.web.object_pages import (
     FORM_ROW,
     ROW_CAP,
-    Failure,
     Field,
     page_response,
     problem_page,
@@ -25,14 +24,14 @@ from app.web.object_pages import (
     unavailable_page,
 )
 from app.web.origins import RequestOrigin
+from app.web.problems import HOST_FAILURES, Titles
 from app.web.swarm_routes import (
-    ACTION_ERRORS,
-    UNAVAILABLE,
+    TITLES,
     NodeId,
     TaskId,
-    failure_of,
     notice_flash,
     service_detail_href,
+    swarm_failure,
     swarm_path,
     swarm_router,
     version_of,
@@ -42,7 +41,7 @@ from app.wiring.swarm import SwarmServices
 
 router = swarm_router()
 
-NODE_ACTION_ERRORS = (SelfProtected, *ACTION_ERRORS)
+NODE_TITLES: Final[Titles] = {**TITLES, SelfProtected: "This node is protected"}
 LABEL_FORM_FIELDS = frozenset({"stage", "rows", "expected_version", "expected_labels"})
 
 
@@ -53,7 +52,7 @@ async def task_detail(
     """Show one task; it is visible exactly when its service is."""
     try:
         detail = await swarm.queries.task(actor, environment_id, task_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Task",
@@ -81,7 +80,7 @@ async def list_nodes(
     """List the nodes of the cluster; administrators only."""
     try:
         nodes = await swarm.queries.nodes(actor, environment_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Nodes",
@@ -109,7 +108,7 @@ async def node_detail(
     """Show one node and the tasks placed on it; administrators only."""
     try:
         detail = await swarm.queries.node(actor, environment_id, node_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Node",
@@ -136,26 +135,21 @@ async def node_detail(
     )
 
 
-def _node_failure(error: Exception, swarm: SwarmServices, actor: Principal) -> Failure:
-    if isinstance(error, SelfProtected):
-        return Failure(409, "This node is protected", str(error))
-    return failure_of(error, swarm, actor)
-
-
 def _node_problem(
     request: Request,
     swarm: SwarmServices,
     actor: Principal,
-    error: Exception,
+    error: ProductError,
     environment_id: int,
     node_id: str,
     review_href: str | None,
     heading: str = "Change node availability",
+    titles: Titles = TITLES,
 ) -> Response:
     return problem_page(
         request,
         heading=heading,
-        failure=_node_failure(error, swarm, actor),
+        failure=swarm_failure(error, swarm, actor, titles),
         back_href=swarm_path(
             request, "node_detail", environment_id=environment_id, node_id=node_id
         ),
@@ -183,7 +177,7 @@ async def availability_confirm(
         impact = await swarm.queries.availability_impact(
             actor, environment_id, node_id, availability
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(request, swarm, actor, error, environment_id, node_id, None)
     return page_response(
         request,
@@ -225,7 +219,7 @@ async def run_availability(
             expected_version=version_of(expected_version, "node"),
             expected_availability=expected_availability,
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request,
             swarm,
@@ -264,7 +258,7 @@ async def role_confirm(
     """State what a promotion or demotion does to the managers; administrators only."""
     try:
         impact = await swarm.queries.role_impact(actor, environment_id, node_id, role)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request, swarm, actor, error, environment_id, node_id, None, "Change node role"
         )
@@ -306,7 +300,7 @@ async def run_role(
             expected_version=version_of(expected_version, "node"),
             expected_role=expected_role,
         )
-    except NODE_ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request,
             swarm,
@@ -317,6 +311,7 @@ async def run_role(
             swarm_path(request, "node_role", environment_id=environment_id, node_id=node_id)
             + f"?{query_of('role', role)}",
             "Change node role",
+            titles=NODE_TITLES,
         )
     notice = "role_unchanged" if changed.unchanged else "role_changed"
     return redirect(request, _detail_href(request, environment_id, node_id), [notice_flash(notice)])
@@ -361,7 +356,7 @@ async def labels_edit(
     """Show the label editor with the labels the node has; administrators only."""
     try:
         detail = await swarm.queries.node(actor, environment_id, node_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Node",
@@ -392,7 +387,7 @@ async def labels_submit(
         return await _apply_labels(request, swarm, actor, environment_id, node_id, values)
     try:
         detail = await swarm.queries.node(actor, environment_id, node_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Node",
@@ -407,7 +402,7 @@ async def labels_submit(
         impact = await swarm.queries.labels_impact(actor, environment_id, node_id, values)
     except ValidationFailed as invalid:
         return _labels_page(request, detail, values, invalid.fields, status_code=400)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request, swarm, actor, error, environment_id, node_id, None, "Edit node labels"
         )
@@ -446,7 +441,7 @@ async def _apply_labels(
             expected_version=version_of(values.get("expected_version", ""), "node"),
             expected_labels=values.get("expected_labels", ""),
         )
-    except NODE_ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request,
             swarm,
@@ -456,6 +451,7 @@ async def _apply_labels(
             node_id,
             swarm_path(request, "node_labels", environment_id=environment_id, node_id=node_id),
             "Edit node labels",
+            titles=NODE_TITLES,
         )
     notice = "labels_unchanged" if changed.unchanged else "labels_changed"
     return redirect(request, _detail_href(request, environment_id, node_id), [notice_flash(notice)])
@@ -472,7 +468,7 @@ async def remove_confirm(
     """Name what removing a node does, or why it cannot be removed; administrators only."""
     try:
         impact = await swarm.queries.remove_node_impact(actor, environment_id, node_id)
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request, swarm, actor, error, environment_id, node_id, None, "Remove node"
         )
@@ -512,7 +508,7 @@ async def run_remove(
             expected_version=version_of(expected_version, "node"),
             expected_hostname=expected_hostname,
         )
-    except NODE_ACTION_ERRORS as error:
+    except ProductError as error:
         return _node_problem(
             request,
             swarm,
@@ -522,6 +518,7 @@ async def run_remove(
             node_id,
             swarm_path(request, "node_remove", environment_id=environment_id, node_id=node_id),
             "Remove node",
+            titles=NODE_TITLES,
         )
     return redirect(
         request,

@@ -77,7 +77,7 @@ def build_stack_drafts(
     parts = build_stack_parts(
         db, runtime, engine, compose, registries, access, inspector, activity, self_identity
     )
-    return RepositoryStackDrafts(parts.queries, parts.planner, parts.stacks)
+    return RepositoryStackDrafts(parts.gate, parts.planner, parts.stacks)
 
 
 def build_template_reader(db: Session) -> TemplateReader:

@@ -155,7 +155,7 @@ def build_importer(
         database=rig.database,
         authoriser=access.authoriser,
         inspector=inspector,
-        queries=services.queries,
+        candidates=services.candidates,
         planner=services.swarm_planner,
         compose=services.actions,
         swarm=services.swarm_actions,

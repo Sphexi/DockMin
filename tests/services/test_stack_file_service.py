@@ -40,7 +40,7 @@ async def put(rig: Rig, name: str, content: str, *, secret: bool = False) -> Non
 
 
 async def inputs_digest(rig: Rig) -> str:
-    row = await rig.fresh().queries.require_stack(ADMIN, ENV_A, SHOP, "write")
+    row = await rig.fresh().gate.require_stack(ADMIN, ENV_A, SHOP, "write")
     return row.inputs_digest or ""
 
 
@@ -61,7 +61,7 @@ async def test_writing_a_file_returns_its_view_and_moves_only_the_inputs_digest(
     stack_rig: Rig,
 ) -> None:
     await seed_stack_row(stack_rig, ENV_A, SHOP, SIMPLE)
-    before = await stack_rig.fresh().queries.require_stack(ADMIN, ENV_A, SHOP, "write")
+    before = await stack_rig.fresh().gate.require_stack(ADMIN, ENV_A, SHOP, "write")
 
     plain = await stack_rig.fresh().actions.write_file(
         ADMIN, ENV_A, SHOP, PLAIN_NAME, content=PLAIN_BODY, secret=False
@@ -75,7 +75,7 @@ async def test_writing_a_file_returns_its_view_and_moves_only_the_inputs_digest(
         secret=True,
         expected_inputs_digest=await inputs_digest(stack_rig),
     )
-    after = await stack_rig.fresh().queries.require_stack(ADMIN, ENV_A, SHOP, "write")
+    after = await stack_rig.fresh().gate.require_stack(ADMIN, ENV_A, SHOP, "write")
 
     assert (plain.name, plain.secret, plain.size, plain.content) == (
         PLAIN_NAME,
@@ -128,7 +128,7 @@ async def test_a_write_bound_to_a_stale_digest_is_refused_and_one_bound_to_none_
         ("success", None),
         ("failure", "changed_since_review"),
     ]
-    files = await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)
+    files = await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)
     assert [f.name for f in files.files] == [PLAIN_NAME]
 
 
@@ -153,7 +153,7 @@ async def test_a_write_the_stack_cannot_take_leaves_nothing_stored_and_no_workin
 
     assert refused.value.reason == "invalid_compose"
     assert list(bad_name.value.fields) == ["name"] and list(bad_content.value.fields) == ["content"]
-    assert (await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)).files == ()
+    assert (await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)).files == ()
     assert tree(stack_rig.data_dir) == before
 
 
@@ -188,7 +188,7 @@ async def test_a_stack_whose_files_fill_128_kib_refuses_one_more_byte(stack_rig:
 
     assert total.value.reason == "too_large" and list(total.value.fields) == ["files"]
     names = [
-        f.name for f in (await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)).files
+        f.name for f in (await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)).files
     ]
     assert names == ["a.env", "b.env"]
 
@@ -208,7 +208,7 @@ async def test_a_file_a_document_names_cannot_be_removed_and_the_refusal_is_reco
     }
     [row] = await event_rows(stack_rig.db, "stack_updated")
     assert (row["result"], row["detail"]["reason"]) == ("failure", "file_in_use")
-    files = await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)
+    files = await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)
     assert [f.name for f in files.files] == [PLAIN_NAME]
 
 
@@ -226,7 +226,7 @@ async def test_an_unreferenced_file_is_removed_and_removing_it_again_is_not_foun
     assert await inputs_digest(stack_rig) != before
     rows = await event_rows(stack_rig.db, "stack_updated")
     assert [(r["result"], r["detail"]["file_removed"]) for r in rows] == [("success", "spare.env")]
-    files = await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)
+    files = await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)
     assert files.files == ()
 
 
@@ -240,9 +240,9 @@ async def test_the_files_panel_shows_each_file_with_where_it_is_named_and_withho
     await put(stack_rig, "spare.env", "A=1\n")
     await share_read(stack_rig)
 
-    admin = await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)
-    reader = await stack_rig.fresh().queries.files_panel(STANDARD, ENV_A, SHOP)
-    detail = await stack_rig.fresh().queries.detail(STANDARD, ENV_A, SHOP)
+    admin = await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)
+    reader = await stack_rig.fresh().details.files_panel(STANDARD, ENV_A, SHOP)
+    detail = await stack_rig.fresh().details.detail(STANDARD, ENV_A, SHOP)
 
     by_name = {view.name: view for view in reader.files}
     assert [view.name for view in reader.files] == [PLAIN_NAME, SECRET_NAME, INCLUDED, "spare.env"]
@@ -265,13 +265,13 @@ async def test_the_add_edit_and_remove_pages_start_from_the_stored_file_for_a_wr
     await put(stack_rig, PLAIN_NAME, PLAIN_BODY)
     await put(stack_rig, SECRET_NAME, SECRET_BODY, secret=True)
     await share_read(stack_rig)
-    queries = stack_rig.fresh().queries
+    stacks = stack_rig.fresh()
 
-    add = await queries.file_form(ADMIN, ENV_A, SHOP, None)
-    edit = await queries.file_form(ADMIN, ENV_A, SHOP, PLAIN_NAME)
-    secret_edit = await queries.file_form(ADMIN, ENV_A, SHOP, SECRET_NAME)
-    in_use = await queries.file_remove_confirmation(ADMIN, ENV_A, SHOP, PLAIN_NAME)
-    free = await queries.file_remove_confirmation(ADMIN, ENV_A, SHOP, SECRET_NAME)
+    add = await stacks.details.file_form(ADMIN, ENV_A, SHOP, None)
+    edit = await stacks.details.file_form(ADMIN, ENV_A, SHOP, PLAIN_NAME)
+    secret_edit = await stacks.details.file_form(ADMIN, ENV_A, SHOP, SECRET_NAME)
+    in_use = await stacks.details.file_remove_confirmation(ADMIN, ENV_A, SHOP, PLAIN_NAME)
+    free = await stacks.details.file_remove_confirmation(ADMIN, ENV_A, SHOP, SECRET_NAME)
 
     assert add.file is None and add.inputs_digest == await inputs_digest(stack_rig)
     assert edit.file is not None and edit.file.content == PLAIN_BODY
@@ -282,9 +282,9 @@ async def test_the_add_edit_and_remove_pages_start_from_the_stored_file_for_a_wr
     assert (in_use.stack, in_use.environment_id) == (SHOP, ENV_A)
     for name in (None, PLAIN_NAME):
         with pytest.raises(PermissionDenied):
-            await queries.file_form(STANDARD, ENV_A, SHOP, name)
+            await stacks.details.file_form(STANDARD, ENV_A, SHOP, name)
     with pytest.raises(PermissionDenied):
-        await queries.file_remove_confirmation(STANDARD, ENV_A, SHOP, PLAIN_NAME)
+        await stacks.details.file_remove_confirmation(STANDARD, ENV_A, SHOP, PLAIN_NAME)
 
 
 @pytest.mark.parametrize("name", ["missing.env", ".env", "-x", "a b", "a/b", "x" * 129])
@@ -293,12 +293,12 @@ async def test_a_name_that_is_not_a_stored_file_is_not_found_on_every_file_query
 ) -> None:
     await seed_stack_row(stack_rig, ENV_A, SHOP, SIMPLE)
     await put(stack_rig, PLAIN_NAME, PLAIN_BODY)
-    queries = stack_rig.fresh().queries
+    services = stack_rig.fresh()
 
     with pytest.raises(ResourceNotFound):
-        await queries.file_form(ADMIN, ENV_A, SHOP, name)
+        await services.details.file_form(ADMIN, ENV_A, SHOP, name)
     with pytest.raises(ResourceNotFound):
-        await queries.file_remove_confirmation(ADMIN, ENV_A, SHOP, name)
+        await services.details.file_remove_confirmation(ADMIN, ENV_A, SHOP, name)
     with pytest.raises(ResourceNotFound):
         await stack_rig.fresh().actions.remove_file(ADMIN, ENV_A, SHOP, name)
 
@@ -310,7 +310,7 @@ async def test_a_stack_nobody_shared_has_no_files_panel_for_a_standard_user(
     await put(stack_rig, PLAIN_NAME, PLAIN_BODY)
 
     with pytest.raises(ResourceNotFound):
-        await stack_rig.fresh().queries.files_panel(STANDARD, ENV_A, SHOP)
+        await stack_rig.fresh().details.files_panel(STANDARD, ENV_A, SHOP)
     with pytest.raises(ResourceNotFound):
         await stack_rig.fresh().actions.write_file(
             STANDARD, ENV_A, SHOP, "x.env", content="A=1\n", secret=False
@@ -351,7 +351,7 @@ async def test_a_standard_user_writes_files_only_when_every_container_is_theirs_
 
     assert own.name == PLAIN_NAME and restricted.value.reason == "restricted"
     assert [
-        f.name for f in (await stack_rig.fresh().queries.files_panel(ADMIN, ENV_A, SHOP)).files
+        f.name for f in (await stack_rig.fresh().details.files_panel(ADMIN, ENV_A, SHOP)).files
     ] == [PLAIN_NAME]
     rows = await event_rows(stack_rig.db, "stack_updated")
     assert [(r["result"], r["detail"].get("reason")) for r in rows] == [

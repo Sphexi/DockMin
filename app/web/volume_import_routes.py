@@ -8,13 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import require_administrator_or_not_found, require_user
-from app.auth.errors import ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import ProductError, ResourceNotFound, SelfProtected, ValidationFailed
 from app.auth.principal import Principal
-from app.runtime import runtime_of
-from app.services.containers import ContainerListTooLarge
 from app.services.environments import EnvironmentSummary
-from app.services.host_objects import VolumeListTooLarge, busy_view
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.volume_import import (
     ImportReview,
@@ -31,9 +27,8 @@ from app.web.identifiers import PathId
 from app.web.object_pages import (
     ROW_CAP,
     DigestField,
-    Failure,
-    administrator_detail,
-    busy_message,
+    failure_of,
+    holder_at,
     page_response,
     problem_page,
     read_form,
@@ -41,7 +36,7 @@ from app.web.object_pages import (
     route,
     row_count,
 )
-from app.web.problems import unreachable_copy
+from app.web.problems import Titles
 from app.web.restore_upload import read_archive_upload
 from app.wiring.providers.hosts import Environments, VolumeImports
 
@@ -61,19 +56,14 @@ CANCELLED: Final = "The upload was discarded. Nothing was changed."
 RUNNING: Final = "The upload is being imported and was not discarded."
 Administrator = Annotated[Principal, Depends(require_administrator_or_not_found)]
 
-REFUSALS: Final = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    ImportUploadGone,
-    VolumeImportRefused,
-    VolumeImportFailed,
-    VolumeRefused,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-    VolumeListTooLarge,
-    ContainerListTooLarge,
-)
+TITLES: Final[Titles] = {
+    ImportUploadGone: "The upload is gone",
+    ObjectBusy: "This volume is busy",
+    SelfProtected: "Protected",
+    VolumeImportFailed: "The import failed",
+    VolumeImportRefused: "The volume cannot be imported",
+    VolumeRefused: "Docker refused this configuration",
+}
 
 
 def _upload_id(upload_id: Annotated[str, Path(max_length=64)]) -> str:
@@ -91,27 +81,6 @@ def _session_id(actor: Principal) -> int:
     return actor.session_id
 
 
-def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
-    if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, runtime_of(request).auth.clock())
-        return Failure(409, "This volume is busy", busy_message(busy, "it"))
-    if isinstance(error, SelfProtected):
-        return Failure(409, "Protected", str(error))
-    if isinstance(error, ImportUploadGone):
-        return Failure(409, "The upload is gone", str(error))
-    if isinstance(error, VolumeImportRefused):
-        return Failure(409, "The volume cannot be imported", str(error))
-    if isinstance(error, VolumeImportFailed):
-        return Failure(502, "The import failed", str(error))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, VolumeRefused):
-        return Failure(
-            502, "Docker refused this configuration", str(error), administrator_detail(error, actor)
-        )
-    return Failure(503, *unreachable_copy(error))
-
-
 def _import_href(request: Request, environment_id: int) -> str:
     return route(request, "environment_volume_import_form", environment_id=environment_id)
 
@@ -122,7 +91,7 @@ def _list_href(request: Request, environment_id: int) -> str:
 
 def _problem(
     request: Request,
-    error: Exception,
+    error: ProductError,
     actor: Principal,
     environment_id: int,
     review_href: str | None = None,
@@ -131,7 +100,7 @@ def _problem(
     return problem_page(
         request,
         heading=HEADING,
-        failure=_failure_of(request, error, actor),
+        failure=failure_of(error, actor, TITLES, holder_at(request)),
         back_href=_import_href(request, environment_id)
         if gone
         else _list_href(request, environment_id),
@@ -204,7 +173,7 @@ async def upload_archive(
         return await _upload_page(
             request, environments, actor, environment_id, errors=invalid.fields, status_code=422
         )
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return redirect(
         request,
@@ -271,7 +240,7 @@ async def review_import(
     """Name everything the import creates and everything it drops; nothing is changed."""
     try:
         review = await imports.review(actor, _session_id(actor), environment_id, upload_id)
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return _review_page(request, review, _defaults(review), {})
 
@@ -312,7 +281,7 @@ async def run_import(
         return await _review_again(
             request, imports, actor, environment_id, upload_id, values, invalid.fields, status
         )
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(
             request,
             error,
@@ -345,7 +314,7 @@ async def _review_again(
 ) -> Response:
     try:
         review = await imports.review(actor, _session_id(actor), environment_id, upload_id)
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     return _review_page(request, review, values, errors, status_code=status_code, adding=adding)
 
@@ -385,7 +354,7 @@ async def cancel_import(
     """Discard the held upload and remove its file."""
     try:
         discarded = await imports.cancel(actor, _session_id(actor), environment_id, upload_id)
-    except REFUSALS as error:
+    except ProductError as error:
         return _problem(request, error, actor, environment_id)
     if not discarded:
         return redirect(

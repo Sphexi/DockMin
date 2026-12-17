@@ -398,10 +398,10 @@ async def test_a_file_written_in_the_second_of_the_deploy_marks_the_stack_change
     )
 
     async def changed() -> bool:
-        return (await rig.fresh().queries.detail(ADMIN, ENV_A, SHOP)).row.changed_since_deploy
+        return (await rig.fresh().details.detail(ADMIN, ENV_A, SHOP)).row.changed_since_deploy
 
     async def write(content: str, *, as_secret: bool = False) -> None:
-        stored = await rig.fresh().queries.require_stack(ADMIN, ENV_A, SHOP, "write")
+        stored = await rig.fresh().gate.require_stack(ADMIN, ENV_A, SHOP, "write")
         await rig.fresh().actions.write_file(
             ADMIN,
             ENV_A,
@@ -438,7 +438,7 @@ async def test_a_redeploy_reviewed_before_a_file_changed_is_refused_and_nothing_
         compose_text=PLAIN_ENV_STACK.format(record=record),
         files=(plain("p.env", OLD_VALUE),),
     )
-    review = await rig.fresh().queries.redeploy_confirmation(ADMIN, ENV_A, SHOP)
+    review = await rig.fresh().confirmations.redeploy_confirmation(ADMIN, ENV_A, SHOP)
     await rig.fresh().actions.write_file(
         ADMIN,
         ENV_A,

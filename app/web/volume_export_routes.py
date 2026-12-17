@@ -11,18 +11,22 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.auth.dependencies import require_administrator_or_not_found, require_user
-from app.auth.errors import SelfProtected, ValidationFailed
+from app.auth.errors import ProductError, SelfProtected
 from app.auth.principal import Principal
 from app.runtime import runtime_of
-from app.services.containers import ContainerListTooLarge
-from app.services.host_objects import VolumeListTooLarge, busy_view
-from app.services.object_inspector import EnvironmentUnavailable, ObjectTooLarge
 from app.services.object_locks import ObjectBusy
 from app.services.volume_export import VolumeExportBusy, VolumeExportRefused, VolumeExportStream
-from app.services.volume_views import VolumeChangedSinceReview, VolumeGone
 from app.web.identifiers import PathId
-from app.web.object_pages import Failure, Field, busy_message, page_response, problem_page, route
-from app.web.problems import unreachable_copy
+from app.web.object_pages import (
+    Failure,
+    Field,
+    failure_of,
+    holder_at,
+    page_response,
+    problem_page,
+    route,
+)
+from app.web.problems import Titles
 from app.web.volume_routes import VolumeName
 from app.wiring.providers.hosts import VolumeExports
 from app.wiring.volumes import open_volume_export_service
@@ -37,40 +41,17 @@ RETRY_SECONDS: Final = "5"
 HEADING: Final = "Export volume"
 Administrator = Annotated[Principal, Depends(require_administrator_or_not_found)]
 
-REFUSALS: Final = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    VolumeGone,
-    VolumeExportRefused,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-    VolumeListTooLarge,
-    ContainerListTooLarge,
-)
+TITLES: Final[Titles] = {
+    ObjectBusy: "This volume is busy",
+    SelfProtected: "Protected",
+    VolumeExportRefused: "The volume cannot be exported",
+}
 
 
 def _detail_path(request: Request, environment_id: int, volume_name: str) -> str:
     return route(
         request, "environment_volume_detail", environment_id=environment_id, volume_name=volume_name
     )
-
-
-def _failure_of(request: Request, error: Exception, actor: Principal) -> Failure:
-    if isinstance(error, ObjectBusy):
-        busy = busy_view(error, actor, runtime_of(request).auth.clock())
-        return Failure(409, "This volume is busy", busy_message(busy, "it"))
-    if isinstance(error, SelfProtected):
-        return Failure(409, "Protected", str(error))
-    if isinstance(error, VolumeChangedSinceReview):
-        return Failure(409, "The volume changed", "; ".join(error.fields.values()))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, VolumeGone):
-        return Failure(404, "The volume no longer exists", str(error))
-    if isinstance(error, VolumeExportRefused):
-        return Failure(409, "The volume cannot be exported", str(error))
-    return Failure(503, *unreachable_copy(error))
 
 
 @router.get(
@@ -89,11 +70,11 @@ async def export_confirm(
     detail_href = _detail_path(request, environment_id, volume_name)
     try:
         confirmation = await exports.confirmation(actor, environment_id, volume_name)
-    except REFUSALS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading=HEADING,
-            failure=_failure_of(request, error, actor),
+            failure=failure_of(error, actor, TITLES, holder_at(request)),
             back_href=detail_href,
             back_label="Back to the volume",
             region=None,
@@ -187,12 +168,12 @@ async def run_export(
         )
         refused.headers["Retry-After"] = RETRY_SECONDS
         return refused
-    except REFUSALS as error:
+    except ProductError as error:
         await stack.aclose()
         return problem_page(
             request,
             heading=HEADING,
-            failure=_failure_of(request, error, actor),
+            failure=failure_of(error, actor, TITLES, holder_at(request)),
             back_href=detail_href,
             back_label="Back to the volume",
             review_href=route(

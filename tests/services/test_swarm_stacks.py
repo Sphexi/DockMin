@@ -387,14 +387,14 @@ async def test_managed_names_list_both_kinds_by_kind_and_text_without_touching_t
     rig = swarm_stack_rig
     await seed_swarm_stack(rig)
     await seed_stack_row(rig, ENV_A, "blog", "services:\n  web:\n    image: nginx:1\n")
-    queries = rig.fresh().queries
+    stacks = rig.fresh()
     before = len(rig.host.requests)
 
-    everything = await queries.managed_names(ADMIN, ENV_A)
-    swarm_only = await queries.managed_names(ADMIN, ENV_A, kind="swarm")
-    compose_only = await queries.managed_names(ADMIN, ENV_A, kind="compose")
-    found = await queries.managed_names(ADMIN, ENV_A, q=NAME[:2].upper())
-    standard = await queries.managed_names(STANDARD, ENV_A)
+    everything = await stacks.lists.managed_names(ADMIN, ENV_A)
+    swarm_only = await stacks.lists.managed_names(ADMIN, ENV_A, kind="swarm")
+    compose_only = await stacks.lists.managed_names(ADMIN, ENV_A, kind="compose")
+    found = await stacks.lists.managed_names(ADMIN, ENV_A, q=NAME[:2].upper())
+    standard = await stacks.lists.managed_names(STANDARD, ENV_A)
 
     assert sorted((s.name, s.kind) for s in everything) == [("Shop", "swarm"), ("blog", "compose")]
     assert [(s.name, s.kind) for s in swarm_only] == [(NAME, "swarm")]

@@ -7,29 +7,20 @@ from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.auth.dependencies import CurrentUser, require_user
-from app.auth.errors import PermissionDenied, ResourceNotFound, SelfProtected, ValidationFailed
+from app.auth.errors import (
+    PermissionDenied,
+    ProductError,
+    ResourceNotFound,
+    SelfProtected,
+    ValidationFailed,
+)
 from app.auth.principal import Principal
 from app.db.repositories.pagination import MAX_PAGE_SIZE
 from app.services.access import is_canonical_id
-from app.services.container_actions import (
-    MAX_BATCH,
-    ContainerGone,
-    ContainerStateConflict,
-    EngineRefused,
-)
-from app.services.containers import ContainerListTooLarge
+from app.services.container_actions import MAX_BATCH, ContainerGone, ContainerStateConflict
 from app.services.environments import EnvironmentSummary
-from app.services.host_objects import (
-    DEFAULT_PAGE_SIZE,
-    MAX_PRUNE,
-    USAGE_FILTERS,
-    VolumeListTooLarge,
-)
-from app.services.object_inspector import (
-    VOLUME_OR_NETWORK_NAME,
-    EnvironmentUnavailable,
-    ObjectTooLarge,
-)
+from app.services.host_objects import DEFAULT_PAGE_SIZE, MAX_PRUNE, USAGE_FILTERS
+from app.services.object_inspector import VOLUME_OR_NETWORK_NAME
 from app.services.object_locks import ObjectBusy
 from app.services.volume_backfill import BackfillChanged
 from app.services.volume_views import (
@@ -37,9 +28,7 @@ from app.services.volume_views import (
     ForceRefused,
     PruneMode,
     VolumeBatchTarget,
-    VolumeChangedSinceReview,
     VolumeFilters,
-    VolumeGone,
     VolumeInUse,
     VolumeNameInUse,
     VolumePruneTarget,
@@ -67,6 +56,7 @@ from app.web.object_pages import (
     bind_digest,
     blank_to_none,
     busy_message,
+    failure_of,
     fragment_response,
     page_response,
     problem_page,
@@ -81,7 +71,7 @@ from app.web.object_pages import (
 )
 from app.web.origins import RequestOrigin
 from app.web.pagination import Column, PageView
-from app.web.problems import unreachable_copy
+from app.web.problems import HOST_FAILURES, Titles, unreachable_copy
 from app.web.results import show_result
 from app.web.sorting import DirectionParam, SortParam, view_sort
 from app.web.stack_links import stack_links
@@ -136,56 +126,15 @@ def _canonical_volume_name(volume_name: Annotated[str, Path(max_length=NAME_MAX)
 VolumeName = Annotated[str, Depends(_canonical_volume_name)]
 
 
-def _failure_of(error: Exception, volumes: VolumeServices, actor: Principal) -> Failure:
-    """Map an error a volume action can raise to the notice the caller is shown."""
-    if isinstance(error, ObjectBusy):
-        busy = volumes.actions.describe_busy(error, actor)
-        return Failure(409, "This volume is busy", busy_message(busy, "it"))
-    if isinstance(error, SelfProtected):
-        return Failure(409, "Protected", str(error))
-    if isinstance(error, VolumeChangedSinceReview | VolumeNameInUse):
-        return Failure(409, "The volume changed", "; ".join(error.fields.values()))
-    if isinstance(error, ValidationFailed):
-        return Failure(400, "Check the request", "; ".join(error.fields.values()))
-    if isinstance(error, VolumeInUse):
-        return Failure(409, "The volume is in use", str(error))
-    if isinstance(error, ForceRefused):
-        return Failure(409, "The removal cannot go ahead", str(error))
-    if isinstance(error, ContainerStateConflict):
-        return Failure(409, "A container cannot do that now", str(error))
-    if isinstance(error, VolumeGone):
-        return Failure(404, "The volume no longer exists", str(error))
-    if isinstance(error, ContainerGone):
-        return Failure(404, "A container no longer exists", str(error))
-    if isinstance(error, VolumeRefused | EngineRefused):
-        return Failure(
-            502, "Docker refused the action", str(error), administrator_detail(error, actor)
-        )
-    return Failure(503, *unreachable_copy(error))
-
-
-ACTION_ERRORS: Final = (
-    SelfProtected,
-    ObjectBusy,
-    ValidationFailed,
-    VolumeInUse,
-    ForceRefused,
-    ContainerStateConflict,
-    VolumeGone,
-    ContainerGone,
-    VolumeRefused,
-    EngineRefused,
-    EnvironmentUnavailable,
-    VolumeListTooLarge,
-    ContainerListTooLarge,
-    ObjectTooLarge,
-)
-UNAVAILABLE: Final = (
-    EnvironmentUnavailable,
-    VolumeListTooLarge,
-    ContainerListTooLarge,
-    ObjectTooLarge,
-)
+TITLES: Final[Titles] = {
+    ContainerGone: "A container no longer exists",
+    ContainerStateConflict: "A container cannot do that now",
+    ForceRefused: "The removal cannot go ahead",
+    ObjectBusy: "This volume is busy",
+    SelfProtected: "Protected",
+    VolumeInUse: "The volume is in use",
+    VolumeNameInUse: "The volume changed",
+}
 
 
 def _list_path(request: Request, environment_id: int) -> str:
@@ -255,7 +204,7 @@ async def list_volumes(
         )
     except ValidationFailed as invalid:
         errors, status_code, refused = tuple(invalid.fields.values()), 400, invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure, status_code = str(unavailable), 503
     else:
         rows = list(result.page.items)
@@ -422,7 +371,7 @@ async def create_volume(
                 administrator_detail(refused, actor),
             ),
         )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _form_page(
             request,
             environment,
@@ -470,7 +419,7 @@ async def prune_form(
     if chosen is not None:
         try:
             plan = await volumes.queries.prune_plan(actor, environment_id, chosen)
-        except UNAVAILABLE as unavailable:
+        except HOST_FAILURES as unavailable:
             return unavailable_page(
                 request,
                 "Prune volumes",
@@ -527,11 +476,11 @@ async def run_prune(
         result = await volumes.actions.run_prune(
             actor, environment_id, chosen, _prune_targets(target or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Prune volumes",
-            failure=_failure_of(error, volumes, actor),
+            failure=failure_of(error, actor, TITLES, volumes.actions.describe_busy),
             back_href=_list_path(request, environment_id),
             back_label="Back to volumes",
             review_href=f"{prune_href}?{query_of('mode', chosen)}" if chosen else prune_href,
@@ -593,7 +542,7 @@ async def batch_remove_confirm(
         confirmation = await volumes.queries.batch_confirmation(actor, environment_id, volume or [])
     except ValidationFailed as invalid:
         fields = invalid.fields
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Remove volumes", unavailable, list_href, "Back to volumes", region=None
         )
@@ -632,11 +581,11 @@ async def run_batch_remove(
         result = await volumes.actions.run_batch_remove(
             actor, environment_id, _batch_targets(target or [])
         )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Remove volumes",
-            failure=_failure_of(error, volumes, actor),
+            failure=failure_of(error, actor, TITLES, volumes.actions.describe_busy),
             back_href=list_href,
             back_label="Back to volumes",
             environment_name=environment.name,
@@ -673,7 +622,7 @@ async def backfill_review(
     list_href = _list_path(request, environment_id)
     try:
         plan = await backfill.preview(actor, environment_id)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Assign volume owners", unavailable, list_href, "Back to volumes", region=None
         )
@@ -708,7 +657,7 @@ async def run_backfill(
         result = await backfill.apply(actor, environment_id, expected_plan)
     except BackfillChanged as changed:
         failure = Failure(409, "The plan changed", "; ".join(changed.fields.values()))
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         failure = Failure(503, *unreachable_copy(unavailable))
     else:
         return show_result(
@@ -751,7 +700,7 @@ async def _detail_response(
             panel = bind_digest(
                 await volumes.queries.access_panel(actor, environment_id, volume_name), values
             )
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request,
             "Volume",
@@ -846,7 +795,7 @@ async def remove_confirm(
                 },
             )
         impact = await volumes.queries.remove_impact(actor, environment_id, volume_name)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return unavailable_page(
             request, "Remove volume", unavailable, detail_href, "Back", region=None
         )
@@ -923,11 +872,11 @@ async def run_remove(
                 expected_created_at=expected_created_at,
                 expected_in_use=in_use,
             )
-    except ACTION_ERRORS as error:
+    except ProductError as error:
         return problem_page(
             request,
             heading="Remove volume",
-            failure=_failure_of(error, volumes, actor),
+            failure=failure_of(error, actor, TITLES, volumes.actions.describe_busy),
             back_href=detail_href,
             back_label="Back to the volume",
             review_href=review_href,
@@ -964,7 +913,7 @@ async def save_access(
     """Create or replace the resource control over one volume; administrators only."""
     try:
         panel = await volumes.queries.access_panel(actor, environment_id, volume_name)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await apply_access(actor, access.controls, volumes.queries, panel, data)
     if refusal is not None:
@@ -1003,7 +952,7 @@ async def delete_access(
     """Remove the resource control over one volume; administrators only."""
     try:
         panel = await volumes.queries.access_panel(actor, environment_id, volume_name)
-    except UNAVAILABLE as unavailable:
+    except HOST_FAILURES as unavailable:
         return _access_unavailable(request, environment_id, unavailable)
     refusal = await remove_access(actor, access.controls, panel, expected_digest)
     if refusal is not None:

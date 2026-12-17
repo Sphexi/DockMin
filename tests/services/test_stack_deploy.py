@@ -239,7 +239,7 @@ async def test_pulls_follow_the_policy_bind_the_credential_set_and_refresh_sub_r
     assert [b["image_reference"] for b in await binding_rows(rig.db)] == [REFERENCE]
 
     with pytest.raises(StackRejected) as refused:
-        await rig.fresh().queries.validate(
+        await rig.fresh().candidates.validate(
             ADMIN,
             ENV_A,
             name="never",

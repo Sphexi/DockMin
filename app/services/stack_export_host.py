@@ -14,7 +14,7 @@ from app.services.export_manifest import ImageReference
 from app.services.host_objects import volume_users
 from app.services.stack_common import declared_service_images, read_labelled_containers
 from app.services.stack_deploy import in_project
-from app.services.stack_queries import labelled_volumes, read_project_containers
+from app.services.stack_projects import labelled_volumes, read_project_containers
 from app.services.swarm_stacks import read_namespace, read_namespace_volumes
 
 MAX_IMAGES: Final = 256

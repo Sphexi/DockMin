@@ -14,7 +14,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Literal, Protocol
 
-from app.auth.errors import ProductError
+from app.auth.errors import Category, ProductError
 from app.db.engine import Database, Session, is_busy_error, retry_busy
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.automation_rule import AutomationRuleRepository
@@ -154,6 +154,8 @@ class MonotonicSleeper:
 
 class SchedulerBusy(ProductError):
     """The scheduler cannot take the run now; the message is fixed text."""
+
+    category = Category.CONFLICT
 
 
 @dataclass(frozen=True, slots=True)

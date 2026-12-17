@@ -6,7 +6,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from app.auth.errors import ResourceNotFound, ValidationFailed
+from app.auth.errors import Category, ResourceNotFound, ValidationFailed
 from app.auth.principal import Principal
 from app.db.engine import Session
 from app.db.repositories.activity_event import (
@@ -59,6 +59,7 @@ type ItemStatus = Literal[
 class BackfillChanged(ValidationFailed):
     """The plan is no longer the one the caller reviewed; nothing was changed."""
 
+    category = Category.CONFLICT
     reason = "changed_since_review"
 
     def __init__(self) -> None:

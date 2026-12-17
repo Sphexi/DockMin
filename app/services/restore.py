@@ -21,6 +21,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.auth.errors import (
+    Category,
     NotFound,
     PermissionDenied,
     ProductError,
@@ -149,6 +150,8 @@ _UNEXPECTED_REASON: Final[dict[RestoreStep, RestoreReason]] = {
 
 class RestoreBusy(ProductError):
     """A restore is already engaged, or the moment is wrong for the operation asked."""
+
+    category = Category.CONFLICT
 
 
 class RestoreNotFound(NotFound):

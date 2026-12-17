@@ -16,6 +16,7 @@ import anyio
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     ProductError,
     SelfProtected,
     ValidationFailed,
@@ -138,6 +139,8 @@ MOUNT_UNCONFIRMED_TEXT: Final = (
 class ImportUploadGone(ProductError):
     """The upload is not held for this session: it expired, was cancelled or was replaced."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__(
             "This upload is no longer held. Upload the archive again; nothing was changed."
@@ -147,6 +150,8 @@ class ImportUploadGone(ProductError):
 class ImportChangedSinceReview(ValidationFailed):
     """The held archive is not the one the review showed; nothing was changed."""
 
+    category = Category.CONFLICT
+
     def __init__(self) -> None:
         super().__init__(
             {"archive": "The archive changed since you reviewed it; nothing was changed."}
@@ -155,6 +160,8 @@ class ImportChangedSinceReview(ValidationFailed):
 
 class VolumeImportRefused(ProductError):
     """The import cannot start; `reason` is the stable code recorded on the row."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
@@ -180,6 +187,8 @@ class VolumeImportFailed(ProductError):
     `volume_removed` says whether the volume this import created is gone; `host_backed` that its
     options bound a host path or share, where removing the volume does not remove written files.
     """
+
+    category = Category.REFUSED
 
     def __init__(self, reason: str, *, volume_removed: bool, host_backed: bool = False) -> None:
         tail = _removal_text(volume_removed=volume_removed, host_backed=host_backed)

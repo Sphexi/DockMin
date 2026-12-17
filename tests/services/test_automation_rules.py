@@ -13,13 +13,8 @@ from app.config import Settings
 from app.db.repositories.clocked import parse_timestamp
 from app.db.repositories.environment_access import EnvironmentAccessRepository
 from app.scheduler.schedules import ScheduleInvalid
-from app.services.automation_rules import (
-    INSTANCE_TARGET,
-    MAX_RULES_PER_OWNER,
-    TARGET_MISSING,
-    describe_target,
-    rule_digest,
-)
+from app.services.automation_rule_views import INSTANCE_TARGET, describe_target, rule_digest
+from app.services.automation_rules import MAX_RULES_PER_OWNER, TARGET_MISSING
 from app.services.jobs import PAUSE_DURATIONS
 from app.services.object_inspector import EnvironmentUnavailable, UnavailableKind
 from app.subsystems.base import TargetPreview
@@ -73,7 +68,7 @@ async def test_a_rule_is_created_disabled_with_its_job_and_each_change_is_record
         await services.rules.enable(ADMIN, rule.id)
         enabled = await job_of_rule(started_app, rule.id)
         await services.rules.pause(ADMIN, rule.id, duration=ONE_HOUR)
-        paused_rule = await services.rules.get(ADMIN, rule.id)
+        paused_rule = await services.access.get(ADMIN, rule.id)
         paused = await job_of_rule(started_app, rule.id)
         await services.rules.resume(ADMIN, rule.id)
         await services.rules.update(
@@ -160,7 +155,7 @@ async def test_a_pause_lasts_the_chosen_time_and_any_other_length_is_refused(
         before = started_app.state.runtime.auth.clock()
 
         await services.rules.pause(ADMIN, rule.id, duration="4h")
-        paused = await services.rules.get(ADMIN, rule.id)
+        paused = await services.access.get(ADMIN, rule.id)
         with pytest.raises(ValidationFailed) as refused:
             await services.rules.pause(ADMIN, rule.id, duration="2h")
 
@@ -318,10 +313,10 @@ async def test_a_standard_user_sees_and_changes_only_their_own_rules(
             ADMIN, **rule_arguments(seeded.remote_id, name="admin-rule")
         )
 
-        listed_for_standard = await services.rules.page(STANDARD, limit=50)
-        listed_for_admin = await services.rules.page(ADMIN, limit=50)
+        listed_for_standard = await services.queries.page(STANDARD, limit=50)
+        listed_for_admin = await services.queries.page(ADMIN, limit=50)
         with pytest.raises(ResourceNotFound):
-            await services.rules.get(STANDARD, admins.id)
+            await services.access.get(STANDARD, admins.id)
         with pytest.raises(ResourceNotFound):
             await services.rules.enable(STANDARD, admins.id)
         with pytest.raises(ResourceNotFound):
@@ -334,7 +329,7 @@ async def test_a_standard_user_sees_and_changes_only_their_own_rules(
 async def test_a_rule_listing_refuses_an_unknown_subsystem_filter(started_app: FastAPI) -> None:
     async with job_services(started_app) as services:
         with pytest.raises(ValidationFailed):
-            await services.rules.page(ADMIN, limit=10, subsystem="nope")
+            await services.queries.page(ADMIN, limit=10, subsystem="nope")
 
 
 async def test_a_users_lost_grant_stops_them_enabling_editing_or_resuming_but_not_disabling(
@@ -427,7 +422,7 @@ async def test_the_digest_covers_the_selector_parameters_and_schedule_and_ignore
 ) -> None:
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
-        job = (await services.rules.enable_preview(ADMIN, rule.id)).view.job
+        job = (await services.previews.enable_preview(ADMIN, rule.id)).view.job
 
     base = rule_digest(rule, job)
     reordered_a = replace(rule, parameters='{"a":1,"b":2}', target_selector='{"x":1,"y":2}')
@@ -453,7 +448,7 @@ async def test_enabling_is_refused_when_the_rule_changed_since_review_even_in_th
     mark = await last_event_id(started_app)
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
-        reviewed = await services.rules.enable_preview(ADMIN, rule.id)
+        reviewed = await services.previews.enable_preview(ADMIN, rule.id)
         await services.rules.update(
             ADMIN,
             rule.id,
@@ -468,10 +463,10 @@ async def test_enabling_is_refused_when_the_rule_changed_since_review_even_in_th
 
         with pytest.raises(ValidationFailed):
             await services.rules.enable(ADMIN, rule.id, expected_digest=reviewed.digest)
-        refused = (await services.rules.get(ADMIN, rule.id)).is_enabled
-        fresh = await services.rules.enable_preview(ADMIN, rule.id)
+        refused = (await services.access.get(ADMIN, rule.id)).is_enabled
+        fresh = await services.previews.enable_preview(ADMIN, rule.id)
         await services.rules.enable(ADMIN, rule.id, expected_digest=fresh.digest)
-        enabled = (await services.rules.get(ADMIN, rule.id)).is_enabled
+        enabled = (await services.access.get(ADMIN, rule.id)).is_enabled
 
     assert reviewed.digest == rule_digest(rule, reviewed.view.job)
     assert (refused, enabled) == (False, True)
@@ -501,13 +496,13 @@ async def test_a_preview_asks_the_subsystem_as_the_viewer_and_keeps_another_user
         admins = await services.rules.create(
             ADMIN, **rule_arguments(seeded.remote_id, name="Admin rule")
         )
-        without_listing = await services.rules.run_preview(ADMIN, own.id)
+        without_listing = await services.previews.run_preview(ADMIN, own.id)
         monkeypatch.setattr(ScriptedRestarter, "preview_targets", preview)
         with pytest.raises(ResourceNotFound):
-            await services.rules.enable_preview(STANDARD, admins.id)
+            await services.previews.enable_preview(STANDARD, admins.id)
         with pytest.raises(ResourceNotFound):
-            await services.rules.run_preview(STANDARD, admins.id)
-        listed = await services.rules.run_preview(ADMIN, own.id)
+            await services.previews.run_preview(STANDARD, admins.id)
+        listed = await services.previews.run_preview(ADMIN, own.id)
 
     assert without_listing.target is None
     assert listed.target == TargetPreview(TARGET_NAMES, OTHERS)
@@ -523,8 +518,8 @@ async def test_a_preview_of_an_unreachable_host_carries_the_reason_instead_of_fa
     monkeypatch.setattr(ScriptedRestarter, "preview_targets", down)
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
-        enabling = await services.rules.enable_preview(ADMIN, rule.id)
-        running = await services.rules.run_preview(ADMIN, rule.id)
+        enabling = await services.previews.enable_preview(ADMIN, rule.id)
+        running = await services.previews.run_preview(ADMIN, rule.id)
 
     for preview in (enabling, running):
         assert preview.target is not None
@@ -597,7 +592,7 @@ async def test_repointing_a_rule_at_a_missing_target_is_refused_and_leaves_the_r
                 time_zone="UTC",
                 overrun_policy=None,
             )
-        unchanged = await services.rules.get(ADMIN, rule.id)
+        unchanged = await services.access.get(ADMIN, rule.id)
 
     assert refused.value.fields == {"object_storage_target_id": TARGET_MISSING}
     assert json.loads(unchanged.parameters)["object_storage_target_id"] == 1

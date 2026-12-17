@@ -23,7 +23,7 @@ from app.services.stack_dismissal_views import HostMembers, compose_members, swa
 from app.services.stack_dismissals import MemberReader, StackDismissalService
 from app.services.stack_export import StackExportService
 from app.services.stack_import import StackImportService
-from app.services.stack_queries import labelled_networks, labelled_volumes, read_project_containers
+from app.services.stack_projects import labelled_networks, labelled_volumes, read_project_containers
 from app.services.stack_variable_reveal import StackVariableReveal
 from app.services.swarm_stacks import read_whole_namespace
 from app.wiring.access import AccessServices, open_session_services
@@ -125,7 +125,7 @@ def build_stack_import_service(
         database=database,
         authoriser=access.authoriser,
         inspector=inspector,
-        queries=stacks.queries,
+        candidates=stacks.candidates,
         planner=stacks.swarm_planner,
         compose=stacks.actions,
         swarm=stacks.swarm_actions,
@@ -149,7 +149,7 @@ def build_stack_variable_reveal(
     """Wire the reveal of one secret variable over the stack services of the same session."""
 
     async def compose(actor: Principal, environment_id: int, name: str) -> StoredStack:
-        return await stacks.queries.require_stack(actor, environment_id, name, "read")
+        return await stacks.gate.require_stack(actor, environment_id, name, "read")
 
     async def cluster(actor: Principal, environment_id: int, name: str) -> StoredStack:
         return await stacks.swarm_planner.require_stack(actor, environment_id, name, "read")

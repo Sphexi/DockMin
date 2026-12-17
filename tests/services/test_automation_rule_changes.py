@@ -106,7 +106,7 @@ async def test_enabling_is_refused_when_the_rule_was_saved_after_it_was_reviewed
 ) -> None:
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
-        reviewed = (await services.rules.get(ADMIN, rule.id)).updated_at
+        reviewed = (await services.access.get(ADMIN, rule.id)).updated_at
         await execute(
             started_app, "UPDATE automation_rule SET updated_at = ? WHERE id = ?", (NEVER, rule.id)
         )
@@ -114,10 +114,10 @@ async def test_enabling_is_refused_when_the_rule_was_saved_after_it_was_reviewed
 
         with pytest.raises(ValidationFailed) as refused:
             await services.rules.enable(ADMIN, rule.id, expected_updated_at=reviewed)
-        assert (await services.rules.get(ADMIN, rule.id)).is_enabled is False
+        assert (await services.access.get(ADMIN, rule.id)).is_enabled is False
         await services.rules.enable(ADMIN, rule.id, expected_updated_at=NEVER)
 
-        assert (await services.rules.get(ADMIN, rule.id)).is_enabled is True
+        assert (await services.access.get(ADMIN, rule.id)).is_enabled is True
     [refusal, success] = await events(started_app, since=mark)
     assert refused.value.fields["rule"].startswith("The automation changed since you reviewed it")
     assert (refusal["action"], refusal["result"]) == ("automation_rule_enabled", "failure")
@@ -171,7 +171,7 @@ async def test_a_rule_is_deleted_with_its_job_and_runs_and_its_activity_stays_an
                 environment_id=seeded.remote_id,
                 result="success",
             )
-        preview = await services.rules.delete_preview(STANDARD, rule.id)
+        preview = await services.previews.delete_preview(STANDARD, rule.id)
         mark = await last_event_id(started_app)
 
         await services.rules.delete(STANDARD, rule.id, expected_name="mine")
@@ -215,7 +215,7 @@ async def test_a_delete_confirmed_under_another_name_deletes_nothing(
         with pytest.raises(ValidationFailed) as refused:
             await services.rules.delete(ADMIN, rule.id, expected_name="renamed")
 
-        assert (await services.rules.get(ADMIN, rule.id)).name == "old"
+        assert (await services.access.get(ADMIN, rule.id)).name == "old"
     assert "changed since you reviewed it" in refused.value.fields["name"]
     [recorded] = await events(started_app, since=mark)
     assert (recorded["result"], json.loads(recorded["detail"])["reason"]) == (
@@ -240,7 +240,7 @@ async def test_a_rule_with_a_run_in_flight_cannot_be_deleted_until_the_run_ends(
 
         with pytest.raises(RuleBusy) as busy:
             await services.rules.delete(ADMIN, rule.id, expected_name=rule.name)
-        assert (await services.rules.get(ADMIN, rule.id)).id == rule.id
+        assert (await services.access.get(ADMIN, rule.id)).id == rule.id
         await execute(
             started_app,
             "UPDATE job_run SET outcome = 'success', finished_at = '2026-01-01T00:01:00Z'",
@@ -292,7 +292,7 @@ async def test_a_rule_with_a_long_history_is_checked_again_after_the_detach_and_
         monkeypatch.setattr(HistoryDetacher, "detach", renamed_meanwhile)
         with pytest.raises(ValidationFailed) as refused:
             await services.rules.delete(ADMIN, rule.id, expected_name="old")
-        kept = await services.rules.get(ADMIN, rule.id)
+        kept = await services.access.get(ADMIN, rule.id)
         await services.rules.delete(ADMIN, rule.id, expected_name="new")
 
     assert kept.name == "new"
@@ -311,16 +311,16 @@ async def test_a_rule_with_a_long_history_is_checked_again_after_the_detach_and_
 Call = Callable[[JobServices, Principal, int], Awaitable[Any]]
 
 CALLS: dict[str, Call] = {
-    "get": lambda s, who, rid: s.rules.get(who, rid),
-    "detail": lambda s, who, rid: s.rules.detail(who, rid),
-    "runs": lambda s, who, rid: s.rules.runs(who, rid, limit=5),
-    "run": lambda s, who, rid: s.rules.run(who, rid, 1),
+    "get": lambda s, who, rid: s.access.get(who, rid),
+    "detail": lambda s, who, rid: s.queries.detail(who, rid),
+    "runs": lambda s, who, rid: s.queries.runs(who, rid, limit=5),
+    "run": lambda s, who, rid: s.queries.run(who, rid, 1),
     "update": lambda s, who, rid: s.rules.update(who, rid, **edit_to()),
     "enable": lambda s, who, rid: s.rules.enable(who, rid),
     "disable": lambda s, who, rid: s.rules.disable(who, rid),
     "pause": lambda s, who, rid: s.rules.pause(who, rid, duration="1h"),
     "resume": lambda s, who, rid: s.rules.resume(who, rid),
-    "delete_preview": lambda s, who, rid: s.rules.delete_preview(who, rid),
+    "delete_preview": lambda s, who, rid: s.previews.delete_preview(who, rid),
     "delete": lambda s, who, rid: s.rules.delete(who, rid, expected_name="Nightly"),
     "run_now": lambda s, who, rid: s.rules.run_now(who, rid),
     "dry_run": lambda s, who, rid: s.rules.run_now(who, rid, dry_run=True),
@@ -413,8 +413,8 @@ async def test_running_a_rule_bound_to_a_review_is_refused_when_the_rule_changed
     async with job_services(started_app) as services:
         rule = await services.rules.create(ADMIN, **rule_arguments(seeded.remote_id))
         await services.rules.enable(ADMIN, rule.id)
-        preview = await services.rules.run_preview(ADMIN, rule.id)
-        reviewed = (await services.rules.get(ADMIN, rule.id)).updated_at
+        preview = await services.previews.run_preview(ADMIN, rule.id)
+        reviewed = (await services.access.get(ADMIN, rule.id)).updated_at
         runs_before = await rows(started_app, "SELECT id FROM job_run")
         await execute(
             started_app, "UPDATE automation_rule SET updated_at = ? WHERE id = ?", (NEVER, rule.id)

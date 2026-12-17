@@ -9,6 +9,7 @@ import anyio
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
+    Category,
     ProductError,
     ResourceNotFound,
     SelfProtected,
@@ -94,9 +95,13 @@ _DOCKER_REFUSED_TEXT: Final = "Docker could not mount or read the volume."
 class VolumeExportBusy(ProductError):
     """No export slot is free; the message says which limit was reached."""
 
+    category = Category.LIMITED
+
 
 class VolumeExportRefused(ProductError):
     """The volume cannot be exported now; `reason` is the stable code recorded on the row."""
+
+    category = Category.CONFLICT
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
