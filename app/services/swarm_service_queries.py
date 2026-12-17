@@ -14,6 +14,13 @@ from app.auth.principal import Principal
 from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.pagination import Page
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import (
+    ContainerSpecView,
+    TaskTemplateView,
+    entries_of,
+    items_of,
+    mapping_of,
+)
 from app.docker_engine.models import ServiceStatus, SwarmService, SwarmTask
 from app.services.access import ResourceKey, ResourceRef, is_canonical_id
 from app.services.authorisation import Authoriser
@@ -48,7 +55,6 @@ from app.services.service_spec import (
     MAX_REPLICAS_STANDARD,
     ServiceInput,
     changed_categories,
-    force_counter,
     form_values,
     image_of,
     mode_of,
@@ -65,10 +71,6 @@ from app.services.swarm import (
     page_tasks,
     swarm_read,
 )
-from app.services.swarm_common import (
-    entries_of,
-    mapping_of,
-)
 from app.services.swarm_configs import AccessPanelReader
 from app.services.swarm_gate import require_swarm
 from app.services.swarm_node_environments import (
@@ -82,7 +84,6 @@ from app.services.swarm_service_base import (
     Entry,
     SwarmServiceBase,
     as_int,
-    as_list,
     clip,
     display_image,
     entry_matches,
@@ -287,16 +288,15 @@ class SwarmServiceQueries(SwarmServiceBase):
         environment = await self._hosts.environment(environment_id)
         administrator = actor.is_administrator
         spec = service.spec
-        task = spec.task_template
-        container = mapping_of(task.get("ContainerSpec"))
-        placement = mapping_of(task.get("Placement"))
+        task = TaskTemplateView(spec.task_template)
+        container = task.container
         client = await self._hosts.client(environment_id)
         view = spec_view_model(service)
-        image = image_of(view) or ""
-        held = references({"TaskTemplate": task})
+        image = container.image or ""
+        held = references(view)
         targets = {target for target, _ in held.networks}
         names = await self._network_names(actor, environment_id, client, targets)
-        args = container.get("Args")
+        args = container.document.get("Args")
         previous = service.previous_spec
         writable = bool(
             await self._authoriser.filter_visible(
@@ -331,15 +331,10 @@ class SwarmServiceQueries(SwarmServiceBase):
             labels=label_views(spec.labels, administrator),
             env=env_view(container, administrator),
             ports=ports_of(service),
-            endpoint_mode=str(mapping_of(spec.endpoint_spec).get("Mode") or "vip"),
-            constraints=tuple(
-                clip(c) for c in as_list(placement.get("Constraints")) if isinstance(c, str)
-            ),
-            preferences=tuple(
-                f"spread={clip(mapping_of(mapping_of(p).get('Spread')).get('SpreadDescriptor'))}"
-                for p in as_list(placement.get("Preferences"))
-            ),
-            max_replicas_per_node=as_int(placement.get("MaxReplicas")) or None,
+            endpoint_mode=str(spec.endpoint_spec.get("Mode") or "vip"),
+            constraints=tuple(clip(constraint) for constraint in task.constraints),
+            preferences=tuple(f"spread={clip(d)}" for d in task.spread_descriptors),
+            max_replicas_per_node=as_int(task.placement.get("MaxReplicas")) or None,
             resources=resources_view(task),
             restart=restart_view(task),
             update_config=rollout_view(spec.update_config),
@@ -350,11 +345,11 @@ class SwarmServiceQueries(SwarmServiceBase):
                     names.get(str(mapping_of(n).get("Target"))),
                     tuple(
                         clip(a, 128)
-                        for a in as_list(mapping_of(n).get("Aliases"))
+                        for a in items_of(mapping_of(n).get("Aliases"))
                         if isinstance(a, str)
                     ),
                 )
-                for n in as_list(task.get("Networks"))[:MAX_LIST_ROWS]
+                for n in task.networks[:MAX_LIST_ROWS]
             ),
             mounts=mount_view(container, administrator),
             configs=await self._file_views(actor, environment_id, "config", container),
@@ -362,8 +357,8 @@ class SwarmServiceQueries(SwarmServiceBase):
             update_status=status_view(service),
             previous_image=None
             if previous is None
-            else image_of({"TaskTemplate": previous.task_template}),
-            force_counter=force_counter({"TaskTemplate": task}),
+            else TaskTemplateView(previous.task_template).container.image or None,
+            force_counter=task.force_update,
             can_write=writable,
             can_scale=writable and replicas is not None,
             can_roll_back=writable and previous is not None,
@@ -703,12 +698,12 @@ class SwarmServiceQueries(SwarmServiceBase):
         actor: Principal,
         environment_id: int,
         kind: Literal["config", "secret"],
-        container: Mapping[str, Any],
+        container: ContainerSpecView,
     ) -> tuple[FileRef, ...]:
-        group = "Configs" if kind == "config" else "Secrets"
+        group = container.configs if kind == "config" else container.secrets
         title = "Config" if kind == "config" else "Secret"
         views: list[FileRef] = []
-        for entry in entries_of(container.get(group))[:MAX_LIST_ROWS]:
+        for entry in entries_of(group)[:MAX_LIST_ROWS]:
             file = mapping_of(entry.get("File"))
             if not file:
                 continue

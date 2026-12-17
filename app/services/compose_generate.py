@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from app.docker_engine.documents import HostConfigView, items_of, mapping_of
 from app.services.access import COMPOSE_PROJECT_LABEL, canonical_stack_key
 from app.services.stack_document import path_part
 from app.services.stack_read_result import (
@@ -57,16 +58,8 @@ class _Refused(Exception):
         self.outcome = NeedsFile(reason, path)
 
 
-def _mapping(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _items(value: object) -> list[Any]:
-    return list(value) if isinstance(value, list | tuple) else []
-
-
 def _words(value: object) -> list[str]:
-    return [str(word) for word in _items(value)]
+    return [str(word) for word in items_of(value)]
 
 
 def _count(value: object) -> int:
@@ -155,7 +148,7 @@ class _Generator:
     def _group(self, containers: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
         grouped: dict[str, list[Mapping[str, Any]]] = {}
         for container in containers:
-            labels = _mapping(_mapping(container.get("Config")).get("Labels"))
+            labels = mapping_of(mapping_of(container.get("Config")).get("Labels"))
             owner = labels.get(COMPOSE_PROJECT_LABEL)
             if not isinstance(owner, str) or canonical_stack_key(owner) != canonical_stack_key(
                 self.project
@@ -178,29 +171,29 @@ class _Generator:
         return [
             name
             for members in self.services.values()
-            for name in _mapping(_mapping(members[0].get("NetworkSettings")).get("Networks"))
+            for name in mapping_of(mapping_of(members[0].get("NetworkSettings")).get("Networks"))
             if name not in _LOCAL_BRIDGES
         ]
 
     def _named_volumes(self) -> list[tuple[str, str]]:
         found: dict[str, str] = {}
         for members in self.services.values():
-            for mount in _items(members[0].get("Mounts")):
-                name = _mapping(mount).get("Name")
-                if _mapping(mount).get("Type") == "volume" and _is_named(name):
-                    found.setdefault(str(name), str(_mapping(mount).get("Driver") or "local"))
+            for mount in items_of(members[0].get("Mounts")):
+                name = mapping_of(mount).get("Name")
+                if mapping_of(mount).get("Type") == "volume" and _is_named(name):
+                    found.setdefault(str(name), str(mapping_of(mount).get("Driver") or "local"))
         return list(found.items())
 
     def _service(self, key: str, members: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         container = members[0]
-        config = _mapping(container.get("Config"))
-        host = _mapping(container.get("HostConfig"))
+        config = mapping_of(container.get("Config"))
+        host = mapping_of(container.get("HostConfig"))
         image = self.images.get(str(container.get("Image")))
         if image is None:
             self.losses.append(
                 f"services.{key}: the image was not on the host, so its defaults are written out."
             )
-        defaults = _mapping(_mapping(image).get("Config"))
+        defaults = mapping_of(mapping_of(image).get("Config"))
         reference = config.get("Image")
         if not isinstance(reference, str) or not reference:
             raise _Refused("image_missing", f"services.{key}.image")
@@ -274,10 +267,10 @@ class _Generator:
     def _labels(
         self, service: dict[str, Any], config: Mapping[str, Any], defaults: Mapping[str, Any]
     ) -> None:
-        inherited = _mapping(defaults.get("Labels"))
+        inherited = mapping_of(defaults.get("Labels"))
         labels = {
             _escaped(str(name)): _escaped(str(value))
-            for name, value in sorted(_mapping(config.get("Labels")).items())
+            for name, value in sorted(mapping_of(config.get("Labels")).items())
             if not str(name).startswith(_COMPOSE_LABELS) and inherited.get(name) != value
         }
         if labels:
@@ -290,24 +283,24 @@ class _Generator:
         host: Mapping[str, Any],
         defaults: Mapping[str, Any],
     ) -> None:
-        bindings = _mapping(host.get("PortBindings"))
+        bindings = mapping_of(host.get("PortBindings"))
         ports: list[Any] = []
         for spec, entries in sorted(bindings.items(), key=lambda item: _port_order(item[0])):
             port, _, protocol = str(spec).partition("/")
             seen: set[tuple[str, str]] = set()
-            for entry in _items(entries):
-                address = str(_mapping(entry).get("HostIp") or "")
+            for entry in items_of(entries):
+                address = str(mapping_of(entry).get("HostIp") or "")
                 address = "" if address in _UNSPECIFIED else address
-                published = str(_mapping(entry).get("HostPort") or "")
+                published = str(mapping_of(entry).get("HostPort") or "")
                 if (address, published) not in seen:
                     seen.add((address, published))
                     ports.append(_port(port, protocol or "tcp", address, published))
         if ports:
             service["ports"] = ports
-        inherited = _mapping(defaults.get("ExposedPorts"))
+        inherited = mapping_of(defaults.get("ExposedPorts"))
         exposed = [
             spec
-            for spec in _mapping(config.get("ExposedPorts"))
+            for spec in mapping_of(config.get("ExposedPorts"))
             if spec not in inherited and spec not in bindings
         ]
         if exposed:
@@ -321,21 +314,21 @@ class _Generator:
         host: Mapping[str, Any],
         defaults: Mapping[str, Any],
     ) -> None:
-        image_volumes = set(_mapping(defaults.get("Volumes")))
+        image_volumes = set(mapping_of(defaults.get("Volumes")))
         create_time = {
-            str(_mapping(mount).get("Target")): _mapping(mount)
-            for mount in _items(host.get("Mounts"))
+            str(mapping_of(mount).get("Target")): mapping_of(mount)
+            for mount in HostConfigView(host).mounts
         }
         volumes: list[Any] = []
         for mount in sorted(
-            (_mapping(item) for item in _items(container.get("Mounts"))),
+            (mapping_of(item) for item in items_of(container.get("Mounts"))),
             key=lambda item: str(item.get("Destination")),
         ):
             entry = self._mount(mount, create_time, image_volumes)
             if entry is not None:
                 volumes.append(entry)
         tmpfs: list[str] = []
-        for target, options in sorted(_mapping(host.get("Tmpfs")).items()):
+        for target, options in sorted(mapping_of(host.get("Tmpfs")).items()):
             parsed = self._tmpfs_options(key, str(options))
             if parsed:
                 volumes.append({"type": "tmpfs", "target": str(target), "tmpfs": parsed})
@@ -360,7 +353,7 @@ class _Generator:
         match kind:
             case "volume":
                 name = mount.get("Name")
-                options = _mapping(_mapping(create_time.get(target)).get("VolumeOptions"))
+                options = mapping_of(mapping_of(create_time.get(target)).get("VolumeOptions"))
                 if not _is_named(name):
                     if target in image_volumes:
                         return None
@@ -428,7 +421,7 @@ class _Generator:
 
         None means the container has a network of its own.
         """
-        mode = str(host.get("NetworkMode") or "")
+        mode = HostConfigView(host).network_mode
         if not mode.startswith("container:"):
             return None
         target = mode.partition(":")[2]
@@ -458,11 +451,11 @@ class _Generator:
         container: Mapping[str, Any],
         host: Mapping[str, Any],
     ) -> None:
-        mode = str(host.get("NetworkMode") or "")
+        mode = HostConfigView(host).network_mode
         if mode in _LOCAL_BRIDGES:
             service["network_mode"] = "bridge" if mode == "default" else mode
             return
-        attached = _mapping(_mapping(container.get("NetworkSettings")).get("Networks"))
+        attached = mapping_of(mapping_of(container.get("NetworkSettings")).get("Networks"))
         ignored = {
             str(container.get("Name", "")).lstrip("/"),
             str(container.get("Id", ""))[:12],
@@ -473,7 +466,7 @@ class _Generator:
             network = self._network_key(name)
             aliases = [
                 alias
-                for alias in dict.fromkeys(_words(_mapping(attachment).get("Aliases")))
+                for alias in dict.fromkeys(_words(mapping_of(attachment).get("Aliases")))
                 if alias not in ignored
             ]
             entries[network] = {"aliases": aliases} if aliases else {}
@@ -501,7 +494,7 @@ class _Generator:
             self.losses.append(text)
 
     def _depends(self, service: dict[str, Any], config: Mapping[str, Any]) -> None:
-        label = _mapping(config.get("Labels")).get(DEPENDS_LABEL)
+        label = mapping_of(config.get("Labels")).get(DEPENDS_LABEL)
         if not isinstance(label, str):
             return
         entries: dict[str, Any] = {}
@@ -537,21 +530,21 @@ class _Generator:
         host: Mapping[str, Any],
         defaults: Mapping[str, Any],
     ) -> None:
-        policy = _mapping(host.get("RestartPolicy"))
+        policy = mapping_of(host.get("RestartPolicy"))
         match policy.get("Name"):
             case "always" | "unless-stopped" as name:
                 service["restart"] = name
             case "on-failure":
                 attempts = _count(policy.get("MaximumRetryCount"))
                 service["restart"] = f"on-failure:{attempts}" if attempts else "on-failure"
-        health = _mapping(config.get("Healthcheck"))
-        if health and health != _mapping(defaults.get("Healthcheck")):
+        health = mapping_of(config.get("Healthcheck"))
+        if health and health != mapping_of(defaults.get("Healthcheck")):
             service["healthcheck"] = _healthcheck(health)
         self._limits(service, host)
         for field, key in (("cap_add", "CapAdd"), ("cap_drop", "CapDrop")):
             if names := _words(host.get(key)):
                 service[field] = names
-        if devices := [_device(_mapping(item)) for item in _items(host.get("Devices"))]:
+        if devices := [_device(mapping_of(item)) for item in items_of(host.get("Devices"))]:
             service["devices"] = devices
         if host.get("Privileged") is True:
             service["privileged"] = True
@@ -575,7 +568,7 @@ class _Generator:
 
 
 def _order(container: Mapping[str, Any]) -> tuple[int, str]:
-    labels = _mapping(_mapping(container.get("Config")).get("Labels"))
+    labels = mapping_of(mapping_of(container.get("Config")).get("Labels"))
     number = str(labels.get(NUMBER_LABEL, ""))
     return (int(number) if number.isdigit() else 0, str(container.get("Name", "")))
 
@@ -590,7 +583,7 @@ def _short(source: str, target: str, read_only: bool, propagation: str) -> str:
 
 
 def _tmpfs_mount(mount: Mapping[str, Any]) -> dict[str, Any]:
-    options = _mapping(mount.get("TmpfsOptions"))
+    options = mapping_of(mount.get("TmpfsOptions"))
     entry: dict[str, Any] = {"type": "tmpfs", "target": str(mount.get("Target"))}
     parsed = {
         field: options[option]

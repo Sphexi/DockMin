@@ -246,7 +246,9 @@ class ScriptedProbe:
         self.answers: dict[int, ContainerFacts | Exception | None] = {}
         self.listing_error: Exception | None = None
         self.tasks: dict[int, ContainerFacts | Exception | asyncio.Event | None] = {}
+        self.named_tasks: dict[int, ContainerFacts] = {}
         self.searches: list[tuple[int, str | None]] = []
+        self.task_unreported = False
 
     async def environments(self) -> Sequence[EnvironmentRef]:
         if self.listing_error is not None:
@@ -263,6 +265,8 @@ class ScriptedProbe:
         self, ref: EnvironmentRef, container_id: str, task_id: str | None
     ) -> ContainerFacts | None:
         self.searches.append((ref.environment_id, task_id))
+        if task_id is not None and ref.environment_id in self.named_tasks:
+            return self.named_tasks[ref.environment_id]
         answer = self.tasks.get(ref.environment_id)
         if isinstance(answer, asyncio.Event):
             await answer.wait()
@@ -270,6 +274,9 @@ class ScriptedProbe:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def unreported(self) -> bool:
+        return self.task_unreported
 
 
 class Sleeper:
@@ -727,21 +734,87 @@ class TestTaskSearch:
 
         assert identity.swarm_unknown(3) and identity.unreadable == (3,)
 
-    async def test_the_task_its_host_names_is_what_a_manager_is_asked_about_at_the_next_look(
+    async def test_a_manager_whose_search_failed_is_asked_about_the_task_the_local_socket_names(
         self, harness: Harness, probe: ScriptedProbe
     ) -> None:
         own = facts(swarm_service_id=SERVICE_ID, swarm_node_id=NODE_ID, swarm_task_id=TASK_ID)
         probe.answers = {1: own}
         probe.tasks = {3: OSError("tasks unreadable")}
-        first = await harness.resolver.resolve()
-        probe.tasks = {3: replace(own, hostname=None, swarm_task_id=None)}
+        probe.named_tasks = {3: replace(own, hostname=None, swarm_task_id=None)}
 
-        second = await harness.resolver.resolve()
+        harness.resolver.request()
+        await harness.settled(sleeps=0)
 
-        assert first.swarm_unknown(3)
+        identity = harness.resolver.current
         assert probe.searches == [(3, None), (3, TASK_ID)]
-        assert second.protects_service(3, SERVICE_ID) and second.protects_node(3, NODE_ID)
-        assert not second.swarm_unknown(3)
+        assert identity.protects_service(3, SERVICE_ID) and identity.protects_node(3, NODE_ID)
+        assert not identity.swarm_unknown(3)
+
+    @pytest.mark.parametrize("claimed", ["", TASK_ID], ids=["no-task", "a-task"])
+    async def test_what_a_remote_host_says_of_the_containers_task_settles_no_other_manager(
+        self, probe: ScriptedProbe, claimed: str
+    ) -> None:
+        sleeper = Sleeper(block=True)
+        harness = Harness(probe, sleeper)
+        probe.refs = [REMOTE, SWARM_REMOTE]
+        probe.answers = {2: facts(swarm_task_id=claimed)}
+        probe.tasks = {3: OSError("tasks unreadable")}
+
+        harness.resolver.request()
+        await until(lambda: len(sleeper.delays) == 1)
+
+        assert harness.resolver.current.swarm_unknown(3)
+        assert probe.searches == [(3, None)]
+        await harness.resolver.aclose()
+
+    async def test_a_task_the_local_socket_named_is_forgotten_when_it_no_longer_reports_it(
+        self, probe: ScriptedProbe
+    ) -> None:
+        sleeper = Sleeper(block=True)
+        harness = Harness(probe, sleeper)
+        probe.answers = {1: facts(swarm_task_id=TASK_ID)}
+        probe.tasks = {3: OSError("tasks unreadable")}
+        harness.resolver.request()
+        await until(lambda: len(sleeper.delays) == 1)
+        probe.answers = {}
+        probe.searches.clear()
+
+        harness.resolver.request()
+        await until(lambda: len(sleeper.delays) == 2)
+
+        assert probe.searches == [(3, None)]
+        await harness.resolver.aclose()
+
+    @pytest.mark.parametrize(
+        ("reports_after", "looks"), [(2, 2), (99, 5)], ids=["reports", "stuck"]
+    )
+    async def test_a_manager_settled_despite_an_unreported_task_is_looked_at_again_a_few_times(
+        self,
+        harness: Harness,
+        probe: ScriptedProbe,
+        sleeper: Sleeper,
+        reports_after: int,
+        looks: int,
+    ) -> None:
+        probe.task_unreported = True
+        sleeper.after = lambda count: setattr(probe, "task_unreported", count < reports_after)
+
+        harness.resolver.request()
+        await until(lambda: other_tasks() == [])
+
+        assert sleeper.delays == [RETRY_CEILING_SECONDS] * looks
+        assert len(harness.published) == 1 + looks
+
+    async def test_an_unreported_task_is_not_waited_for_when_the_container_is_no_swarm_task(
+        self, harness: Harness, probe: ScriptedProbe, sleeper: Sleeper
+    ) -> None:
+        probe.answers = {1: facts(swarm_task_id="")}
+        probe.task_unreported = True
+
+        harness.resolver.request()
+        await until(lambda: other_tasks() == [])
+
+        assert sleeper.delays == []
 
     async def test_a_search_cut_short_at_start_is_finished_by_the_background_retry(
         self, probe: ScriptedProbe, sleeper: Sleeper

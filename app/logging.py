@@ -185,7 +185,7 @@ _CREDENTIAL_CODE = tuple(
         "services/restore",
         "services/stack_git",
         "services/stack_import",
-        "services/stack_runs",
+        "services/stack_run",
         "services/stack_variable_reveal",
         "services/stacks",
         "services/swarm_configs",

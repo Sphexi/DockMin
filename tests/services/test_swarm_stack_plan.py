@@ -303,6 +303,16 @@ class TestRedeployPlans:
         assert any((line.action, line.name) == ("remove", "Shop_old") for line in gone.lines)
         assert kept.digest != gone.digest
 
+    async def test_a_staying_service_with_an_unreadable_config_list_stops_the_plan(
+        self, swarm_stack_rig: Rig, stack_daemon: StackDaemon
+    ) -> None:
+        stack = await seed_swarm_stack(swarm_stack_rig)
+        unreadable = {"ContainerSpec": {"Image": PLAIN_IMAGE, "Configs": 5}}
+        stack_daemon.add_service(plain_spec("Shop_old", Labels=LABELS, TaskTemplate=unreadable))
+
+        with pytest.raises(TypeError):
+            await plan_of(swarm_stack_rig, stack)
+
     async def test_an_undeclared_network_a_staying_service_uses_is_kept(
         self, swarm_stack_rig: Rig
     ) -> None:
@@ -619,6 +629,9 @@ class TestSecretsInConfigs:
         [
             pytest.param("db", id="short-value-in-names-labels-and-a-config"),
             pytest.param("ContainerSpec", id="engine-field-name"),
+            pytest.param("Attachable", id="network-attachable"),
+            pytest.param("Internal", id="network-internal"),
+            pytest.param("EnableIPv6", id="network-ipv6"),
             pytest.param("namespace", id="part-of-the-namespace-label"),
         ],
     )
@@ -1295,3 +1308,8 @@ class TestEngineFilledPolicyDefaults:
 
         assert spec_differs(sent, held, {})
         assert spec_differs(policy_spec(), moved, {})
+
+    def test_a_held_part_of_the_wrong_type_differs_from_one_left_out(self) -> None:
+        held = policy_spec(UpdateConfig=3)
+
+        assert spec_differs(policy_spec(), held, {})

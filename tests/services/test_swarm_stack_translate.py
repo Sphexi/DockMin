@@ -13,6 +13,7 @@ import pytest
 from app.compose_cli.parsers import ResolvedProject
 from app.docker_engine.swarm_resources import SecretDriver
 from app.services.swarm_stack_translate import (
+    NETWORK_BODY_KEYS,
     ServiceItem,
     Source,
     Translation,
@@ -22,6 +23,7 @@ from app.services.swarm_stack_translate import (
     compose_path,
     translate,
 )
+from app.services.swarm_stack_values import IPAM_KEYS
 
 SAMPLES = Path(__file__).parents[1] / "swarm_stack_samples"
 NAMESPACE = "Shop"
@@ -1807,6 +1809,22 @@ def test_a_service_without_an_image_is_refused() -> None:
     del doc["services"]["web"]["image"]
 
     assert "services.web.image" in refusal(doc).fields
+
+
+def test_every_field_name_a_network_can_send_is_known_to_the_secret_search() -> None:
+    pool = {"subnet": "10.0.0.0/24", "gateway": "10.0.0.1", "ip_range": "10.0.0.0/25"}
+    network = {
+        "name": "shop_n",
+        "driver_opts": {"o": "v"},
+        "ipam": {"driver": "default", "config": [pool]},
+    }
+    translation = translate_model(with_section("networks", {"n": network}, networks={"n": None}))
+
+    body = translation.networks[0].body
+    ipam = body["IPAM"]
+
+    assert set(body) == NETWORK_BODY_KEYS
+    assert {*ipam, *ipam["Config"][0]} == IPAM_KEYS
 
 
 NETWORKS = {"n": {"name": "shop_n", "ipam": {}}}

@@ -16,6 +16,12 @@ from app.auth.errors import (
 from app.auth.principal import Principal
 from app.db.repositories.environment import EnvironmentRepository
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import (
+    ContainerSpecView,
+    ServiceSpecView,
+    TaskTemplateView,
+    entries_of,
+)
 from app.docker_engine.models import Network, ServiceStatus, SwarmService
 from app.logging import DEFAULT_SCRUBBER
 from app.registry_client.references import ReferenceInvalid, parse_reference
@@ -81,9 +87,7 @@ from app.services.swarm_common import (
     SECRET_UNAVAILABLE,
     PinnedImage,
     ServiceImage,
-    entries_of,
     manager_node_id,
-    mapping_of,
     pin_image,
     resolve_file,
     resolve_network,
@@ -117,7 +121,6 @@ __all__ = [
     "Entry",
     "SwarmServiceBase",
     "as_int",
-    "as_list",
     "binding_actor",
     "clip",
     "display_image",
@@ -207,10 +210,6 @@ def display_image(image: str) -> str:
     return image
 
 
-def as_list(value: Any) -> list[Any]:
-    return list(value) if isinstance(value, list) else []
-
-
 def as_int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -247,7 +246,7 @@ def ports_of(service: SwarmService) -> tuple[PortView, ...]:
             str(p.get("Protocol") or "tcp"),
             str(p.get("PublishMode") or "ingress"),
         )
-        for p in entries_of(mapping_of(service.spec.endpoint_spec).get("Ports"))[:MAX_LIST_ROWS]
+        for p in entries_of(service.spec.endpoint_spec.get("Ports"))[:MAX_LIST_ROWS]
     )
 
 
@@ -330,12 +329,8 @@ def _duration(value: Any) -> str | None:
     return format_exact_duration(number)
 
 
-def resources_view(task: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
-    resources = mapping_of(task.get("Resources"))
-    limits, reservations = (
-        mapping_of(resources.get("Limits")),
-        mapping_of(resources.get("Reservations")),
-    )
+def resources_view(task: TaskTemplateView) -> tuple[tuple[str, str], ...]:
+    limits, reservations = task.limits, task.reservations
 
     def cpus(value: Any) -> str | None:
         number = as_int(value)
@@ -369,8 +364,8 @@ def rollout_view(node: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     )
 
 
-def restart_view(task: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
-    restart = mapping_of(task.get("RestartPolicy"))
+def restart_view(task: TaskTemplateView) -> tuple[tuple[str, str], ...]:
+    restart = task.restart_policy
     return _pairs(
         ("Condition", restart.get("Condition")),
         ("Delay", _duration(restart.get("Delay"))),
@@ -379,9 +374,9 @@ def restart_view(task: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     )
 
 
-def env_view(container: Mapping[str, Any], administrator: bool) -> tuple[EnvView, ...]:
+def env_view(container: ContainerSpecView, administrator: bool) -> tuple[EnvView, ...]:
     views: list[EnvView] = []
-    for entry in as_list(container.get("Env"))[: MAX_LIST_ROWS * 2]:
+    for entry in container.env[: MAX_LIST_ROWS * 2]:
         if not isinstance(entry, str):
             continue
         key, _, value = entry.partition("=")
@@ -394,9 +389,9 @@ def env_view(container: Mapping[str, Any], administrator: bool) -> tuple[EnvView
     return tuple(views)
 
 
-def mount_view(container: Mapping[str, Any], administrator: bool) -> tuple[MountView, ...]:
+def mount_view(container: ContainerSpecView, administrator: bool) -> tuple[MountView, ...]:
     views: list[MountView] = []
-    for mount in entries_of(container.get("Mounts"))[:MAX_LIST_ROWS]:
+    for mount in entries_of(container.mounts)[:MAX_LIST_ROWS]:
         kind = str(mount.get("Type") or "volume")
         source = mount.get("Source")
         shown = (
@@ -503,7 +498,7 @@ def _nanoseconds(value: Any, default: float) -> float:
 
 def rollout_bound(spec: Mapping[str, Any], running_before: int) -> float:
     """Return the longest, in seconds, a rolling update of this spec is waited for."""
-    update = mapping_of(spec.get("UpdateConfig"))
+    update = ServiceSpecView(spec).update_config
     parallelism = max(as_int(update.get("Parallelism")) or 1, 1)
     monitor = _nanoseconds(update.get("Monitor"), DEFAULT_MONITOR_SECONDS)
     delay = _nanoseconds(update.get("Delay"), 0.0)
@@ -888,9 +883,8 @@ async def volume_node_environment(
 
 def _slots_of(form: ServiceInput, spec: Mapping[str, Any]) -> dict[str, list[int]]:
     """Map each mount and network of the final spec to the form row that produced it."""
-    container = mapping_of(mapping_of(spec.get("TaskTemplate")).get("ContainerSpec"))
     by_key = {(row.target, row.type): row.slot for row in form.mounts}
     mounts: list[int] = []
-    for ordinal, mount in enumerate(entries_of(container.get("Mounts"))):
+    for ordinal, mount in enumerate(entries_of(ServiceSpecView(spec).task.container.mounts)):
         mounts.append(by_key.get((str(mount.get("Target")), str(mount.get("Type"))), ordinal))
     return {"mounts": mounts, "networks": [row.slot for row in form.networks]}

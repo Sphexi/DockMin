@@ -215,21 +215,35 @@ class TestSwarmTasks:
         with pytest.raises(EngineError):
             await probe.find_task(MANAGER_REF, CANDIDATE, None)
 
-    async def test_the_containers_own_task_is_read_alone_even_before_it_reports_a_container(
+    async def test_a_named_task_that_reports_the_container_is_read_alone(
         self, swarm: SwarmRig
     ) -> None:
         service_id = swarm.host.add_service(plain_spec("dockmin"))
         [task_id] = swarm.host.service_tasks(service_id)
-        del swarm.host.tasks[task_id]["Status"]["ContainerStatus"]
+        swarm.host.tasks[task_id]["Status"]["ContainerStatus"]["ContainerID"] = CANDIDATE
         probe = probe_of(swarm.database, swarm.runtime, swarm.engine)
 
         found = await probe.find_task(MANAGER_REF, CANDIDATE, task_id)
-        elsewhere = await probe.find_task(MANAGER_REF, CANDIDATE, TASK)
 
         assert present(found).swarm_service_id == service_id
-        assert present(found).swarm_node_id == MANAGER
-        assert elsewhere is None
         assert swarm.host.calls("GET", "/tasks") == []
+
+    @pytest.mark.parametrize("named", ["invented", "anothers", "silent"])
+    async def test_a_named_task_that_does_not_report_the_container_is_not_believed(
+        self, swarm: SwarmRig, named: str
+    ) -> None:
+        own = swarm.host.add_service(plain_spec("dockmin"))
+        [own_task] = swarm.host.service_tasks(own)
+        swarm.host.tasks[own_task]["Status"]["ContainerStatus"]["ContainerID"] = CANDIDATE
+        [another] = swarm.host.service_tasks(swarm.host.add_service(plain_spec("other")))
+        [silent] = swarm.host.service_tasks(swarm.host.add_service(plain_spec("silent")))
+        del swarm.host.tasks[silent]["Status"]["ContainerStatus"]
+        hints = {"invented": TASK, "anothers": another, "silent": silent}
+        probe = probe_of(swarm.database, swarm.runtime, swarm.engine)
+
+        found = await probe.find_task(MANAGER_REF, CANDIDATE, hints[named])
+
+        assert present(found).swarm_service_id == own
 
 
 class TestLargeTaskLists:
@@ -344,3 +358,25 @@ class TestTasksWithoutAContainerId:
         clock[0] = STUCK_FOR_SECONDS
 
         assert await probe.find_task(MANAGER_REF, CANDIDATE, None) is None
+        assert probe.unreported()
+
+    async def test_a_look_the_manager_did_not_answer_starts_the_limit_again(
+        self, swarm: SwarmRig
+    ) -> None:
+        self.add_task(swarm, "dockmin", "starting")
+        clock = [0.0]
+        state = partial_runtime(database=swarm.database, auth=swarm.runtime, engine=swarm.engine)
+        probe = EngineSelfProbe(
+            session=state.session, hosts=host_clients_of(state), now=lambda: clock[0]
+        )
+        await probe.environments()
+        with pytest.raises(TasksUnsettled):
+            await probe.find_task(MANAGER_REF, CANDIDATE, None)
+        await probe.environments()
+        clock[0] = STUCK_FOR_SECONDS
+        await probe.environments()
+
+        with pytest.raises(TasksUnsettled):
+            await probe.find_task(MANAGER_REF, CANDIDATE, None)
+
+        assert not probe.unreported()

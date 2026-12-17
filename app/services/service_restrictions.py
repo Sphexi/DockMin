@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from app.docker_engine.documents import ServiceSpecView, entries_of, mapping_of
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
     ALLOWED_LOG_OPTION_KEYS,
@@ -496,57 +497,39 @@ class ServiceReferences:
     secrets: tuple[tuple[str, str, str], ...] = ()
 
 
-def _mapping(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _listed(value: Any) -> list[Any]:
-    return list(value) if isinstance(value, list | tuple) else []
-
-
-def _entries(value: Any) -> list[Mapping[str, Any]]:
-    if not isinstance(value, list | tuple):
-        return []
-    return [entry for entry in value if isinstance(entry, Mapping)]
-
-
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _container_of(spec: Mapping[str, Any]) -> Mapping[str, Any]:
-    return _mapping(_mapping(spec.get("TaskTemplate")).get("ContainerSpec"))
-
-
 def references(spec: Mapping[str, Any]) -> ServiceReferences:
     """Return the networks, named volumes, configs and secrets a spec references."""
-    task = _mapping(spec.get("TaskTemplate"))
-    container = _container_of(spec)
+    task = ServiceSpecView(spec).task
+    container = task.container
     networks = tuple(
         (_text(entry.get("Target")), f"TaskTemplate.Networks[{ordinal}]")
-        for ordinal, entry in enumerate(_listed(task.get("Networks")))
+        for ordinal, entry in enumerate(task.networks)
         if isinstance(entry, Mapping) and _text(entry.get("Target"))
     )
     volumes = tuple(
         (_text(entry.get("Source")), entry.get("ReadOnly") is True, _text(entry.get("Target")))
-        for entry in _entries(container.get("Mounts"))
+        for entry in entries_of(container.mounts)
         if entry.get("Type") == "volume" and _text(entry.get("Source"))
     )
     configs = tuple(
         (
             _text(entry.get("ConfigID")),
             _text(entry.get("ConfigName")),
-            _text(_mapping(entry.get("File")).get("Name")),
+            _text(mapping_of(entry.get("File")).get("Name")),
         )
-        for entry in _entries(container.get("Configs"))
+        for entry in entries_of(container.configs)
     )
     secrets = tuple(
         (
             _text(entry.get("SecretID")),
             _text(entry.get("SecretName")),
-            _text(_mapping(entry.get("File")).get("Name")),
+            _text(mapping_of(entry.get("File")).get("Name")),
         )
-        for entry in _entries(container.get("Secrets"))
+        for entry in entries_of(container.secrets)
     )
     return ServiceReferences(networks, volumes, configs, secrets)
 
@@ -595,9 +578,7 @@ def parse_constraint(text: str) -> tuple[str, str, str] | None:
 
 def constraints_of(spec: Mapping[str, Any]) -> tuple[str, ...]:
     """Return the placement constraints of a spec as written."""
-    placement = _mapping(_mapping(spec.get("TaskTemplate")).get("Placement"))
-    raw = placement.get("Constraints")
-    return tuple(item for item in raw if isinstance(item, str)) if isinstance(raw, list) else ()
+    return ServiceSpecView(spec).task.constraints
 
 
 def pinned_to(spec: Mapping[str, Any], node_id: str) -> bool:
@@ -661,7 +642,7 @@ def volume_placement_findings(
     if volume_pin_exempt(before, after):
         return []
     findings: list[Finding] = []
-    for ordinal, entry in enumerate(_listed(_container_of(after).get("Mounts"))):
+    for ordinal, entry in enumerate(ServiceSpecView(after).task.container.mounts):
         if (
             not isinstance(entry, Mapping)
             or entry.get("Type") != "volume"

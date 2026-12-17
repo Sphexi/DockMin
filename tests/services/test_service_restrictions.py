@@ -523,6 +523,34 @@ def test_values_of_the_wrong_container_type_are_unknown_options_not_errors() -> 
     assert find_restricted_service({}) == []
 
 
+WRONG_TYPE = 3
+
+
+@pytest.mark.parametrize(
+    ("spec", "path"),
+    [
+        (top(TaskTemplate=WRONG_TYPE), "TaskTemplate"),
+        (top(Mode=WRONG_TYPE), "Mode"),
+        (top(UpdateConfig=WRONG_TYPE), "UpdateConfig"),
+        (top(EndpointSpec=WRONG_TYPE), "EndpointSpec"),
+        (top(EndpointSpec={"Ports": WRONG_TYPE}), "EndpointSpec.Ports"),
+        (task(ContainerSpec=WRONG_TYPE), "TaskTemplate.ContainerSpec"),
+        (task(Networks=WRONG_TYPE), "TaskTemplate.Networks"),
+        (task(RestartPolicy=WRONG_TYPE), "TaskTemplate.RestartPolicy"),
+        (task(Resources=WRONG_TYPE), "TaskTemplate.Resources"),
+        (task(Resources={"Limits": WRONG_TYPE}), "TaskTemplate.Resources.Limits"),
+        (task(Resources={"Reservations": WRONG_TYPE}), "TaskTemplate.Resources.Reservations"),
+        (task(Placement=WRONG_TYPE), "TaskTemplate.Placement"),
+        (task(Placement={"Preferences": WRONG_TYPE}), "TaskTemplate.Placement.Preferences"),
+        (container(Mounts=WRONG_TYPE), "TaskTemplate.ContainerSpec.Mounts"),
+        (container(Configs=WRONG_TYPE), "TaskTemplate.ContainerSpec.Configs"),
+        (container(Secrets=WRONG_TYPE), "TaskTemplate.ContainerSpec.Secrets"),
+    ],
+)
+def test_a_part_of_the_wrong_type_is_refused_at_its_own_path(spec: Spec, path: str) -> None:
+    assert path in paths(spec)
+
+
 def test_findings_name_the_form_row_the_user_typed_when_slots_are_given() -> None:
     mounts = container(
         Mounts=[

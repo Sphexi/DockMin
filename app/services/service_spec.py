@@ -8,6 +8,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Literal, cast
 
 from app.auth.errors import ValidationFailed
+from app.docker_engine.documents import (
+    ServiceSpecView,
+    TaskTemplateView,
+    entries_of,
+    items_of,
+    mapping_of,
+)
 from app.logging import DEFAULT_SCRUBBER
 from app.services.access import RESERVED_LABELS, SubmittedLabels
 from app.services.container_spec import (
@@ -556,7 +563,7 @@ def _stored_scalars(
     for name, path in _STORED_SCALARS.items():
         node: Any = spec
         for step in path:
-            node = _map(node).get(step)
+            node = mapping_of(node).get(step)
         if name in shown and isinstance(node, int | float) and not isinstance(node, bool):
             found[name] = (shown[name], node)
     return found
@@ -1064,22 +1071,12 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _map(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
 def _child(parent: dict[str, Any], key: str) -> dict[str, Any]:
     value = parent.get(key)
     if not isinstance(value, dict):
         value = {}
         parent[key] = value
     return value
-
-
-def _entries(value: Any) -> list[Mapping[str, Any]]:
-    return (
-        [entry for entry in value if isinstance(entry, Mapping)] if isinstance(value, list) else []
-    )
 
 
 def _put(node: dict[str, Any], key: str, value: Any) -> None:
@@ -1118,9 +1115,9 @@ def _apply(
     *,
     current: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    old = _map(current)
-    old_task = _map(old.get("TaskTemplate"))
-    old_container = _map(old_task.get("ContainerSpec"))
+    held = ServiceSpecView(mapping_of(current))
+    old, old_task = held.document, held.task.document
+    old_container = held.task.container.document
     task = _child(spec, "TaskTemplate")
     container = _child(task, "ContainerSpec")
 
@@ -1132,7 +1129,7 @@ def _apply(
     _put(container, "Configs", _file_entries(service, refs, old_container, "Config") or None)
     _put(container, "Secrets", _file_entries(service, refs, old_container, "Secret") or None)
 
-    labels = _labels(service, _map(old.get("Labels")))
+    labels = _labels(service, held.labels)
     _put(spec, "Labels", labels or None)
 
     _write_mode(spec, service, old.get("Mode"))
@@ -1142,7 +1139,7 @@ def _apply(
     _put(task, "Networks", _network_entries(service, refs, old_task) or None)
     _write_rollout(spec, "UpdateConfig", service.update)
     _write_rollout(spec, "RollbackConfig", service.rollback)
-    _write_endpoint(spec, service, old)
+    _write_endpoint(spec, service, held)
     write_task(task, container, old_task, old_container, service.task)
 
     check_labels(spec, current)
@@ -1155,8 +1152,7 @@ def _unresolved(name: str) -> ValidationFailed:
 
 def _env_entries(service: ServiceInput, old: Mapping[str, Any]) -> list[str]:
     existing: dict[str, str] = {}
-    raw = old.get("Env")
-    for entry in raw if isinstance(raw, list) else []:
+    for entry in items_of(old.get("Env")):
         if isinstance(entry, str):
             existing.setdefault(entry.partition("=")[0], entry)
     entries: list[str] = []
@@ -1183,7 +1179,7 @@ def _labels(service: ServiceInput, old: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _mount_entries(service: ServiceInput, old: Mapping[str, Any]) -> list[dict[str, Any]]:
-    held = _entries(old.get("Mounts"))
+    held = entries_of(old.get("Mounts"))
     matched: dict[int, dict[str, Any]] = {}
     added: list[dict[str, Any]] = []
     for row in service.mounts:
@@ -1239,7 +1235,7 @@ def _file_entries(
         return modelled
     pending = iter(modelled)
     entries: list[dict[str, Any]] = []
-    for entry in _entries(old.get("Configs")):
+    for entry in entries_of(old.get("Configs")):
         if "File" not in entry or entry.get("Runtime") is not None:
             entries.append(_plain(dict(entry)))
         elif (replacement := next(pending, None)) is not None:
@@ -1251,7 +1247,7 @@ def _file_entries(
 def _network_entries(
     service: ServiceInput, refs: ResolvedRefs, old: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
-    held = _entries(old.get("Networks"))
+    held = entries_of(old.get("Networks"))
     entries: list[dict[str, Any]] = []
     for row in service.networks:
         if row.slot not in refs.networks:
@@ -1336,9 +1332,9 @@ def _write_rollout(spec: dict[str, Any], key: str, rollout: RolloutInput) -> Non
     _tidy(spec, key)
 
 
-def _write_endpoint(spec: dict[str, Any], service: ServiceInput, old: Mapping[str, Any]) -> None:
+def _write_endpoint(spec: dict[str, Any], service: ServiceInput, old: ServiceSpecView) -> None:
     node = _child(spec, "EndpointSpec")
-    held = _entries(_map(old.get("EndpointSpec")).get("Ports"))
+    held = entries_of(old.ports)
     ports: list[dict[str, Any]] = []
     for row in service.ports:
         carried = next(
@@ -1362,15 +1358,15 @@ def _write_endpoint(spec: dict[str, Any], service: ServiceInput, old: Mapping[st
 
 
 def _label_sets(spec: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
-    container = _map(_map(spec.get("TaskTemplate")).get("ContainerSpec"))
-    mounts = [
-        _map(_map(mount).get("VolumeOptions")).get("Labels")
-        for mount in _list(container.get("Mounts"))
-    ]
+    view = ServiceSpecView(spec)
+    container = view.task.container
     return {
-        "service": [_map(spec.get("Labels"))],
-        "container": [_map(container.get("Labels"))],
-        "mount": [_map(labels) for labels in mounts],
+        "service": [view.labels],
+        "container": [container.labels],
+        "mount": [
+            mapping_of(mapping_of(mapping_of(mount).get("VolumeOptions")).get("Labels"))
+            for mount in container.mounts
+        ],
     }
 
 
@@ -1401,7 +1397,7 @@ def check_labels(spec: Mapping[str, Any], baseline: Mapping[str, Any] | None = N
 
 def mode_of(spec: Mapping[str, Any]) -> Literal["replicated", "global", "job"] | None:
     """Return the scheduling mode of a spec, or None when it names none."""
-    mode = _map(spec.get("Mode"))
+    mode = ServiceSpecView(spec).mode
     if "ReplicatedJob" in mode or "GlobalJob" in mode:
         return "job"
     if "Replicated" in mode:
@@ -1413,10 +1409,10 @@ def mode_of(spec: Mapping[str, Any]) -> Literal["replicated", "global", "job"] |
 
 def replicas_of(spec: Mapping[str, Any]) -> int | None:
     """Return the replica count of a replicated service, None for any other mode."""
-    mode = _map(spec.get("Mode"))
+    mode = ServiceSpecView(spec).mode
     if "Replicated" not in mode or "ReplicatedJob" in mode or "GlobalJob" in mode:
         return None
-    replicas = _map(mode.get("Replicated")).get("Replicas")
+    replicas = mapping_of(mode.get("Replicated")).get("Replicas")
     if isinstance(replicas, int) and not isinstance(replicas, bool) and replicas >= 0:
         return replicas
     return 1
@@ -1435,8 +1431,7 @@ def scaled(current: Mapping[str, Any], replicas: int) -> dict[str, Any]:
 
 def force_counter(spec: Mapping[str, Any]) -> int:
     """Return the spec's ForceUpdate counter, 0 when absent."""
-    value = _map(spec.get("TaskTemplate")).get("ForceUpdate")
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+    return ServiceSpecView(spec).task.force_update
 
 
 def forced(current: Mapping[str, Any]) -> dict[str, Any]:
@@ -1449,8 +1444,7 @@ def forced(current: Mapping[str, Any]) -> dict[str, Any]:
 
 def image_of(spec: Mapping[str, Any]) -> str | None:
     """Return the image reference of a spec, None when it names none."""
-    image = _map(_map(spec.get("TaskTemplate")).get("ContainerSpec")).get("Image")
-    return image if isinstance(image, str) and image else None
+    return ServiceSpecView(spec).task.container.image or None
 
 
 def _strip(value: Any) -> Any:
@@ -1465,11 +1459,9 @@ def _strip(value: Any) -> Any:
 
 
 def _project(spec: Mapping[str, Any]) -> dict[str, Any]:
-    task = _map(spec.get("TaskTemplate"))
-    container = _map(task.get("ContainerSpec"))
-    placement = _map(task.get("Placement"))
-    endpoint = _map(spec.get("EndpointSpec"))
-    mode = _map(spec.get("Mode"))
+    view = ServiceSpecView(spec)
+    task, container = view.task.document, view.task.container.document
+    placement, mode = view.task.placement, view.mode
     mode_view: Any
     if "ReplicatedJob" in mode or "GlobalJob" in mode:
         mode_view = ("job", _strip(mode))
@@ -1479,31 +1471,24 @@ def _project(spec: Mapping[str, Any]) -> dict[str, Any]:
         mode_view = ("global",)
     else:
         mode_view = None
-    preferences = [
-        _map(_map(entry).get("Spread")).get("SpreadDescriptor")
-        for entry in _list(placement.get("Preferences"))
-    ]
     ports = [
         {
             **{key: value for key, value in port.items() if key != "Name"},
             "Protocol": port.get("Protocol") or "tcp",
             "PublishMode": port.get("PublishMode") or "ingress",
         }
-        for port in _entries(endpoint.get("Ports"))
+        for port in entries_of(view.ports)
     ]
-    env = container.get("Env")
     return {
         **project_task(task, container),
         "image": container.get("Image"),
         "mode": mode_view,
         "command": [container.get("Command"), container.get("Args")],
-        "environment": sorted(
-            item for item in (env if isinstance(env, list) else []) if isinstance(item, str)
-        ),
+        "environment": sorted(item for item in view.task.container.env if isinstance(item, str)),
         "labels": spec.get("Labels"),
         "placement": [
             placement.get("Constraints"),
-            preferences,
+            view.task.spread_descriptors,
             placement.get("MaxReplicas"),
         ],
         "resources": task.get("Resources"),
@@ -1511,9 +1496,9 @@ def _project(spec: Mapping[str, Any]) -> dict[str, Any]:
         "update_config": spec.get("UpdateConfig"),
         "rollback_config": spec.get("RollbackConfig"),
         "networks": task.get("Networks") or spec.get("Networks"),
-        "ports": [endpoint.get("Mode") or "vip", ports],
+        "ports": [view.endpoint.get("Mode") or "vip", ports],
         "mounts": sorted(
-            (_strip(mount) for mount in _entries(container.get("Mounts"))),
+            (_strip(mount) for mount in entries_of(container.get("Mounts"))),
             key=lambda mount: str((mount or {}).get("Target", "")),
         ),
         "configs": _sorted_refs(container.get("Configs")),
@@ -1567,7 +1552,7 @@ def _remainder(spec: Mapping[str, Any]) -> dict[str, Any]:
 
 def _sorted_refs(value: Any) -> list[Any]:
     return sorted(
-        (_strip(entry) for entry in _entries(value)),
+        (_strip(entry) for entry in entries_of(value)),
         key=lambda entry: str(sorted((entry or {}).items(), key=str)),
     )
 
@@ -1596,8 +1581,9 @@ def form_values(spec: Mapping[str, Any], *, administrator: bool) -> dict[str, st
             return
         values[name] = str(value)
 
-    task = _map(spec.get("TaskTemplate"))
-    container = _map(task.get("ContainerSpec"))
+    view = ServiceSpecView(spec)
+    task = view.task
+    container = task.container.document
     put("name", spec.get("Name"))
     put("image", container.get("Image"))
     mode = mode_of(spec)
@@ -1608,26 +1594,20 @@ def form_values(spec: Mapping[str, Any], *, administrator: bool) -> dict[str, st
     args = container.get("Args")
     if isinstance(args, list) and all(isinstance(item, str) for item in args):
         put("command", shlex.join(args))
-    _env_values(put, container, administrator)
-    _label_values(put, _map(spec.get("Labels")), administrator)
-    placement = _map(task.get("Placement"))
-    constraints = [c for c in _list(placement.get("Constraints")) if isinstance(c, str)]
-    put("constraints", "\n".join(constraints))
-    preferences = [
-        f"spread={_map(_map(p).get('Spread')).get('SpreadDescriptor')}"
-        for p in _list(placement.get("Preferences"))
-        if isinstance(_map(_map(p).get("Spread")).get("SpreadDescriptor"), str)
-    ]
+    _env_values(put, task.container.env, administrator)
+    _label_values(put, view.labels, administrator)
+    put("constraints", "\n".join(task.constraints))
+    preferences = [f"spread={d}" for d in task.spread_descriptors if isinstance(d, str)]
     put("preferences", "\n".join(preferences))
-    put("max_replicas_per_node", _number(placement.get("MaxReplicas")))
-    _resource_values(put, _map(task.get("Resources")))
-    restart = _map(task.get("RestartPolicy"))
+    put("max_replicas_per_node", _number(task.placement.get("MaxReplicas")))
+    _resource_values(put, task)
+    restart = task.restart_policy
     put("restart_condition", restart.get("Condition"))
     put("restart_delay", _duration_text(restart.get("Delay")))
     put("restart_max_attempts", _number(restart.get("MaxAttempts")))
     put("restart_window", _duration_text(restart.get("Window")))
     for prefix, key in (("update", "UpdateConfig"), ("rollback", "RollbackConfig")):
-        node = _map(spec.get(key))
+        node = mapping_of(spec.get(key))
         put(f"{prefix}_parallelism", _number(node.get("Parallelism")))
         put(f"{prefix}_delay", _duration_text(node.get("Delay")))
         put(f"{prefix}_failure_action", node.get("FailureAction"))
@@ -1636,15 +1616,12 @@ def form_values(spec: Mapping[str, Any], *, administrator: bool) -> dict[str, st
         if isinstance(ratio, int | float) and not isinstance(ratio, bool):
             put(f"{prefix}_max_failure_ratio", format(Decimal(str(ratio)).normalize(), "f"))
         put(f"{prefix}_order", node.get("Order"))
-    endpoint = _map(spec.get("EndpointSpec"))
-    put("endpoint_mode", endpoint.get("Mode"))
-    _row_values(put, task, container, endpoint)
-    task_values(put, task, container, administrator=administrator, duration_text=_duration_text)
+    put("endpoint_mode", view.endpoint.get("Mode"))
+    _row_values(put, view)
+    task_values(
+        put, task.document, container, administrator=administrator, duration_text=_duration_text
+    )
     return values
-
-
-def _list(value: Any) -> list[Any]:
-    return list(value) if isinstance(value, list) else []
 
 
 def _number(value: Any) -> int | None:
@@ -1669,8 +1646,8 @@ def _duration_text(value: Any) -> str | None:
     return None if number is None or number < 0 else format_exact_duration(number)
 
 
-def _resource_values(put: Callable[[str, Any], None], resources: Mapping[str, Any]) -> None:
-    limits, reservations = _map(resources.get("Limits")), _map(resources.get("Reservations"))
+def _resource_values(put: Callable[[str, Any], None], task: TaskTemplateView) -> None:
+    limits, reservations = task.limits, task.reservations
     for name, source in (
         ("cpu_limit", limits.get("NanoCPUs")),
         ("cpu_reservation", reservations.get("NanoCPUs")),
@@ -1688,8 +1665,8 @@ def _resource_values(put: Callable[[str, Any], None], resources: Mapping[str, An
     put("pids_limit", _number(limits.get("Pids")) or None)
 
 
-def _env_values(put: Callable[[str, Any], None], container: Mapping[str, Any], admin: bool) -> None:
-    for ordinal, entry in enumerate(_list(container.get("Env"))):
+def _env_values(put: Callable[[str, Any], None], env: Sequence[Any], admin: bool) -> None:
+    for ordinal, entry in enumerate(env):
         if not isinstance(entry, str):
             continue
         key, _, value = entry.partition("=")
@@ -1713,40 +1690,36 @@ def _label_values(put: Callable[[str, Any], None], labels: Mapping[str, Any], ad
         ordinal += 1
 
 
-def _row_values(
-    put: Callable[[str, Any], None],
-    task: Mapping[str, Any],
-    container: Mapping[str, Any],
-    endpoint: Mapping[str, Any],
-) -> None:
-    for ordinal, network in enumerate(_list(task.get("Networks"))):
-        entry = _map(network)
+def _row_values(put: Callable[[str, Any], None], spec: ServiceSpecView) -> None:
+    container = spec.task.container
+    for ordinal, network in enumerate(spec.task.networks):
+        entry = mapping_of(network)
         put(f"network-{ordinal}-name", entry.get("Target"))
-        aliases = [a for a in _list(entry.get("Aliases")) if isinstance(a, str)]
+        aliases = [a for a in items_of(entry.get("Aliases")) if isinstance(a, str)]
         put(f"network-{ordinal}-aliases", " ".join(aliases))
-    for ordinal, port in enumerate(_list(endpoint.get("Ports"))):
-        entry = _map(port)
+    for ordinal, port in enumerate(spec.ports):
+        entry = mapping_of(port)
         put(f"port-{ordinal}-target", _number(entry.get("TargetPort")))
         put(f"port-{ordinal}-published", _number(entry.get("PublishedPort")) or None)
         put(f"port-{ordinal}-protocol", entry.get("Protocol") or "tcp")
         put(f"port-{ordinal}-mode", entry.get("PublishMode") or "ingress")
-    for ordinal, mount in enumerate(_list(container.get("Mounts"))):
-        entry = _map(mount)
+    for ordinal, mount in enumerate(container.mounts):
+        entry = mapping_of(mount)
         if entry.get("Type") not in _MODELLED_MOUNT_TYPES:
             continue
         put(f"mount-{ordinal}-type", entry.get("Type"))
         put(f"mount-{ordinal}-source", entry.get("Source"))
         put(f"mount-{ordinal}-target", entry.get("Target"))
         put(f"mount-{ordinal}-read_only", "on" if entry.get("ReadOnly") is True else None)
-        size = _number(_map(entry.get("TmpfsOptions")).get("SizeBytes"))
+        size = _number(mapping_of(entry.get("TmpfsOptions")).get("SizeBytes"))
         put(f"mount-{ordinal}-tmpfs_size", format_memory(size) if size else None)
     for group, key, prefix in (
-        ("Configs", "Config", "config"),
-        ("Secrets", "Secret", "secret"),
+        (container.configs, "Config", "config"),
+        (container.secrets, "Secret", "secret"),
     ):
-        for ordinal, reference in enumerate(_list(container.get(group))):
-            entry = _map(reference)
-            file = _map(entry.get("File"))
+        for ordinal, reference in enumerate(group):
+            entry = mapping_of(reference)
+            file = mapping_of(entry.get("File"))
             if not file:
                 continue
             put(f"{prefix}-{ordinal}-name", entry.get(f"{key}Name"))

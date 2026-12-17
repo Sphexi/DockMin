@@ -10,6 +10,7 @@ from app.compose_cli.parsers import ResolvedProject
 from app.db.repositories.environment import Environment
 from app.db.repositories.stack import StoredStack
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import ServiceSpecView, TaskTemplateView
 from app.docker_engine.models import (
     Network,
     ServiceDocument,
@@ -39,6 +40,7 @@ from app.services.stack_restrictions import (
 )
 from app.services.stack_views import VariableSet
 from app.services.swarm_stack_translate import (
+    NETWORK_BODY_KEYS,
     FileItem,
     ServiceItem,
     Source,
@@ -48,6 +50,7 @@ from app.services.swarm_stack_translate import (
     compose_path,
     translate,
 )
+from app.services.swarm_stack_values import IPAM_KEYS
 from app.services.swarm_stacks import (
     NamespaceMembers,
 )
@@ -78,14 +81,7 @@ _NETWORK_SETTINGS: Final[Mapping[str, str]] = {
     "Options": "driver_opts",
     "IPAM": "ipam",
 }
-_FIXED_KEYS: Final = KNOWN_FIELD_NAMES | {
-    "IPAM",
-    "Driver",
-    "Config",
-    "Subnet",
-    "Gateway",
-    "IPRange",
-}
+_FIXED_KEYS: Final = KNOWN_FIELD_NAMES | NETWORK_BODY_KEYS | IPAM_KEYS
 _EQUIVALENT_OPTIONS: Final[Mapping[str, str]] = {"volume_driver": "volume_option"}
 
 
@@ -443,30 +439,20 @@ def _mode_changes(translation: Translation, cluster: _Cluster) -> None:
 
 def _current_image(document: ServiceDocument | None, held: Any) -> str | None:
     if document is not None:
-        container = document.spec.get("TaskTemplate", {}).get("ContainerSpec", {})
-        image = container.get("Image") if isinstance(container, Mapping) else None
-        return image if isinstance(image, str) else None
-    if held is not None:
-        image = held.spec.task_template.get("ContainerSpec", {}).get("Image")
-        return image if isinstance(image, str) else None
-    return None
+        return ServiceSpecView(document.spec).task.container.image
+    return None if held is None else TaskTemplateView(held.spec.task_template).container.image
 
 
 def _force_update(document: ServiceDocument | None) -> int:
-    if document is None:
-        return 0
-    task = document.spec.get("TaskTemplate", {})
-    counter = task.get("ForceUpdate") if isinstance(task, Mapping) else None
-    return counter if isinstance(counter, int) and not isinstance(counter, bool) else 0
+    return 0 if document is None else ServiceSpecView(document.spec).task.force_update
 
 
 def _referenced_by(services: Sequence[Any]) -> set[str]:
     ids: set[str] = set()
     for service in services:
-        container = service.spec.task_template.get("ContainerSpec", {})
-        if not isinstance(container, Mapping):
-            continue
+        container = TaskTemplateView(service.spec.task_template).container.document
         for group, id_key in (("Configs", "ConfigID"), ("Secrets", "SecretID")):
+            # A group that cannot be iterated raises; read as empty it would free its files.
             for reference in container.get(group) or ():
                 if isinstance(reference, Mapping) and isinstance(reference.get(id_key), str):
                     ids.add(reference[id_key])
@@ -476,12 +462,9 @@ def _referenced_by(services: Sequence[Any]) -> set[str]:
 def _networks_of(services: Sequence[Any]) -> set[str]:
     targets: set[str] = set()
     for service in services:
-        attachments = service.spec.task_template.get("Networks")
-        if not isinstance(attachments, list):
-            continue
         targets.update(
             entry["Target"]
-            for entry in attachments
+            for entry in TaskTemplateView(service.spec.task_template).networks
             if isinstance(entry, Mapping) and isinstance(entry.get("Target"), str)
         )
     return targets

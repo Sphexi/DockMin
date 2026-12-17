@@ -173,6 +173,11 @@ class TranslationInput:
     companions: tuple[str, ...] = ()
 
 
+NETWORK_BODY_KEYS: Final = frozenset(
+    {"Name", "Driver", "Attachable", "Internal", "EnableIPv6", "Labels", "Options", "IPAM"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class NetworkItem:
     """A network the stack uses: a body to create, or an external one to resolve by name."""

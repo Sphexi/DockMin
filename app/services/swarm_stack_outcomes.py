@@ -7,6 +7,7 @@ from typing import Any, Final
 from app.db.repositories.stack import (
     StackStatus,
 )
+from app.docker_engine.documents import ServiceSpecView
 from app.docker_engine.errors import Conflict, EngineError
 from app.services.access import (
     ResourceType,
@@ -53,9 +54,7 @@ class SwarmStackOutcome:
 
 
 def force_update_counter(spec: Mapping[str, Any]) -> int:
-    task = spec.get("TaskTemplate")
-    value = task.get("ForceUpdate") if isinstance(task, Mapping) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return ServiceSpecView(spec).task.force_update
 
 
 def in_use(error: EngineError) -> bool:

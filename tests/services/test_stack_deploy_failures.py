@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import app.services.stack_run_lifecycle as stack_run_lifecycle
 import app.services.stack_runs as stack_runs
 from app.logging import REDACTED
 from app.services.object_locks import ObjectKey
@@ -325,7 +326,7 @@ async def test_a_deploy_cancelled_after_its_first_pull_runs_to_its_end_and_recor
 async def test_a_cancel_that_outlasts_the_settle_window_keeps_the_locks_and_writes_one_late_success(
     stack_rig: Rig, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(stack_runs, "SETTLE_MARGIN_SECONDS", SETTLE_WINDOW - LATE_TIMEOUT)
+    monkeypatch.setattr(stack_run_lifecycle, "SETTLE_MARGIN_SECONDS", SETTLE_WINDOW - LATE_TIMEOUT)
     rig = stack_rig
     record = tmp_path_factory.mktemp("records") / "calls.jsonl"
     await register(rig, "only", environments=(ENV_B,))
@@ -374,7 +375,7 @@ async def test_a_cancel_that_outlasts_the_settle_window_keeps_the_locks_and_writ
 async def test_a_cancel_that_outlasts_the_settle_window_and_times_out_writes_one_late_failure(
     stack_rig: Rig, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(stack_runs, "SETTLE_MARGIN_SECONDS", SETTLE_WINDOW - LATE_TIMEOUT)
+    monkeypatch.setattr(stack_run_lifecycle, "SETTLE_MARGIN_SECONDS", SETTLE_WINDOW - LATE_TIMEOUT)
     rig = stack_rig
     record = tmp_path_factory.mktemp("records") / "calls.jsonl"
     await rig.services.actions.create(

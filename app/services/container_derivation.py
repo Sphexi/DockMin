@@ -11,6 +11,7 @@ from typing import Any, Final, Literal
 from pydantic import ValidationError
 
 from app.auth.errors import ValidationFailed
+from app.docker_engine.documents import HostConfigView, items_of, mapping_of
 from app.logging import DEFAULT_SCRUBBER
 from app.services.access import RESERVED_LABELS, SWARM_SERVICE_LABEL
 from app.services.container_restrictions import (
@@ -153,9 +154,9 @@ def image_is_id(reference: str) -> bool:
 
 def recreate_blockers(inspect: Mapping[str, Any], *, pull: bool) -> tuple[Blocker, ...]:
     """Return the reasons this container cannot be recreated, empty when it can."""
-    config = _mapping(inspect.get("Config"))
-    host = _mapping(inspect.get("HostConfig"))
-    labels = _mapping(config.get("Labels"))
+    config = mapping_of(inspect.get("Config"))
+    host = mapping_of(inspect.get("HostConfig"))
+    labels = mapping_of(config.get("Labels"))
     blockers: list[Blocker] = []
     if inspect.get("LabelsTruncated") is True:
         blockers.append("labels_truncated")
@@ -197,7 +198,7 @@ def derive_recreate(
         and not entry.get("Source")
         and isinstance(entry.get("Target"), str)
     }
-    for mount in _list(inspect.get("Mounts")):
+    for mount in items_of(inspect.get("Mounts")):
         if not isinstance(mount, Mapping) or mount.get("Type") != "volume":
             continue
         name, destination = mount.get("Name"), mount.get("Destination")
@@ -253,21 +254,13 @@ def spec_from_inspect(
     ).run()
 
 
-def _mapping(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _network_name(mode: str, networks: Mapping[str, Any]) -> str:
     """Return the attached network's name when `NetworkMode` names it by id."""
     if not mode or mode in networks:
         return mode
     abbreviated = _NETWORK_ID_PREFIX.fullmatch(mode) is not None
     for name, endpoint in networks.items():
-        network_id = _mapping(endpoint).get("NetworkID")
+        network_id = mapping_of(endpoint).get("NetworkID")
         if not isinstance(network_id, str) or not network_id:
             continue
         if network_id == mode or (abbreviated and network_id.startswith(mode)):
@@ -276,7 +269,7 @@ def _network_name(mode: str, networks: Mapping[str, Any]) -> str:
 
 
 def _str_list(value: Any) -> list[str]:
-    return [item for item in _list(value) if isinstance(item, str)]
+    return [item for item in items_of(value) if isinstance(item, str)]
 
 
 def _short_id(inspect: Mapping[str, Any]) -> str:
@@ -292,8 +285,8 @@ def _prepare(
     image_inspect: Mapping[str, Any] | None,
     defaults: DaemonDefaults | None,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
-    config = copy.deepcopy(dict(_mapping(inspect.get("Config"))))
-    host = copy.deepcopy(dict(_mapping(inspect.get("HostConfig"))))
+    config = copy.deepcopy(dict(mapping_of(inspect.get("Config"))))
+    host = copy.deepcopy(dict(mapping_of(inspect.get("HostConfig"))))
     if not config.get("Image"):
         config["Image"] = inspect.get("Image", "")
     short = _short_id(inspect)
@@ -301,8 +294,7 @@ def _prepare(
         del config["Hostname"]
     config.pop("MacAddress", None)
     host.pop("ContainerIDFile", None)
-    mode = host.get("NetworkMode")
-    if isinstance(mode, str) and mode.startswith("container:"):
+    if HostConfigView(host).network_mode.startswith("container:"):
         # The Engine refuses a hostname or domain name on a container that shares another's network.
         config.pop("Hostname", None)
         config.pop("Domainname", None)
@@ -314,7 +306,7 @@ def _prepare(
         host.pop("ReadonlyPaths")
     if defaults is not None:
         _drop_daemon_defaults(host, defaults)
-    image_config = _mapping(image_inspect).get("Config")
+    image_config = mapping_of(image_inspect).get("Config")
     if not isinstance(image_config, Mapping):
         return config, host, True
     _subtract_image_defaults(config, image_config)
@@ -350,7 +342,7 @@ def _subtract_image_defaults(config: dict[str, Any], image: Mapping[str, Any]) -
         config["Env"] = [e for e in config["Env"] if e not in image_env]
         if not config["Env"]:
             del config["Env"]
-    image_labels = _mapping(image.get("Labels"))
+    image_labels = mapping_of(image.get("Labels"))
     if isinstance(config.get("Labels"), dict):
         config["Labels"] = {
             k: v
@@ -360,7 +352,7 @@ def _subtract_image_defaults(config: dict[str, Any], image: Mapping[str, Any]) -
         if not config["Labels"]:
             del config["Labels"]
     for key in ("ExposedPorts", "Volumes"):
-        image_keys = _mapping(image.get(key))
+        image_keys = mapping_of(image.get(key))
         if isinstance(config.get(key), dict):
             config[key] = {k: v for k, v in config[key].items() if k not in image_keys}
             if not config[key]:
@@ -372,10 +364,10 @@ def _subtract_image_defaults(config: dict[str, Any], image: Mapping[str, Any]) -
 
 def _declared_destinations(host: Mapping[str, Any]) -> set[str]:
     declared: set[str] = set()
-    for entry in _str_list(host.get("Binds")):
+    for entry in _str_list(HostConfigView(host).binds):
         parts = entry.split(":")
         declared.add(parts[1] if len(parts) >= 2 else parts[0])
-    for mount in _list(host.get("Mounts")):
+    for mount in HostConfigView(host).mounts:
         if isinstance(mount, Mapping) and isinstance(mount.get("Target"), str):
             declared.add(mount["Target"])
     return declared
@@ -383,7 +375,7 @@ def _declared_destinations(host: Mapping[str, Any]) -> set[str]:
 
 def _binds_volume_names(host: Mapping[str, Any]) -> set[str]:
     names: set[str] = set()
-    for entry in _str_list(host.get("Binds")):
+    for entry in _str_list(HostConfigView(host).binds):
         source = entry.split(":", 1)[0]
         if ":" in entry and VOLUME_NAME.fullmatch(source):
             names.add(source)
@@ -393,10 +385,10 @@ def _binds_volume_names(host: Mapping[str, Any]) -> set[str]:
 def _endpoints(
     inspect: Mapping[str, Any], host: Mapping[str, Any], short: str
 ) -> dict[str, dict[str, Any]]:
-    mode = host.get("NetworkMode")
-    if isinstance(mode, str) and (mode in ("host", "none") or mode.startswith("container:")):
+    mode = HostConfigView(host).network_mode
+    if mode in ("host", "none") or mode.startswith("container:"):
         return {}
-    networks = _mapping(_mapping(inspect.get("NetworkSettings")).get("Networks"))
+    networks = mapping_of(mapping_of(inspect.get("NetworkSettings")).get("Networks"))
     container_id = str(inspect.get("Id", ""))
     endpoints: dict[str, dict[str, Any]] = {}
     for name, endpoint in networks.items():
@@ -581,7 +573,7 @@ class _Duplicator:
     def _mounts(self) -> None:
         rows: list[dict[str, Any]] = []
         declared: set[str] = set()
-        for ordinal, mount in enumerate(_list(self._take(self.host, "Mounts"))):
+        for ordinal, mount in enumerate(items_of(self._take(self.host, "Mounts"))):
             row = self._mount_row(ordinal, mount)
             if row is not None:
                 rows.append(row)
@@ -595,11 +587,11 @@ class _Duplicator:
         for target, options in (tmpfs if isinstance(tmpfs, dict) else {}).items():
             rows.append(self._tmpfs_row(target, options))
             declared.add(target)
-        image_volumes = _mapping(
-            _mapping(_mapping(self.image_inspect).get("Config")).get("Volumes")
+        image_volumes = mapping_of(
+            mapping_of(mapping_of(self.image_inspect).get("Config")).get("Volumes")
         )
         self.config.pop("Volumes", None)
-        for mount in _list(self.inspect.get("Mounts")):
+        for mount in items_of(self.inspect.get("Mounts")):
             if not isinstance(mount, Mapping) or mount.get("Type") != "volume":
                 continue
             destination = mount.get("Destination")
@@ -624,7 +616,7 @@ class _Duplicator:
         if kind == "bind":
             return row if self.admin else None
         if kind == "tmpfs":
-            options = _mapping(mount.get("TmpfsOptions"))
+            options = mapping_of(mount.get("TmpfsOptions"))
             size = options.get("SizeBytes")
             row["tmpfs_size"] = size if isinstance(size, int) and size > 0 else None
             row["source"] = ""
@@ -676,7 +668,7 @@ class _Duplicator:
     def _network(self, endpoints: Mapping[str, Mapping[str, Any]]) -> None:
         mode = self._take(self.host, "NetworkMode")
         mode = mode if isinstance(mode, str) else ""
-        networks = _mapping(_mapping(self.inspect.get("NetworkSettings")).get("Networks"))
+        networks = mapping_of(mapping_of(self.inspect.get("NetworkSettings")).get("Networks"))
         names = [n for n in networks if isinstance(n, str) and n not in ("host", "none")]
         mode = _network_name(mode, networks)
         self.kwargs["network_mode"] = "bridge"
@@ -694,12 +686,12 @@ class _Duplicator:
             ordered = [primary, *(n for n in names if n != primary)]
             rows = []
             for name in ordered:
-                endpoint = _mapping(networks.get(name))
+                endpoint = mapping_of(networks.get(name))
                 aliases = [a for a in _str_list(endpoint.get("Aliases")) if a != self.short]
                 valid = [a for a in aliases if DNS_LABEL.fullmatch(a)]
                 if len(valid) != len(aliases):
                     self.not_copied.append("NetworkSettings.Networks[].Aliases")
-                ipam = _mapping(endpoint.get("IPAMConfig"))
+                ipam = mapping_of(endpoint.get("IPAMConfig"))
                 rows.append(
                     {
                         "name": name,
@@ -714,7 +706,7 @@ class _Duplicator:
                 self.not_copied.append(f"NetworkSettings.Networks[].{key}")
 
     def _resources(self) -> None:
-        policy = _mapping(self._take(self.host, "RestartPolicy"))
+        policy = mapping_of(self._take(self.host, "RestartPolicy"))
         name = policy.get("Name")
         if isinstance(name, str) and name not in ("", "no"):
             self.kwargs["restart_policy"] = name
@@ -766,7 +758,7 @@ class _Duplicator:
         if isinstance(runtime, str) and runtime and runtime != self.default_runtime:
             self.kwargs["runtime"] = runtime
         rows = []
-        for device in _list(devices):
+        for device in items_of(devices):
             if isinstance(device, Mapping):
                 rows.append(
                     {
@@ -829,9 +821,9 @@ class _Duplicator:
             return HealthcheckSpec(mode="command")
 
     def _log(self) -> None:
-        log = _mapping(self._take(self.host, "LogConfig"))
+        log = mapping_of(self._take(self.host, "LogConfig"))
         driver = log.get("Type")
-        options = _mapping(log.get("Config"))
+        options = mapping_of(log.get("Config"))
         if driver == "json-file" and not options:
             return
         pairs = [(k, v) for k, v in options.items() if isinstance(k, str) and isinstance(v, str)]

@@ -421,6 +421,10 @@ RUNNER_FILE = "app/services/stack_runs.py"
 RUNNER_CLASS = "StackRunner"
 RUNNER_OWNER_FILE = "app/services/stacks.py"
 RUNNER_ATTRIBUTE = "_runner"
+LIFECYCLE_FILE = "app/services/stack_run_lifecycle.py"
+LIFECYCLE_CLASS = "StackRunLifecycle"
+LIFECYCLE_OWNER_FILES = (RUNNER_FILE, "app/services/swarm_stack_actions.py")
+LIFECYCLE_ATTRIBUTE = "_lifecycle"
 PROVISIONING_FILE = "app/services/container_provisioning.py"
 PROVISIONING_CLASS = "ProvisioningBase"
 PROVISIONING_SUBCLASS_FILES = (
@@ -433,7 +437,11 @@ PROVISIONING_SELF_RECORDING = frozenset(
     {"app/services/container_recovery.py:RecreateRecovery.settle_entry"}
 )
 COLLABORATORS = frozenset(
-    {f"{PROVISIONING_FILE}:{PROVISIONING_CLASS}", f"{RUNNER_FILE}:{RUNNER_CLASS}"}
+    {
+        f"{PROVISIONING_FILE}:{PROVISIONING_CLASS}",
+        f"{RUNNER_FILE}:{RUNNER_CLASS}",
+        f"{LIFECYCLE_FILE}:{LIFECYCLE_CLASS}",
+    }
 )
 CREATE_BODIES = frozenset(
     {
@@ -1300,6 +1308,10 @@ def runner_members() -> frozenset[str]:
     return mutating_members(_derived_module(RUNNER_FILE), RUNNER_CLASS)
 
 
+def lifecycle_members() -> frozenset[str]:
+    return mutating_members(_derived_module(LIFECYCLE_FILE), LIFECYCLE_CLASS)
+
+
 def provisioning_members() -> frozenset[str]:
     return mutating_members(_derived_module(PROVISIONING_FILE), PROVISIONING_CLASS)
 
@@ -1310,6 +1322,7 @@ def _driven_entries() -> frozenset[str]:
     entries = set()
     for relative, class_name in (
         (RUNNER_FILE, RUNNER_CLASS),
+        (LIFECYCLE_FILE, LIFECYCLE_CLASS),
         (PROVISIONING_FILE, PROVISIONING_CLASS),
     ):
         module = _derived_module(relative)
@@ -1323,6 +1336,10 @@ def _driven_entries() -> frozenset[str]:
 
 def _is_runner(node: ast.expr) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == RUNNER_ATTRIBUTE
+
+
+def _is_lifecycle(node: ast.expr) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == LIFECYCLE_ATTRIBUTE
 
 
 def _is_provisioning_receiver(node: ast.expr) -> bool:
@@ -1383,6 +1400,12 @@ def references_outside_audit(
 
 def runner_calls_outside_audit(source: str, module: str, members: frozenset[str]) -> list[str]:
     return references_outside_audit(source, module, members, _is_runner, RUNNER_CLASS)
+
+
+def lifecycle_calls_outside_audit(source: str, module: str, members: frozenset[str]) -> list[str]:
+    """Return where the lifecycle is reached other than from audited code or the stack runner."""
+    sites = references_outside_audit(source, module, members, _is_lifecycle, LIFECYCLE_CLASS)
+    return [site for site in sites if not _in_collaborator(site)]
 
 
 def provisioning_calls_outside_audit(
@@ -1661,6 +1684,28 @@ def test_the_derived_stack_runner_members_hold_the_entries_that_reach_compose() 
     assert {"version_text", "reread", "require_idle"}.isdisjoint(runner_members())
 
 
+def test_the_stack_run_lifecycle_is_reached_only_by_the_runner_and_audited_functions() -> None:
+    offenders = [
+        site
+        for relative, source in _app_sources(APP, skip_db=True)
+        for site in lifecycle_calls_outside_audit(source, relative, lifecycle_members())
+    ]
+
+    assert offenders == []
+
+
+def test_the_derived_lifecycle_members_hold_the_entries_that_bind_images() -> None:
+    assert {"execute", "record_bindings"} <= lifecycle_members()
+
+
+def test_an_unaudited_run_added_to_the_swarm_stack_actions_is_flagged() -> None:
+    source = SWARM_STACK_ACTIONS.read_text(encoding="utf-8") + STRAY_LIFECYCLE_RUN
+
+    offenders = lifecycle_calls_outside_audit(source, SWARM_STACK_MODULE, lifecycle_members())
+
+    assert offenders == [f"{SWARM_STACK_MODULE}:Stray.sneaky"]
+
+
 @pytest.mark.parametrize("relative", PROVISIONING_SUBCLASS_FILES)
 def test_the_provisioning_helpers_are_reached_only_inside_audited_methods(relative: str) -> None:
     source = (ROOT / relative).read_text(encoding="utf-8")
@@ -1694,6 +1739,16 @@ def test_the_stack_runner_is_constructed_only_by_the_stack_service() -> None:
     ]
 
     assert constructing == [RUNNER_OWNER_FILE]
+
+
+def test_the_stack_run_lifecycle_is_constructed_only_by_the_two_runners() -> None:
+    constructing = [
+        relative
+        for relative, source in _app_sources(APP, skip_db=True)
+        if constructions_of(source, LIFECYCLE_CLASS)
+    ]
+
+    assert constructing == list(LIFECYCLE_OWNER_FILES)
 
 
 def test_the_provisioning_base_is_subclassed_only_by_the_create_and_recreate_services() -> None:
@@ -3063,6 +3118,10 @@ SWARM_STACK_MODULE = "app/services/swarm_stack_actions.py"
 STRAY_SWARM_WRITE = (
     "\n\nasync def stray(client):\n"
     "    await client.swarm_configs.create(name='x', data=b'y', labels=None)\n"
+)
+STRAY_LIFECYCLE_RUN = (
+    "\n\nclass Stray:\n    async def sneaky(self, job, held):\n"
+    "        await self._lifecycle.execute(job, held)\n"
 )
 STRAY_CONTROL_RELEASE = (
     "\n\nclass Stray:\n    async def sneaky(self, key):\n"

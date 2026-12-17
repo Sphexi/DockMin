@@ -140,7 +140,7 @@ Swarm stops a task whose placement constraints its node no longer matches. A rol
 | A manager | `This node is a manager. Demote it first.` |
 | A node whose status is not `down` | `Only a node whose status is down can be removed.` |
 | The node that runs dockmin | `This node runs the container dockmin runs in. It cannot be removed from dockmin.` |
-| Any node, while dockmin cannot tell which one runs it | `dockmin cannot yet tell whether it runs on this node, so the node cannot be drained or removed, and its role and labels cannot be changed. If this lasts, add the Docker host dockmin runs on as an environment.` |
+| Any node, while dockmin cannot tell which one runs it | `dockmin cannot yet tell whether it runs on this node, so the node cannot be drained or removed, and its role and labels cannot be changed. If this lasts, add the local Docker socket as an environment.` |
 
 - Removal is never forced.
 - A node that is already gone: `The node no longer exists.`

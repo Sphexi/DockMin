@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, aclosing
+from contextlib import AbstractAsyncContextManager, aclosing, suppress
 from dataclasses import dataclass, replace
 from typing import Final
 
@@ -34,10 +34,15 @@ class TasksUnsettled(Exception):
 
 @dataclass(frozen=True, slots=True)
 class _Unreported:
-    """The tasks without a container id at the first complete search, less those settled since."""
+    """The tasks without a container id at the first complete search, less those settled since.
+
+    `look` is the last look that completed a search, and `since` when the unbroken run of such
+    looks began.
+    """
 
     ref: EnvironmentRef
     since: float
+    look: int
     tasks: frozenset[str]
 
 
@@ -54,10 +59,12 @@ class EngineSelfProbe:
         self._session = session
         self._hosts = hosts
         self._now = now
+        self._look = 0
         self._unreported: dict[int, _Unreported] = {}
 
     async def environments(self) -> list[EnvironmentRef]:
-        """Return every environment's id, connection, and whether it is a Swarm manager."""
+        """Begin a look: return every environment's id, connection, and whether it is a manager."""
+        self._look += 1
         refs: list[EnvironmentRef] = []
         cursor: str | None = None
         async with self._session() as db:
@@ -110,17 +117,17 @@ class EngineSelfProbe:
     ) -> ContainerFacts | None:
         """Return the container as the manager's task for it describes it, or None without one.
 
-        With `task_id`, that one task is read. Without it, the running tasks are searched for
-        exactly this container id; TasksUnsettled while a task that may be the container's has
-        not reported an id. Raises when the manager does not answer for its tasks.
+        `task_id` is read first and believed only when that task reports this container. Otherwise
+        the running tasks are searched for exactly this container id; TasksUnsettled while a task
+        that may be the container's has not reported an id. Raises when the manager does not
+        answer for its tasks.
         """
         client = await self._client(ref)
         if task_id:
-            try:
-                task = await client.swarm_tasks.inspect(task_id)
-            except NotFound:
-                return None
-            return _facts_of(task, container_id) if task.id == task_id else None
+            with suppress(NotFound, ResponseTooLarge):
+                named = await client.swarm_tasks.inspect(task_id)
+                if named.id == task_id and _container_of(named) == container_id:
+                    return _facts_of(named, container_id)
         unreported: set[str] = set()
         async with aclosing(_running_tasks(client)) as lists:
             async for tasks in lists:
@@ -134,6 +141,16 @@ class EngineSelfProbe:
             raise TasksUnsettled(f"environment {ref.environment_id}: a task has no container id")
         return None
 
+    def unreported(self) -> bool:
+        """Report whether the last look settled a manager despite a task without a container id."""
+        return any(
+            held.look == self._look and held.tasks and self._expired(held)
+            for held in self._unreported.values()
+        )
+
+    def _expired(self, held: _Unreported) -> bool:
+        return self._now() - held.since >= UNREPORTED_SECONDS
+
     async def _client(self, ref: EnvironmentRef) -> EngineClient:
         async with self._session() as db:
             return await self._hosts(db).client(system_pass(ref.environment_id))
@@ -142,15 +159,17 @@ class EngineSelfProbe:
         """Report whether one of these tasks can still turn out to run the container.
 
         The container runs already, so its task is in the first complete search: a task that
-        appears later is another's. A task without an id for UNREPORTED_SECONDS is too.
+        appears later is another's. One without an id for UNREPORTED_SECONDS is taken to be, and
+        a look that could not complete the search starts that time again.
         """
         held = self._unreported.get(ref.environment_id)
         if held is None or not held.ref.same_host(ref):
-            held = _Unreported(ref, self._now(), unreported)
+            held = _Unreported(ref, self._now(), self._look, unreported)
         else:
-            held = replace(held, tasks=held.tasks & unreported)
+            since = held.since if self._look <= held.look + 1 else self._now()
+            held = replace(held, since=since, look=self._look, tasks=held.tasks & unreported)
         self._unreported[ref.environment_id] = held
-        return bool(held.tasks) and self._now() - held.since < UNREPORTED_SECONDS
+        return bool(held.tasks) and not self._expired(held)
 
 
 def _own_task(found: ContainerInspect) -> str | None:

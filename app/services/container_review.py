@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from app.docker_engine.documents import HostConfigView, mapping_of
 from app.docker_engine.models import ContainerInspect, ImageInspect
 from app.logging import DEFAULT_SCRUBBER
 from app.services.container_derivation import Blocker, Notice
@@ -255,10 +256,6 @@ def image_document(image: ImageInspect | None) -> dict[str, Any] | None:
     return None if image is None else {"Config": image.config}
 
 
-def as_mapping(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
 def _normal(value: Any) -> Any:
     if not value:
         return None
@@ -336,14 +333,14 @@ def _mount_set(document: Mapping[str, Any]) -> frozenset[tuple[Any, ...]]:
 
 def _network_set(document: Mapping[str, Any]) -> frozenset[tuple[Any, ...]]:
     short = str(document.get("Id", ""))[:12]
-    networks = as_mapping(as_mapping(document.get("NetworkSettings")).get("Networks"))
+    networks = mapping_of(mapping_of(document.get("NetworkSettings")).get("Networks"))
     result: set[tuple[Any, ...]] = set()
     for name, endpoint in networks.items():
-        details = as_mapping(endpoint)
+        details = mapping_of(endpoint)
         aliases = tuple(
             sorted(a for a in details.get("Aliases") or [] if isinstance(a, str) and a != short)
         )
-        ipam = repr(sorted(as_mapping(details.get("IPAMConfig")).items()))
+        ipam = repr(sorted(mapping_of(details.get("IPAMConfig")).items()))
         result.add((name, aliases, ipam))
     return frozenset(result)
 
@@ -359,8 +356,8 @@ def changed_categories(old: Mapping[str, Any], new: Mapping[str, Any]) -> tuple[
     Only the category names come back; a value never leaves this function.
     """
     found: set[str] = set()
-    old_config, new_config = as_mapping(old.get("Config")), as_mapping(new.get("Config"))
-    old_host, new_host = as_mapping(old.get("HostConfig")), as_mapping(new.get("HostConfig"))
+    old_config, new_config = mapping_of(old.get("Config")), mapping_of(new.get("Config"))
+    old_host, new_host = mapping_of(old.get("HostConfig")), mapping_of(new.get("HostConfig"))
     if old.get("Image") != new.get("Image"):
         found.add("image")
     for key, category in _CONFIG_CATEGORIES.items():
@@ -577,8 +574,7 @@ def volume_uses(
     host: Mapping[str, Any], slots: Mapping[str, Sequence[int]] | None
 ) -> list[tuple[str, bool, str, str | None]]:
     uses: list[tuple[str, bool, str, str | None]] = []
-    mounts = host.get("Mounts")
-    for ordinal, mount in enumerate(mounts if isinstance(mounts, list | tuple) else []):
+    for ordinal, mount in enumerate(HostConfigView(host).mounts):
         if not isinstance(mount, Mapping) or mount.get("Type") != "volume":
             continue
         source = mount.get("Source")
@@ -595,8 +591,7 @@ def volume_uses(
                 field_name,
             )
         )
-    binds = host.get("Binds")
-    for ordinal, entry in enumerate(binds if isinstance(binds, list | tuple) else []):
+    for ordinal, entry in enumerate(HostConfigView(host).binds):
         parts = entry.split(":") if isinstance(entry, str) else []
         if len(parts) >= 2 and VOLUME_NAME.fullmatch(parts[0]):
             options = parts[2].split(",") if len(parts) > 2 else []
@@ -605,5 +600,5 @@ def volume_uses(
 
 
 def endpoint_keys(body: Mapping[str, Any]) -> list[str]:
-    endpoints = as_mapping(as_mapping(body.get("NetworkingConfig")).get("EndpointsConfig"))
+    endpoints = mapping_of(mapping_of(body.get("NetworkingConfig")).get("EndpointsConfig"))
     return [key for key in endpoints if isinstance(key, str)]

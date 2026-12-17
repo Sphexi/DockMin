@@ -42,7 +42,7 @@ Administrators only. Every other role is refused on every instance page.
 - An environment that cannot be read while looking keeps its earlier result when there was one. With none, it is listed on the Instance page, and dockmin looks again after 5 s, doubling the wait up to 5 minutes, until every environment has answered.
 - An environment never read at its present address counts every Swarm service, Swarm stack and node there as protected ([Unknown service](Usage-Swarm-Services#while-dockmins-own-service-is-unknown)), and the mounts of dockmin's container there as unknown. The protection of volumes and Compose projects may be incomplete. The protection of the container's id is not.
 - A Swarm manager read once stays known while it does not answer at the same address, or while the environments cannot be listed. The mounts count as unknown until it answers.
-- A Swarm environment whose manager does not answer for its tasks counts as not read, unless the host holding the container says it is no Swarm task.
+- A Swarm environment whose manager does not answer for its tasks counts as not read, unless the local Docker socket says the container is no Swarm task.
 - The restart is sent through the first home reached over the local Docker socket. A home over TLS is never used.
 
 What is protected: [Containers](Usage-Containers#dockmins-own-container), [Volumes](Usage-Volumes#dockmins-volumes), [Stacks](Usage-Stacks), [Swarm](Usage-Swarm), [Security](Reference-Security#dockmins-own-container).
@@ -51,12 +51,14 @@ What is protected: [Containers](Usage-Containers#dockmins-own-container), [Volum
 
 | Case | Asked |
 |---|---|
-| The host holding the container says it is no Swarm task | Nothing. No manager runs it |
-| That host names the container's task | That one task, from the next look |
-| Neither | The running tasks in one list. When it exceeds 16 MiB or takes over 20 s, one list for each node. When a node's list does, one for each service on that node |
+| Every look | The running tasks in one list. When it exceeds 16 MiB or takes over 20 s, one list for each node. When a node's list does, one for each service on that node |
+| The search failed, and the local Docker socket says the container is no Swarm task | Nothing more. No manager runs it |
+| The search failed, and the local Docker socket names the container's task | That one task. Unless it reports exactly this container, the search is repeated |
 
+- Only an environment on the local Docker socket that reports dockmin's container is believed about its task. What a host over TLS says about it changes nothing for another manager. With no local socket environment, the search alone answers.
 - The look at start takes at most 8 s for each environment. A search it cuts short is repeated in the background with up to 5 minutes. A requested look interrupts it.
-- A task that is assigned, starting or running and has reported no container leaves the environment not read. Only such tasks of the first complete search count, for 120 s: dockmin's container already runs, so its task is among them and reports soon.
+- A task that is assigned, starting or running and has reported no container leaves the environment not read. Only such tasks of the first complete search count, for 120 s: dockmin's container already runs, so its task is among them and reports soon. A look the manager did not answer starts the 120 s again.
+- When the 120 s end with such a task still unreported, the environment counts as read. dockmin looks again every 5 minutes, at most 5 times, until no such task is left or dockmin's own is found.
 
 ## Restart dockmin
 

@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
+from app.docker_engine.documents import items_of, mapping_of
 from app.services.container_restrictions import (
     ALLOWED_LOG_DRIVERS,
     ALLOWED_LOG_OPTION_KEYS,
@@ -547,14 +548,6 @@ def _parse_log(form: FormReader) -> LogInput | None:
     return LogInput(driver, tuple(options))
 
 
-def _map(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _list(value: Any) -> list[Any]:
-    return list(value) if isinstance(value, list) else []
-
-
 def _number(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -599,25 +592,25 @@ def _bare(name: Any) -> str:
 
 
 def _health_norm(value: Any) -> Any:
-    node = _map(value)
+    node = mapping_of(value)
     return _compact(
         {key: None if key in _NUMERIC_HEALTH and item == 0 else item for key, item in node.items()}
     )
 
 
 def _caps_norm(value: Any) -> Any:
-    return sorted({_bare(name) for name in _list(value)}) or None
+    return sorted({_bare(name) for name in items_of(value)}) or None
 
 
 def _sysctls_norm(value: Any) -> Any:
-    node = _map(value)
+    node = mapping_of(value)
     return {str(key): str(item).strip() for key, item in node.items()} or None
 
 
 def _ulimits_norm(value: Any) -> Any:
     entries = [
         (entry.get("Name"), entry.get("Soft"), entry.get("Hard"))
-        for entry in _list(value)
+        for entry in items_of(value)
         if isinstance(entry, Mapping)
     ]
     return sorted(entries, key=str) or None
@@ -756,8 +749,8 @@ def _write_log(task: dict[str, Any], old: Mapping[str, Any], log: LogInput | Non
 def project_task(task: Mapping[str, Any], container: Mapping[str, Any]) -> dict[str, Any]:
     """Return the comparable view of each field group, keyed by review category."""
     init = container.get("Init")
-    privileges = _map(container.get("Privileges"))
-    dns = _map(container.get("DNSConfig"))
+    privileges = mapping_of(container.get("Privileges"))
+    dns = mapping_of(container.get("DNSConfig"))
     return {
         "healthcheck": _health_norm(container.get("Healthcheck")),
         "process": {
@@ -798,7 +791,7 @@ def strip_managed_privileges(container: dict[str, Any]) -> None:
 
 def log_is_allowed(log: Any) -> bool:
     """Report whether a stored log driver is within what a standard user may set."""
-    node = _map(log)
+    node = mapping_of(log)
     name = node.get("Name")
     options = node.get("Options")
     if name not in (None, "") and name not in ALLOWED_LOG_DRIVERS:
@@ -836,7 +829,7 @@ def task_values(
     A standard user is never shown the fields the restriction set refuses; a stored value is
     reported under a `locked_` name instead.
     """
-    health = _map(container.get("Healthcheck"))
+    health = mapping_of(container.get("Healthcheck"))
     mode, command = _health_test(health.get("Test"))
     put("health_test", mode)
     put("health_command", command)
@@ -847,7 +840,7 @@ def task_values(
     put("health_start_interval", duration_text(health.get("StartInterval")))
 
     put("user", container.get("User"))
-    put("groups", " ".join(str(g) for g in _list(container.get("Groups"))))
+    put("groups", " ".join(str(g) for g in items_of(container.get("Groups"))))
     put("working_dir", container.get("Dir"))
     init = container.get("Init")
     put("init", None if not isinstance(init, bool) else str(init).lower())
@@ -857,24 +850,26 @@ def task_values(
     put("open_stdin", "on" if container.get("OpenStdin") is True else None)
 
     put("hostname", container.get("Hostname"))
-    hosts = [_host_shown(str(entry)) for entry in _list(container.get("Hosts"))]
+    hosts = [_host_shown(str(entry)) for entry in items_of(container.get("Hosts"))]
     put("hosts", "\n".join(hosts))
-    dns = _map(container.get("DNSConfig"))
-    put("dns_nameservers", " ".join(str(v) for v in _list(dns.get("Nameservers"))))
-    put("dns_search", " ".join(str(v) for v in _list(dns.get("Search"))))
-    put("dns_options", " ".join(str(v) for v in _list(dns.get("Options"))))
+    dns = mapping_of(container.get("DNSConfig"))
+    put("dns_nameservers", " ".join(str(v) for v in items_of(dns.get("Nameservers"))))
+    put("dns_search", " ".join(str(v) for v in items_of(dns.get("Search"))))
+    put("dns_options", " ".join(str(v) for v in items_of(dns.get("Options"))))
 
     put("read_only", "on" if container.get("ReadOnly") is True else None)
-    privileges = _map(container.get("Privileges"))
+    privileges = mapping_of(container.get("Privileges"))
     put("no_new_privileges", "on" if privileges.get("NoNewPrivileges") is True else None)
-    put("cap_drop", " ".join(str(c) for c in _list(container.get("CapabilityDrop"))))
-    added = " ".join(str(c) for c in _list(container.get("CapabilityAdd")))
-    sysctls = "\n".join(f"{key}={value}" for key, value in _map(container.get("Sysctls")).items())
-    log = _map(task.get("LogDriver"))
+    put("cap_drop", " ".join(str(c) for c in items_of(container.get("CapabilityDrop"))))
+    added = " ".join(str(c) for c in items_of(container.get("CapabilityAdd")))
+    sysctls = "\n".join(
+        f"{key}={value}" for key, value in mapping_of(container.get("Sysctls")).items()
+    )
+    log = mapping_of(task.get("LogDriver"))
     log_name = log.get("Name")
-    log_options = _map(log.get("Options"))
+    log_options = mapping_of(log.get("Options"))
     options_text = "\n".join(f"{key}={value}" for key, value in log_options.items())
-    limits = [entry for entry in _list(container.get("Ulimits")) if isinstance(entry, Mapping)]
+    limits = [entry for entry in items_of(container.get("Ulimits")) if isinstance(entry, Mapping)]
     for ordinal, entry in enumerate(limits):
         put(f"ulimit-{ordinal}-name", entry.get("Name"))
         put(f"ulimit-{ordinal}-soft", entry.get("Soft"))

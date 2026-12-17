@@ -1,6 +1,7 @@
 """The snapshot refresh: counts from fake Engines, failures recorded, the pokes' lifetime."""
 
 import asyncio
+import itertools
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -1289,12 +1290,16 @@ class GatedEngine(FakeEngine):
         await super().__call__(scope, receive, send)
 
 
+UNTIL_SECONDS = 10.0
+
+
 async def until(condition: Callable[[], bool]) -> None:
-    for _ in range(1000):
-        if condition():
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("the condition never held")
+    """Yield until the condition holds; database threads take an unknown number of turns."""
+    async with asyncio.timeout(UNTIL_SECONDS):
+        for _ in itertools.count():
+            if condition():
+                return
+            await asyncio.sleep(0)
 
 
 async def test_a_refresh_requested_after_another_began_reading_the_host_waits_and_reads_again(

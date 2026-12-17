@@ -5,7 +5,7 @@ from typing import Final, Self
 SELF_PROTECTED_REASON: Final = "self_protected"
 SELF_IDENTITY_INCOMPLETE_REASON: Final = "self_identity_incomplete"
 _INSTANCE_PAGE: Final = "Administration > Instance"
-_UNKNOWN_REMEDY: Final = "If this lasts, add the Docker host dockmin runs on as an environment."
+_UNKNOWN_REMEDY: Final = "If this lasts, add the local Docker socket as an environment."
 
 
 class ProductError(Exception):

@@ -7,6 +7,7 @@ from typing import Any, Final, Literal
 
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import ServiceSpecView, entries_of
 from app.docker_engine.errors import EngineError
 from app.docker_engine.models import Network
 from app.logging import get_logger
@@ -40,9 +41,7 @@ __all__ = [
     "ServiceImage",
     "ServiceImageKind",
     "VolumeAccess",
-    "entries_of",
     "manager_node_id",
-    "mapping_of",
     "pin_image",
     "pin_settled",
     "pinned_text",
@@ -116,18 +115,6 @@ def pinned_text(image: ServiceImage, digest: str) -> str:
     if _SHA256_DIGEST.fullmatch(digest) is None:
         raise ValueError("digest must be sha256: followed by 64 lower-case hexadecimal digits")
     return f"{image.reference}@{digest}"
-
-
-def mapping_of(value: Any) -> Mapping[str, Any]:
-    """Return the value if it is a mapping, else an empty one."""
-    return value if isinstance(value, Mapping) else {}
-
-
-def entries_of(value: Any) -> list[Mapping[str, Any]]:
-    """Return the mapping items of a list, or an empty list for any other value."""
-    return (
-        [entry for entry in value if isinstance(entry, Mapping)] if isinstance(value, list) else []
-    )
 
 
 async def manager_node_id(
@@ -210,9 +197,7 @@ async def volume_reach(
     moved = before is None or constraints_of(before) != constraints_of(spec)
     held = references(spec) if moved else added_references(before, spec)
     added = set(held.volumes)
-    mounts = entries_of(
-        mapping_of(mapping_of(spec.get("TaskTemplate")).get("ContainerSpec")).get("Mounts")
-    )
+    mounts = entries_of(ServiceSpecView(spec).task.container.mounts)
     mount_slots = slots.get("mounts", ())
     for ordinal, mount in enumerate(mounts):
         source = mount.get("Source")

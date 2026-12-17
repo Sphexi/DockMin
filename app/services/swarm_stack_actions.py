@@ -1,19 +1,15 @@
 """Swarm stacks: the audited create, save, deploy, redeploy, remove, forget and adopt operations."""
 
 import asyncio
-import contextvars
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Final, Literal
 
-import anyio
-
 from app.auth.errors import ProductError, SelfIdentityIncomplete, SelfProtected
 from app.auth.principal import Principal
 from app.compose_cli.parsers import ProgressEvent
-from app.compose_cli.process import uninterrupted
 from app.crypto.vault import Vault
 from app.db.engine import Database, Session, retry_busy
 from app.db.repositories.activity_event import DetailValue
@@ -54,9 +50,7 @@ from app.services.acting import (
 )
 from app.services.activity import (
     ActivityRecorder,
-    Actor,
     Arguments,
-    AuditState,
     UserActor,
     audited,
     current_audit,
@@ -64,7 +58,7 @@ from app.services.activity import (
 )
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime
-from app.services.container_actions import BusyView, retrieve_exception
+from app.services.container_actions import BusyView
 from app.services.guards import require_administrator
 from app.services.host_objects import (
     audited_client,
@@ -72,13 +66,11 @@ from app.services.host_objects import (
     hold_all,
     in_transaction,
     read_services,
-    settled,
 )
 from app.services.image_bindings import ImageBindingService
 from app.services.imported_volumes import ImportedVolumes
 from app.services.object_inspector import (
     EngineObjectInspector,
-    EnvironmentUnavailable,
 )
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey, ObjectLockRegistry
 from app.services.pull_credentials import CredentialChoice
@@ -86,7 +78,6 @@ from app.services.resource_controls import ResourceControlService
 from app.services.service_restrictions import find_restricted_service
 from app.services.service_spec import image_of
 from app.services.stack_common import (
-    RECORDING_ERRORS,
     changed_since_deploy,
     copy_stack_control,
     load_stack_control,
@@ -95,7 +86,6 @@ from app.services.stack_deploy import (
     ChangedSinceReview,
     PendingChanges,
     PreexistingObjects,
-    StackError,
     StackNameInUse,
     StackOperationFailed,
     StackRejected,
@@ -108,6 +98,14 @@ from app.services.stack_document import (
 )
 from app.services.stack_file_views import secret_file_names
 from app.services.stack_queries import StackQueryService
+from app.services.stack_run_lifecycle import (
+    Detail,
+    Pull,
+    RunState,
+    StackJob,
+    StackRepos,
+    StackRunLifecycle,
+)
 from app.services.stack_store import StackUpdated, store_update
 from app.services.stack_views import (
     ProgressSink,
@@ -156,9 +154,6 @@ __all__ = [
     "SwarmStackActions",
 ]
 
-SETTLE_MARGIN_SECONDS: Final = 30.0
-
-
 DEADLINE_SLACK_SECONDS: Final = 2.0
 
 
@@ -169,9 +164,6 @@ MAX_PROGRESS_ENTRIES: Final = 12
 
 
 TIMED_OUT: Final = "The operation did not finish in time. What it did on the host is not known."
-
-
-INTERRUPTED: Final = "The operation was interrupted before it finished."
 
 
 _LABELS: Final[Mapping[str, str]] = {
@@ -216,15 +208,6 @@ class _Stop(Exception):
         self.failed = failed
 
 
-@dataclass(frozen=True, slots=True)
-class _Repos:
-    stacks: StackRepository
-    environments: EnvironmentRepository
-    controls: ResourceControlService
-    control_repo: ResourceControlRepository
-    bindings: ImageBindingService | None
-
-
 @dataclass(slots=True)
 class _Plan:
     operation: Operation
@@ -239,13 +222,13 @@ class _Plan:
     deploy: SwarmDeployPlan | None = field(default=None, repr=False)
     removal: SwarmRemovePlan | None = field(default=None, repr=False)
 
+    @property
+    def record(self) -> StackOperation:
+        return self.operation
+
 
 @dataclass(slots=True)
-class _Run:
-    abandoned: bool = False
-    mutated: bool = False
-    finished: bool = False
-    observed: bool = False
+class _Run(RunState):
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
@@ -258,21 +241,9 @@ class _Run:
     controls_copied: int = 0
     controls_released: int = 0
 
-    def begin(self) -> None:
-        """Note that a request is about to change the host."""
-        self.mutated = True
-
 
 def _refusal_action(arguments: Arguments) -> str:
     return _REFUSAL_ACTIONS[arguments["operation"]]
-
-
-def _binding_actor(plan: _Plan) -> Actor | Principal:
-    return plan.actor if isinstance(plan.actor, Principal) else actor_of(plan.actor)
-
-
-def _logged_user(acting: Acting) -> int | None:
-    return acting.user_id if isinstance(acting, Principal) else None
 
 
 def _checked_name(name: str) -> str:
@@ -312,16 +283,12 @@ def _survivors(
     return found
 
 
-def _failure_of(error: BaseException | None) -> tuple[str, str | None]:
-    if error is None:
-        return "interrupted", INTERRUPTED
-    if isinstance(error, _Stop):
-        return error.reason, str(error)
-    if isinstance(error, StackError):
-        return error.reason, str(error)
-    if isinstance(error, EnvironmentUnavailable):
-        return error.kind, str(error)
-    return type(error).__name__, None
+def _pulls_of(run: _Run) -> list[Pull]:
+    return [(image.reference, image.credentials, image.digest) for image in run.sent.values()]
+
+
+def _settled_error(error: BaseException) -> BaseException:
+    return StackOperationFailed(error.reason, str(error)) if isinstance(error, _Stop) else error
 
 
 class SwarmStackActions(SwarmStackFiles):
@@ -364,16 +331,22 @@ class SwarmStackActions(SwarmStackFiles):
         self._dismissals = StackDismissalRepository(db, clock)
         self._environments = environments
         self._controls = controls
-        self._control_repo = control_repo
         self._locks = locks
         self._runtime = runtime
         self._activity = activity
         self._clock = clock
         self._vault = vault
-        self._bindings = bindings
-        self._bindings_factory = bindings_factory
         self._poke = poke
-        self._background: set[asyncio.Future[None]] = set()
+        self._lifecycle = StackRunLifecycle(
+            database=database,
+            clock=clock,
+            vault=vault,
+            runtime=runtime,
+            repos=StackRepos(db, stacks, environments, controls, control_repo, bindings),
+            bindings_factory=bindings_factory,
+            log_prefix="swarm_stack",
+            timed_out=TIMED_OUT,
+        )
 
     def _refuse_self(self, environment_id: int, name: str, lines: Sequence[PlanLine]) -> None:
         """Raise SelfProtected, recording the reason, if a line acts on dockmin's own service."""
@@ -1040,154 +1013,36 @@ class SwarmStackActions(SwarmStackFiles):
                 return await self._execute(plan, held)
 
     async def _execute(self, plan: _Plan, held: AsyncExitStack) -> SwarmStackOutcome:
-        """Run the Engine sequence to its end even if the request is cancelled.
-
-        The locks pass to this call: they are released once the sequence has ended and the
-        request has finished with its result, whichever is later.
-        """
-        audit = current_audit()
-        run = _Run()
-        locks = held.pop_all()
-        task: asyncio.Future[None] = asyncio.ensure_future(self._sequence(plan, run))
-        task.add_done_callback(retrieve_exception)
-        try:
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                run.abandoned = True
-                await self._interrupted(plan, task, run)
-                raise
-            except _Stop as stop:
-                self._note_run(plan, run, audit.detail)
-                audit.reason = stop.reason
-                await self._record_failure_state(
-                    plan, run, "outcome_unknown" if stop.reason == "outcome_unknown" else "failure"
-                )
-                await self._bind_sent(plan, run)
-                raise StackOperationFailed(
-                    stop.reason,
-                    str(stop),
-                    progress=_summary(run.events),
-                    result=self._outcome_of(plan, run, message=str(stop), failed=True),
-                ) from None
-            except Exception:
-                self._note_run(plan, run, audit.detail)
-                await self._record_failure_state(plan, run, "failure")
-                await self._bind_sent(plan, run)
-                raise
-            return await self._commit(plan, run)
-        finally:
-            await self._release(task, locks)
-
-    async def _release(self, task: asyncio.Future[None], locks: AsyncExitStack) -> None:
-        if task.done():
-            await uninterrupted(locks.aclose())
-        else:
-            task.add_done_callback(partial(self._release_late, locks))
-
-    def _release_late(self, locks: AsyncExitStack, _task: asyncio.Future[None]) -> None:
-        future = asyncio.ensure_future(locks.aclose())
-        self._background.add(future)
-        future.add_done_callback(self._background.discard)
-
-    async def _apart[T](self, work: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Run work with no audit scope open, so it can open one on a session of its own."""
-        task = asyncio.get_running_loop().create_task(work(), context=contextvars.Context())
-        task.add_done_callback(retrieve_exception)
-        return await asyncio.shield(task)
-
-    def _scope(
-        self, recorder: ActivityRecorder, plan: _Plan
-    ) -> AbstractAsyncContextManager[AuditState]:
-        return recorder.audit(
-            actor_of(plan.actor),
-            action=plan.action,
-            target_type="stack",
-            target_id=plan.stack.name,
-            environment_id=plan.environment_id,
+        job = StackJob(
+            plan=plan,
+            run=_Run(),
+            sequence=self._sequence,
+            finalise=self._finalise,
+            note=self._note,
+            failure=self._failure,
+            settled_error=_settled_error,
+            pulls=_pulls_of,
+            outcome=self._outcome_of,
+            partial_result=self._partial_outcome,
         )
+        return await self._lifecycle.execute(job, held)
 
-    def _repos(self, db: Session, recorder: ActivityRecorder) -> _Repos:
-        control_repo = ResourceControlRepository(db, self._clock)
-        return _Repos(
-            stacks=StackRepository(db, self._vault, self._clock),
-            environments=EnvironmentRepository(db, self._clock),
-            controls=ResourceControlService(db=db, controls=control_repo, activity=recorder),
-            control_repo=control_repo,
-            bindings=(
-                None if self._bindings_factory is None else self._bindings_factory(db, recorder)
-            ),
+    def _failure(self, plan: _Plan, run: _Run, error: Exception) -> tuple[Exception, OutcomeKind]:
+        if not isinstance(error, _Stop):
+            return error, "failure"
+        current_audit().reason = error.reason
+        failure = StackOperationFailed(
+            error.reason,
+            str(error),
+            progress=_summary(run.events),
+            result=self._partial_outcome(plan, run, str(error)),
         )
+        return failure, "outcome_unknown" if error.reason == "outcome_unknown" else "failure"
 
-    async def _commit(self, plan: _Plan, run: _Run) -> SwarmStackOutcome:
-        audit = current_audit()
-        self._note_run(plan, run, audit.detail)
-        try:
-            await retry_busy(
-                partial(
-                    in_transaction,
-                    self._db,
-                    partial(
-                        self._finalise,
-                        self._repos_of_request(),
-                        plan,
-                        run,
-                        audit.detail,
-                    ),
-                )
-            )
-        except asyncio.CancelledError:
-            if audit.committed:
-                await self._after_success(plan)
-            else:
-                await self._write_settled(plan, run, {**audit.detail, "interrupted": True}, None)
-            raise
-        except RECORDING_ERRORS as error:
-            logger.error(
-                "swarm_stack_finalise_retrying",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-            )
-            await self._finalise_fresh(plan, run, audit.detail)
-        await self._after_success(plan)
-        return self._outcome_of(plan, run)
+    def _partial_outcome(self, plan: _Plan, run: _Run, message: str) -> SwarmStackOutcome:
+        return self._outcome_of(plan, run, message=message, failed=True)
 
-    def _repos_of_request(self) -> _Repos:
-        return _Repos(
-            self._stacks,
-            self._environments,
-            self._controls,
-            self._control_repo,
-            self._bindings,
-        )
-
-    async def _finalise_fresh(self, plan: _Plan, run: _Run, detail: dict[str, DetailValue]) -> None:
-        try:
-            await self._apart(partial(self._finalise_apart, plan, run, detail))
-        except RECORDING_ERRORS as error:
-            logger.error(
-                "swarm_stack_finalise_failed",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-            )
-            message = "The operation ran, but dockmin could not record the result."
-            raise StackOperationFailed(
-                "outcome_unknown",
-                message,
-                result=self._outcome_of(plan, run, message=message, failed=True),
-            ) from None
-
-    async def _finalise_apart(self, plan: _Plan, run: _Run, detail: dict[str, DetailValue]) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            repos = self._repos(db, recorder)
-            async with self._scope(recorder, plan) as state:
-                state.unchanged()
-                await retry_busy(
-                    partial(in_transaction, db, partial(self._finalise, repos, plan, run, detail))
-                )
-
-    async def _finalise(
-        self, repos: _Repos, plan: _Plan, run: _Run, detail: dict[str, DetailValue]
-    ) -> None:
+    async def _finalise(self, repos: StackRepos, plan: _Plan, run: _Run, detail: Detail) -> None:
         match plan.operation:
             case "deploy" | "redeploy":
                 await self._finalise_deploy(repos, plan, run, detail)
@@ -1195,7 +1050,7 @@ class SwarmStackActions(SwarmStackFiles):
                 await self._finalise_remove(repos, plan, run, detail)
 
     async def _finalise_deploy(
-        self, repos: _Repos, plan: _Plan, run: _Run, detail: dict[str, DetailValue]
+        self, repos: StackRepos, plan: _Plan, run: _Run, detail: Detail
     ) -> None:
         deploy = plan.deploy
         if deploy is None:
@@ -1208,22 +1063,7 @@ class SwarmStackActions(SwarmStackFiles):
             deployed=DeployedState(deploy.compose_digest, deploy.resolved_digest),
         )
         await repos.environments.record_compose_version(plan.environment_id, plan.version)
-        outcomes: list[str] = []
-        if repos.bindings is not None:
-            for pinned in run.sent.values():
-                outcomes.append(
-                    await repos.bindings.record_pull(
-                        _binding_actor(plan),
-                        plan.environment_id,
-                        pinned.reference,
-                        pinned.credentials,
-                        pinned.digest,
-                    )
-                )
-        if outcomes:
-            detail["binding"] = ",".join(outcomes)
-        elif run.sent:
-            detail["binding"] = "not_recorded"
+        await self._lifecycle.record_bindings(repos, plan, _pulls_of(run), detail)
         run.controls_released = await self._release_removed(
             repos, plan, run, [line for line in deploy.lines if line.action == "remove"]
         )
@@ -1236,7 +1076,7 @@ class SwarmStackActions(SwarmStackFiles):
         detail["sub_resources"] = sum(1 for m in run.members if stack_of(m.labels) == stack_key)
 
     async def _finalise_remove(
-        self, repos: _Repos, plan: _Plan, run: _Run, detail: dict[str, DetailValue]
+        self, repos: StackRepos, plan: _Plan, run: _Run, detail: Detail
     ) -> None:
         removal = plan.removal
         if removal is None:
@@ -1267,7 +1107,7 @@ class SwarmStackActions(SwarmStackFiles):
         )
 
     async def _release_removed(
-        self, repos: _Repos, plan: _Plan, run: _Run, lines: Sequence[PlanLine]
+        self, repos: StackRepos, plan: _Plan, run: _Run, lines: Sequence[PlanLine]
     ) -> int:
         """Drop the own control of every member the operation removed; the object is gone."""
         ids = {f"{line.kind}:{line.name}": line.object_id for line in lines}
@@ -1282,11 +1122,7 @@ class SwarmStackActions(SwarmStackFiles):
             )
         return released
 
-    async def _after_success(self, plan: _Plan) -> None:
-        if plan.operation == "remove":
-            await asyncio.shield(self._runtime.files.discard(plan.stack.project_directory))
-
-    def _note_run(self, plan: _Plan, run: _Run, detail: dict[str, DetailValue]) -> None:
+    def _note(self, plan: _Plan, run: _Run, detail: Detail, _failed: bool) -> None:
         if plan.operation == "remove":
             detail["removed"] = _joined(run.removed)
             detail["removed_count"] = len(run.removed)
@@ -1766,163 +1602,3 @@ class SwarmStackActions(SwarmStackFiles):
             return
         run.members = members.refs(plan.environment_id)
         run.observed = True
-
-    async def _record_failure_state(self, plan: _Plan, run: _Run, outcome: OutcomeKind) -> None:
-        if not run.mutated:
-            return
-        operation: StackOperation = plan.operation
-        status: StackStatus = "partial" if outcome == "interrupted" else "error"
-        with anyio.CancelScope(shield=True):
-            try:
-                async with self._database.session() as db:
-                    repos = self._repos(db, ActivityRecorder(db, self._clock))
-                    await retry_busy(
-                        partial(
-                            in_transaction,
-                            db,
-                            partial(
-                                repos.stacks.record_operation,
-                                plan.stack.id,
-                                operation=operation,
-                                outcome=outcome,
-                                status=status,
-                            ),
-                        )
-                    )
-            except Exception as error:
-                logger.error(
-                    "swarm_stack_state_write_failed",
-                    extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-                    exc_info=error,
-                )
-
-    async def _bind_sent(self, plan: _Plan, run: _Run) -> None:
-        """Bind the images already sent to services before the operation stopped; best effort."""
-        if not run.sent or self._bindings_factory is None:
-            return
-        try:
-            await self._apart(partial(self._bind_apart, plan, run))
-        except Exception as error:
-            logger.error(
-                "swarm_stack_binding_failed",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-                exc_info=error,
-            )
-
-    async def _bind_apart(self, plan: _Plan, run: _Run) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            bindings = self._repos(db, recorder).bindings
-            if bindings is None:
-                return
-
-            async def record() -> None:
-                for pinned in run.sent.values():
-                    await bindings.record_pull(
-                        _binding_actor(plan),
-                        plan.environment_id,
-                        pinned.reference,
-                        pinned.credentials,
-                        pinned.digest,
-                    )
-
-            async with self._scope(recorder, plan) as state:
-                state.unchanged()
-                await retry_busy(partial(in_transaction, db, record))
-
-    async def _interrupted(self, plan: _Plan, task: asyncio.Future[None], run: _Run) -> None:
-        audit = current_audit()
-        detail: dict[str, DetailValue] = {**audit.detail, "interrupted": True}
-        with anyio.CancelScope(shield=True):
-            finished, error = await settled(task, plan.timeout + SETTLE_MARGIN_SECONDS)
-            if finished and (error is None or isinstance(error, asyncio.CancelledError)):
-                if run.mutated:
-                    await self._write_settled(plan, run, detail, None)
-                return
-            if finished:
-                await self._write_settled(plan, run, detail, error)
-                return
-            await self._write_settled(plan, run, detail, None, unknown=True)
-            task.add_done_callback(partial(self._settle_late, plan, run, detail))
-
-    def _settle_late(
-        self,
-        plan: _Plan,
-        run: _Run,
-        detail: Mapping[str, DetailValue],
-        task: asyncio.Future[None],
-    ) -> None:
-        if task.cancelled():
-            return
-        late: dict[str, DetailValue] = {**detail, "settled_late": True}
-        future = asyncio.ensure_future(self._write_settled(plan, run, late, task.exception()))
-        self._background.add(future)
-        future.add_done_callback(self._background.discard)
-
-    async def _write_settled(
-        self,
-        plan: _Plan,
-        run: _Run,
-        detail: dict[str, DetailValue],
-        error: BaseException | None,
-        *,
-        unknown: bool = False,
-    ) -> None:
-        """Record how an operation that its request abandoned ended, on a session of its own."""
-        try:
-            if error is None and run.finished and not unknown:
-                await self._apart(partial(self._settle_success, plan, run, detail))
-                await self._after_success(plan)
-                return
-            if unknown:
-                reason: str = "outcome_unknown"
-                message: str | None = TIMED_OUT
-            else:
-                reason, message = _failure_of(error)
-            self._note_run(plan, run, detail)
-            async with self._database.session() as db:
-                await ActivityRecorder(db, self._clock).record_failure(
-                    actor_of(plan.actor),
-                    action=plan.action,
-                    target_type="stack",
-                    target_id=plan.stack.name,
-                    environment_id=plan.environment_id,
-                    reason=reason,
-                    detail=detail,
-                    message=message,
-                )
-        except Exception as failure:
-            logger.error(
-                "activity_event_write_failed",
-                extra={
-                    "action": plan.action,
-                    "actor_user_id": _logged_user(plan.actor),
-                    "target_type": "stack",
-                    "environment_id": plan.environment_id,
-                    "error": type(failure).__name__,
-                },
-                exc_info=failure,
-            )
-            return
-        if run.mutated:
-            await self._record_failure_state(
-                plan,
-                run,
-                "outcome_unknown"
-                if reason == "outcome_unknown"
-                else ("interrupted" if error is None else "failure"),
-            )
-        await self._bind_sent(plan, run)
-
-    async def _settle_success(self, plan: _Plan, run: _Run, detail: dict[str, DetailValue]) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            repos = self._repos(db, recorder)
-            async with self._scope(recorder, plan) as state:
-                state.detail.update(detail)
-                self._note_run(plan, run, state.detail)
-                await retry_busy(
-                    partial(
-                        in_transaction, db, partial(self._finalise, repos, plan, run, state.detail)
-                    )
-                )

@@ -18,7 +18,7 @@ from app.services.container_provisioning import VOLUME_UNAVAILABLE
 from app.services.environment_pass import EnvironmentPass
 from app.services.object_locks import LockHolder, ObjectBusy, ObjectKey
 from app.services.stack_deploy import NotDeployed, PendingChanges, StackRejected, file_digest
-from app.services.stack_runs import _binding_actor
+from app.services.stack_run_lifecycle import _binding_actor
 from app.services.stack_views import NotRunning, PartlyStopped
 from tests.access_support import ADMIN, ENV_A
 from tests.automation_support import RULE_NAME, authority_context, event_rows
@@ -348,4 +348,4 @@ async def test_a_cancelled_redeploy_is_recorded_as_interrupted_under_the_rule(
 def test_a_users_own_choice_in_a_deploy_reaches_the_binding_and_a_rules_does_not() -> None:
     user_plan = SimpleNamespace(actor=ADMIN)
 
-    assert _binding_actor(user_plan) is ADMIN  # type: ignore[arg-type]
+    assert _binding_actor(user_plan) is ADMIN

@@ -337,6 +337,9 @@ def _published(value: object, path: str) -> int | None:
     return number
 
 
+IPAM_KEYS: Final = frozenset({"Driver", "Config", "Subnet", "Gateway", "IPRange"})
+
+
 def _ipam(value: object, path: str) -> dict[str, Any]:
     if value is None:
         return {}

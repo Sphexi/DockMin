@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 import pytest
 import yaml
 
+import app.services.stack_run_lifecycle as stack_run_lifecycle
 import app.services.swarm_stack_actions as actions_module
 from app.auth.errors import PermissionDenied, ResourceNotFound
 from app.services.access import ResourceKey
@@ -1175,7 +1176,7 @@ class TestInterruption:
     ) -> None:
         rig = swarm_stack_rig
         await create_stack(rig)
-        monkeypatch.setattr(actions_module, "SETTLE_MARGIN_SECONDS", SETTLE_BEYOND_THE_WINDOW)
+        monkeypatch.setattr(stack_run_lifecycle, "SETTLE_MARGIN_SECONDS", SETTLE_BEYOND_THE_WINDOW)
         stack_daemon.gate = asyncio.Event()
         task = asyncio.create_task(rig.fresh().swarm_actions.deploy(ADMIN, ENV_A, NAME, sink=None))
         await asyncio.wait_for(stack_daemon.arrived.wait(), 10)

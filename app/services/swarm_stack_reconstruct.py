@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from app.docker_engine.documents import ServiceSpecView, items_of, mapping_of
 from app.services.access import SWARM_NAMESPACE_LABEL, canonical_stack_key
 from app.services.stack_document import ComposeDocumentRejected, decode_file, path_part
 from app.services.stack_read_result import (
@@ -79,16 +80,8 @@ def _empty(value: object) -> bool:
     return value is None or value == ""
 
 
-def _mapping(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _items(value: object) -> list[Any]:
-    return list(value) if isinstance(value, list | tuple) else []
-
-
 def _words(value: object) -> list[str]:
-    return [str(item) for item in _items(value)]
+    return [str(item) for item in items_of(value)]
 
 
 def _escaped(text: str) -> str:
@@ -105,7 +98,7 @@ class _Fields:
 
     def __init__(self, value: object, path: str) -> None:
         self.path = path
-        self._data: dict[str, Any] = dict(_mapping(value))
+        self._data: dict[str, Any] = dict(mapping_of(value))
 
     def take(self, key: str) -> Any:
         return self._data.pop(key, None)
@@ -152,7 +145,7 @@ def _stripped(name: str, spelling: str) -> str:
 def _labels_without_namespace(labels: object) -> dict[str, str]:
     return {
         _escaped(str(name)): _escaped(str(value))
-        for name, value in sorted(_mapping(labels).items())
+        for name, value in sorted(mapping_of(labels).items())
         if str(name) != SWARM_NAMESPACE_LABEL
     }
 
@@ -215,7 +208,7 @@ class _Reconstruction:
         self._reserve_secrets(secrets)
 
     def _owner(self, labels: object) -> str | None:
-        label = _mapping(labels).get(SWARM_NAMESPACE_LABEL)
+        label = mapping_of(labels).get(SWARM_NAMESPACE_LABEL)
         if isinstance(label, str) and canonical_stack_key(label) == self.folded:
             return label
         return None
@@ -247,9 +240,8 @@ class _Reconstruction:
 
     def _reserve_volumes(self) -> None:
         for spec in self.members:
-            container = _mapping(_mapping(spec.get("TaskTemplate")).get("ContainerSpec"))
-            for mount in _items(container.get("Mounts")):
-                owned = self._owned_volume(_mapping(mount))
+            for mount in ServiceSpecView(spec).task.container.mounts:
+                owned = self._owned_volume(mapping_of(mount))
                 if owned is not None:
                     self._reserve("volumes", owned[0], owned[1])
 
@@ -257,7 +249,7 @@ class _Reconstruction:
         if mount.get("Type", "volume") != "volume":
             return None
         source = mount.get("Source")
-        options = _mapping(mount.get("VolumeOptions"))
+        options = mapping_of(mount.get("VolumeOptions"))
         spelling = self._owner(options.get("Labels"))
         if isinstance(source, str) and spelling is not None and source.startswith(f"{spelling}_"):
             return source, _stripped(source, spelling)
@@ -274,7 +266,7 @@ class _Reconstruction:
             if data is None:
                 raise _Stop("config_unreadable", f"configs.{path_part(name)}")
             key = _stripped(name, spelling)
-            golang = _mapping(spec.get("Templating")).get("Name") == "golang"
+            golang = mapping_of(spec.get("Templating")).get("Name") == "golang"
             suffix = f"_{config_suffix(data, 'golang' if golang else None)}"
             self._reserve("configs", name, key.removesuffix(suffix) or key)
             self._config_docs[name] = (spec, data)
@@ -315,7 +307,7 @@ class _Reconstruction:
         fields.path = f"services.{key}"
         service: dict[str, Any] = {}
         deploy: dict[str, Any] = {}
-        labels = _labels_without_namespace(_mapping(spec.get("Labels")))
+        labels = _labels_without_namespace(mapping_of(spec.get("Labels")))
         self._mode(deploy, fields)
         task = fields.sub("TaskTemplate")
         container = task.sub("ContainerSpec")
@@ -385,7 +377,7 @@ class _Reconstruction:
         if mode := endpoint.take("Mode"):
             deploy["endpoint_mode"] = mode
         ports: list[dict[str, Any]] = []
-        for ordinal, raw in enumerate(_items(endpoint.take("Ports"))):
+        for ordinal, raw in enumerate(items_of(endpoint.take("Ports"))):
             port = _Fields(raw, f"{endpoint.path}.Ports[{ordinal}]")
             entry: dict[str, Any] = {"target": int(port.take("TargetPort") or 0)}
             if published := port.take("PublishedPort"):
@@ -410,7 +402,7 @@ class _Reconstruction:
         driver = task.sub("LogDriver")
         if name := driver.take("Name"):
             logging: dict[str, Any] = {"driver": str(name)}
-            if options := _mapping(driver.take("Options")):
+            if options := mapping_of(driver.take("Options")):
                 logging["options"] = {str(k): _escaped(str(v)) for k, v in options.items()}
             service["logging"] = logging
         driver.done()
@@ -446,7 +438,7 @@ class _Reconstruction:
 
     def _generic(self, group: _Fields) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
-        for ordinal, raw in enumerate(_items(group.take("GenericResources"))):
+        for ordinal, raw in enumerate(items_of(group.take("GenericResources"))):
             where = f"{group.path}.GenericResources[{ordinal}]"
             entry = _Fields(raw, where)
             discrete = _Fields(entry.take("DiscreteResourceSpec"), f"{where}.DiscreteResourceSpec")
@@ -478,7 +470,7 @@ class _Reconstruction:
         if constraints := _words(placement.take("Constraints")):
             entry["constraints"] = constraints
         spreads: list[dict[str, str]] = []
-        for ordinal, raw in enumerate(_items(placement.take("Preferences"))):
+        for ordinal, raw in enumerate(items_of(placement.take("Preferences"))):
             where = f"{placement.path}.Preferences[{ordinal}]"
             preference = _Fields(raw, where)
             spread = _Fields(preference.take("Spread"), f"{where}.Spread")
@@ -499,7 +491,7 @@ class _Reconstruction:
 
     def _attachments(self, service: dict[str, Any], key: str, task: _Fields) -> None:
         entries: dict[str, Any] = {}
-        for ordinal, raw in enumerate(_items(task.take("Networks"))):
+        for ordinal, raw in enumerate(items_of(task.take("Networks"))):
             where = f"{task.path}.Networks[{ordinal}]"
             attachment = _Fields(raw, where)
             target = attachment.take("Target")
@@ -509,7 +501,7 @@ class _Reconstruction:
             entry: dict[str, Any] = {}
             if aliases := [a for a in _words(attachment.take("Aliases")) if a != key]:
                 entry["aliases"] = aliases
-            if options := _mapping(attachment.take("DriverOpts")):
+            if options := mapping_of(attachment.take("DriverOpts")):
                 entry["driver_opts"] = {str(k): _escaped(str(v)) for k, v in options.items()}
             attachment.done()
             entries[network] = entry
@@ -558,12 +550,12 @@ class _Reconstruction:
             definition["labels"] = labels
         options = {
             str(k): _escaped(str(v))
-            for k, v in _mapping(document.get("Options")).items()
+            for k, v in mapping_of(document.get("Options")).items()
             if k != _VXLAN_OPTION
         }
         if options:
             definition["driver_opts"] = options
-        if ipam := self._ipam(_mapping(document.get("IPAM")), path):
+        if ipam := self._ipam(mapping_of(document.get("IPAM")), path):
             definition["ipam"] = ipam
         return definition
 
@@ -575,8 +567,8 @@ class _Reconstruction:
         if not _empty(document.get("Options")):
             raise _no_row(f"{path}.IPAM.Options")
         pools: list[dict[str, str]] = []
-        for raw in _items(document.get("Config")):
-            pool = _mapping(raw)
+        for raw in items_of(document.get("Config")):
+            pool = mapping_of(raw)
             entry = {
                 name: str(pool[field])
                 for field, name in (
@@ -653,7 +645,7 @@ class _Reconstruction:
         for field, name in (("CapabilityAdd", "cap_add"), ("CapabilityDrop", "cap_drop")):
             if names := _words(container.take(field)):
                 service[name] = names
-        if sysctls := _mapping(container.take("Sysctls")):
+        if sysctls := mapping_of(container.take("Sysctls")):
             service["sysctls"] = {str(k): _escaped(str(v)) for k, v in sysctls.items()}
         isolation = container.take("Isolation")
         if isolation and isolation not in _PLAIN_ISOLATION:
@@ -681,7 +673,7 @@ class _Reconstruction:
 
     def _lists(self, service: dict[str, Any], container: _Fields) -> None:
         ulimits: dict[str, Any] = {}
-        for ordinal, raw in enumerate(_items(container.take("Ulimits"))):
+        for ordinal, raw in enumerate(items_of(container.take("Ulimits"))):
             limit = _Fields(raw, f"{container.path}.Ulimits[{ordinal}]")
             name = limit.take("Name")
             ulimits[str(name)] = {
@@ -733,7 +725,7 @@ class _Reconstruction:
 
     def _mounts(self, service: dict[str, Any], container: _Fields) -> None:
         mounts: list[dict[str, Any]] = []
-        for ordinal, raw in enumerate(_items(container.take("Mounts"))):
+        for ordinal, raw in enumerate(items_of(container.take("Mounts"))):
             mounts.append(self._mount(raw, f"{container.path}.Mounts[{ordinal}]"))
         if mounts:
             service["volumes"] = mounts
@@ -815,7 +807,7 @@ class _Reconstruction:
             definition: dict[str, Any] = {}
             if kept := _labels_without_namespace(labels):
                 definition["labels"] = kept
-            name, options = driver.take("Name"), _mapping(driver.take("Options"))
+            name, options = driver.take("Name"), mapping_of(driver.take("Options"))
             driver.done()
             if name and name != "local":
                 definition["driver"] = str(name)
@@ -827,7 +819,7 @@ class _Reconstruction:
     def _references(self, service: dict[str, Any], container: _Fields) -> None:
         for field, section in (("Configs", "configs"), ("Secrets", "secrets")):
             entries: list[dict[str, Any]] = []
-            for ordinal, raw in enumerate(_items(container.take(field))):
+            for ordinal, raw in enumerate(items_of(container.take(field))):
                 entries.append(
                     self._reference(section, raw, f"{container.path}.{field}[{ordinal}]")
                 )
@@ -898,7 +890,7 @@ def _templating(spec: Mapping[str, Any], path: str) -> str | None:
     value = spec.get("Templating")
     if _empty(value):
         return None
-    if _mapping(value).get("Name") != "golang" or len(_mapping(value)) != 1:
+    if mapping_of(value).get("Name") != "golang" or len(mapping_of(value)) != 1:
         raise _no_row(f"{path}.Templating")
     return "golang"
 

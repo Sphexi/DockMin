@@ -22,6 +22,7 @@ CGROUP_FILE: Final = Path("/proc/self/cgroup")
 PROBE_TIMEOUT_SECONDS: Final = 8.0
 SEARCH_TIMEOUT_SECONDS: Final = 300.0
 RECOVERY_SPACING_SECONDS: Final = 60.0
+UNREPORTED_LOOKS: Final = 5
 RETRY_INITIAL_SECONDS: Final = 5.0
 RETRY_CEILING_SECONDS: Final = 300.0
 HOST_FILES: Final = frozenset({"/etc/hostname", "/etc/hosts", "/etc/resolv.conf"})
@@ -296,9 +297,14 @@ class HostProbe(Protocol):
     ) -> ContainerFacts | None:
         """Return the container as the manager's task for it describes it, or None without one.
 
-        `task_id` is the container's own task when that is known. Raises when the manager's
-        answer does not settle whether one of its tasks runs the container.
+        `task_id` is the task the container's own host names, a hint that saves a search when the
+        manager confirms it. Raises when the manager's answer does not settle whether one of its
+        tasks runs the container.
         """
+        ...
+
+    def unreported(self) -> bool:
+        """Report whether the last look settled a manager despite a task without a container id."""
         ...
 
 
@@ -340,12 +346,28 @@ class _Look:
     answers: Mapping[EnvironmentRef, _Answer]
 
     @property
+    def own_task(self) -> str | None:
+        """Return the container's Swarm task, empty for none, or None when nothing settles it.
+
+        Only the local socket reaches dockmin's own host for certain. A host over TCP could name
+        any task, so its word never decides what another manager runs.
+        """
+        told = {
+            answer.swarm_task_id
+            for ref, answer in self.answers.items()
+            if ref.connection_kind == "unix_socket" and isinstance(answer, ContainerFacts)
+        }
+        return told.pop() if len(told) == 1 else None
+
+    @property
     def unfinished(self) -> tuple[EnvironmentRef, ...]:
-        """Return the managers whose tasks were still being searched when the time ran out."""
+        """Return the managers whose tasks are worth another, longer search."""
         return tuple(
             ref
             for ref, answer in self.answers.items()
-            if isinstance(answer, _Unanswered) and answer.searching and answer.out_of_time
+            if isinstance(answer, _Unanswered)
+            and answer.searching
+            and (answer.out_of_time or self.own_task)
         )
 
 
@@ -379,7 +401,6 @@ class SelfIdentityResolver:
         self._recovered_at: dict[int, float] = {}
         self._current = NOT_CONTAINERISED
         self._look: _Look | None = None
-        self._own_task: str | None = None
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._again = False
@@ -415,7 +436,7 @@ class SelfIdentityResolver:
         return self._current
 
     async def _finish_searches(self) -> None:
-        """Search again, with time to finish, the managers the last look ran out of time on.
+        """Search the unfinished managers again, with time to finish and the task to look for.
 
         A request abandons the searches, so that they do not delay the look it asks for.
         """
@@ -424,7 +445,12 @@ class SelfIdentityResolver:
             if look is None or not look.unfinished:
                 return
             asking = asyncio.ensure_future(
-                self._answers(look.unfinished, look.candidate.container_id, self._search_timeout)
+                self._answers(
+                    look.unfinished,
+                    look.candidate.container_id,
+                    self._search_timeout,
+                    look.own_task,
+                )
             )
             if await self._woken_during(asking):
                 return
@@ -494,6 +520,7 @@ class SelfIdentityResolver:
 
     async def _repeat(self, *, attempt_first: bool) -> None:
         delay = self._retry_initial
+        further_looks = UNREPORTED_LOOKS
         skip = not attempt_first
         incomplete = True
         while True:
@@ -506,11 +533,19 @@ class SelfIdentityResolver:
                     continue
             skip = False
             if not incomplete:
-                return
+                if further_looks == 0 or not self._unreported():
+                    return
+                further_looks -= 1
+                await self._pause(self._retry_ceiling)
+                delay = self._retry_initial
+                continue
             if await self._pause(delay):
                 delay = self._retry_initial
             else:
                 delay = min(delay * 2, self._retry_ceiling)
+
+    def _unreported(self) -> bool:
+        return self._look is not None and self._look.own_task != "" and self._probe.unreported()
 
     async def _attempt(self) -> bool:
         try:
@@ -544,7 +579,7 @@ class SelfIdentityResolver:
     async def _verified(self, candidate: Candidate) -> SelfIdentity:
         try:
             refs = await self._probe.environments()
-            answers = await self._answers(refs, candidate.container_id, self._timeout)
+            answers = await self._answers(refs, candidate.container_id, self._timeout, None)
         except Exception as error:
             logger.warning(
                 "self_identity_probe_failed", extra={"error": type(error).__name__}, exc_info=error
@@ -553,7 +588,14 @@ class SelfIdentityResolver:
             if previous is not None:
                 return replace(previous, listing_failed=True)
             return SelfIdentity(candidate.container_id, candidate.source, listing_failed=True)
-        self._look = _Look(candidate, answers)
+        look = _Look(candidate, answers)
+        if look.own_task == "":
+            answers = {
+                ref: None if _only_tasks_unread(answer) else answer
+                for ref, answer in answers.items()
+            }
+            look = replace(look, answers=answers)
+        self._look = look
         return self._identity_from(self._look)
 
     def _previous(self, candidate: Candidate) -> SelfIdentity | None:
@@ -583,25 +625,23 @@ class SelfIdentityResolver:
         return _identity_of(look.candidate, homes, unreadable, read)
 
     async def _answers(
-        self, refs: Sequence[EnvironmentRef], container_id: str, seconds: float
+        self, refs: Sequence[EnvironmentRef], container_id: str, seconds: float, task_id: str | None
     ) -> dict[EnvironmentRef, _Answer]:
-        found = await asyncio.gather(*(self._ask(ref, container_id, seconds) for ref in refs))
-        for answer in found:
-            if isinstance(answer, ContainerFacts) and answer.swarm_task_id is not None:
-                self._own_task = answer.swarm_task_id
-        return {
-            ref: None if self._own_task == "" and _only_tasks_unread(answer) else answer
-            for ref, answer in zip(refs, found, strict=True)
-        }
+        found = await asyncio.gather(
+            *(self._ask(ref, container_id, seconds, task_id) for ref in refs)
+        )
+        return dict(zip(refs, found, strict=True))
 
-    async def _ask(self, ref: EnvironmentRef, container_id: str, seconds: float) -> _Answer:
+    async def _ask(
+        self, ref: EnvironmentRef, container_id: str, seconds: float, task_id: str | None
+    ) -> _Answer:
         searching = False
         try:
             async with asyncio.timeout(seconds):
                 facts = await self._probe.inspect(ref, container_id)
-                if facts is None and ref.is_swarm and self._own_task != "":
+                if facts is None and ref.is_swarm:
                     searching = True
-                    facts = await self._probe.find_task(ref, container_id, self._own_task)
+                    facts = await self._probe.find_task(ref, container_id, task_id)
         except Exception as error:
             logger.debug(
                 "self_identity_environment_unreadable",

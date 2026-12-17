@@ -22,6 +22,7 @@ from app.db.repositories.image_binding import ImageBindingRepository
 from app.db.repositories.stack import StoredStack
 from app.db.repositories.updater_hold import Hold, HoldKind, HoldTargetType
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import TaskTemplateView
 from app.docker_engine.models import SwarmService
 from app.scheduler.model import RunFailed, RunSkipped, reason_of
 from app.scheduler.schedules import IntervalSchedule, ScheduleInvalid, parse_schedule
@@ -34,7 +35,7 @@ from app.services.image_updates import UpdateStatus
 from app.services.object_inspector import HostClients, ObjectTooLarge
 from app.services.object_locks import ObjectKey
 from app.services.pull_credentials import PullCredentials
-from app.services.service_spec import image_of, mode_of, replicas_of
+from app.services.service_spec import mode_of, replicas_of
 from app.services.stack_common import changed_since_deploy
 from app.services.stack_deploy import StackRejected
 from app.services.swarm_common import ServiceImage, split_service_image
@@ -320,7 +321,7 @@ class SwarmPass:
         await self._carry_out_refreshes()
 
     def _member(self, service: SwarmService) -> _Member:
-        view = {"Mode": service.spec.mode, "TaskTemplate": service.spec.task_template}
+        view = {"Mode": service.spec.mode}
         counts = service.service_status
         update = service.update_status
         previous = service.previous_spec
@@ -328,7 +329,9 @@ class SwarmPass:
             service=service,
             key=ObjectKey(self.host.environment_id, "service", service.id),
             name=service.spec.name,
-            image=split_service_image(image_of(view) or ""),
+            image=split_service_image(
+                TaskTemplateView(service.spec.task_template).container.image or ""
+            ),
             mode=mode_of(view),
             replicas=replicas_of(view),
             running=0 if counts is None else counts.running_tasks,
@@ -338,7 +341,9 @@ class SwarmPass:
             else parse_engine_time(update.completed_at) or parse_engine_time(update.started_at),
             previous=None
             if previous is None
-            else split_service_image(image_of({"TaskTemplate": previous.task_template}) or ""),
+            else split_service_image(
+                TaskTemplateView(previous.task_template).container.image or ""
+            ),
         )
 
     async def _judge(self, members: Sequence[_Member]) -> list[_Judged]:

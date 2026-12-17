@@ -59,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ### Fixed
 
+- A restart of a Compose stack whose request ended early records the step that failed. It named the stop when the start had failed, and a build's result was left out.
 - A Swarm service changed on the cluster after a redeploy was reviewed refuses the redeploy. It was overwritten. A restart of dockmin makes an open review out of date. [Usage-Stacks-Swarm-Lifecycle](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Lifecycle).
 - The review of a Swarm redeploy marks services that will not be sent as `Unchanged`, and the JSON plan gives them the new `action` value `unchanged`. Every existing service was marked `Update`. [Usage-Stacks-Swarm-Lifecycle](https://github.com/Sphexi/DockMin/wiki/Usage-Stacks-Swarm-Lifecycle).
 - A role or label change that would make Swarm move dockmin off its node is refused, and so is every such change while dockmin cannot tell which node it runs on. [Usage-Swarm-Nodes](https://github.com/Sphexi/DockMin/wiki/Usage-Swarm-Nodes).

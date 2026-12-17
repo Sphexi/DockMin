@@ -1,10 +1,8 @@
 """The shielded Compose sequences that carry out the audited stack operations."""
 
 import asyncio
-import contextvars
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import (
-    AbstractAsyncContextManager,
     AsyncExitStack,
     asynccontextmanager,
     contextmanager,
@@ -12,9 +10,7 @@ from contextlib import (
 from contextlib import aclosing as _aclosing
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Any, Final, Literal
-
-import anyio
+from typing import Final, Literal
 
 from app.auth.errors import (
     SELF_PROTECTED_REASON,
@@ -34,10 +30,10 @@ from app.compose_cli.errors import (
     ComposeTimedOut,
 )
 from app.compose_cli.parsers import ProgressEvent, PsEntry
-from app.compose_cli.process import Completed, uninterrupted
+from app.compose_cli.process import Completed
 from app.compose_cli.target import ComposeTarget
 from app.crypto.vault import Vault
-from app.db.engine import Database, Session, retry_busy
+from app.db.engine import Database, Session
 from app.db.repositories.activity_event import DetailValue
 from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import EnvironmentRepository
@@ -78,10 +74,9 @@ from app.services.acting import (
     holder_label,
     is_administrator,
 )
-from app.services.activity import ActivityRecorder, Actor, AuditState, UserActor, current_audit
+from app.services.activity import ActivityRecorder, UserActor, current_audit
 from app.services.authorisation import Authoriser
 from app.services.compose_setup import ComposeRuntime, build_target
-from app.services.container_actions import retrieve_exception
 from app.services.containers import ContainerListTooLarge
 from app.services.environment_pass import EnvironmentPass
 from app.services.git_authority import SourceAuthority
@@ -89,11 +84,9 @@ from app.services.git_source import GIT_MESSAGES, Snapshot
 from app.services.host_objects import (
     audited_client,
     hold_all,
-    in_transaction,
     permitted_container_ids,
     read_networks,
     read_volumes,
-    settled,
 )
 from app.services.image_bindings import ImageBindingService, observe_image
 from app.services.object_inspector import (
@@ -113,7 +106,6 @@ from app.services.stack_build_runs import (
     run_builds,
 )
 from app.services.stack_common import (
-    RECORDING_ERRORS,
     changed_since_deploy,
     copy_stack_control,
     load_stack_control,
@@ -143,6 +135,14 @@ from app.services.stack_queries import (
     stack_key,
     validation_request,
 )
+from app.services.stack_run_lifecycle import (
+    Detail,
+    Pull,
+    RunState,
+    StackJob,
+    StackRepos,
+    StackRunLifecycle,
+)
 from app.services.stack_views import (
     BuildSink,
     BuiltView,
@@ -158,7 +158,6 @@ from app.services.stack_views import (
 __all__ = [
     "RESTART_METHOD",
     "StackPlan",
-    "StackRepos",
     "StackRun",
     "StackRunner",
     "member_refs",
@@ -169,7 +168,7 @@ logger = get_logger(__name__)
 
 MAX_PROGRESS_ENTRIES: Final = 12
 
-SETTLE_MARGIN_SECONDS: Final = 30.0
+SETTLE_TIMED_OUT: Final = "The operation did not finish in time. What it did is not known."
 
 DEADLINE_SLACK_SECONDS: Final = 2.0
 
@@ -315,20 +314,10 @@ async def _record_git_deploy(
         await git.record_deploy(stack_id, commit=source.stored_commit)
 
 
-@dataclass(frozen=True, slots=True)
-class StackRepos:
-    stacks: StackRepository
-    environments: EnvironmentRepository
-    controls: ResourceControlService
-    control_repo: ResourceControlRepository
-    bindings: ImageBindingService | None
-    git: StackGitSourceRepository
-
-
 @dataclass(slots=True)
 class StackPlan:
     operation: OperationName
-    record: StackOperation | None
+    record: StackOperation
     action: str
     actor: Acting
     environment_id: EnvironmentPass
@@ -354,13 +343,13 @@ class StackPlan:
     build_seconds: float = 0.0
     snapshot: Snapshot | None = field(default=None, repr=False)
 
+    @property
+    def timeout(self) -> float:
+        return self.cli.operation_timeout + self.build_seconds
+
 
 @dataclass(slots=True)
-class StackRun:
-    abandoned: bool = False
-    mutated: bool = False
-    finished: bool = False
-    observed: bool = False
+class StackRun(RunState):
     ps_failed: bool = False
     pulled: list[tuple[PullPlan, str | None]] = field(default_factory=list)
     built: list[BuiltImage] = field(default_factory=list)
@@ -378,14 +367,6 @@ class StackRun:
     preexisting: list[str] = field(default_factory=list)
     keeps_control: bool = False
 
-    def begin(self) -> None:
-        """Note that a command is about to change the host."""
-        self.mutated = True
-
-
-def _binding_actor(plan: StackPlan) -> Actor | Principal:
-    return plan.actor if isinstance(plan.actor, Principal) else actor_of(plan.actor)
-
 
 def _event_count(run: StackRun) -> int:
     return sum(len(c.events) for c in (run.stopped, run.completed) if c is not None)
@@ -399,17 +380,16 @@ def member_refs(environment_id: int, run: StackRun) -> list[ResourceRef]:
     ]
 
 
-def _failure_of(error: BaseException | None) -> tuple[str, str | None]:
-    if error is None:
-        return "interrupted", "The operation was interrupted before it finished."
-    if isinstance(error, ComposeCommandFailed):
-        failure = _compose_failure(error)
-        return failure.reason, str(failure)
-    if isinstance(error, StackError):
-        return error.reason, str(error)
-    if isinstance(error, EnvironmentUnavailable):
-        return error.kind, str(error)
-    return type(error).__name__, None
+def _pulls_of(run: StackRun) -> list[Pull]:
+    return [(item.parsed, item.credentials, observed) for item, observed in run.pulled]
+
+
+def _settled_error(error: BaseException) -> BaseException:
+    return _compose_failure(error) if isinstance(error, ComposeCommandFailed) else error
+
+
+def _no_result(_plan: StackPlan, _run: StackRun, _message: str) -> None:
+    return None
 
 
 class StackRunner:
@@ -438,24 +418,18 @@ class StackRunner:
         self_identity: SelfIdentitySource | None,
     ) -> None:
         self._self_identity = self_identity or no_identity
-        self._db = db
         self._database = database
         self._authoriser = authoriser
         self._inspector = inspector
         self._hosts = inspector.hosts
         self._queries = queries
         self._stacks = stacks
-        self._environments = environments
-        self._controls = controls
-        self._control_repo = control_repo
         self._validator = validator
         self._tls = tls
         self._locks = locks
         self._runtime = runtime
         self._clock = clock
         self._vault = vault
-        self._bindings = bindings
-        self._bindings_factory = bindings_factory
         self._git = StackGitSourceRepository(db, vault, clock)
         self._source_authority = SourceAuthority(
             UserRepository(db, clock),
@@ -463,7 +437,16 @@ class StackRunner:
             EnvironmentAccessRepository(db),
             RegistryAccessRepository(db),
         )
-        self._background: set[asyncio.Future[None]] = set()
+        self._lifecycle = StackRunLifecycle(
+            database=database,
+            clock=clock,
+            vault=vault,
+            runtime=runtime,
+            repos=StackRepos(db, stacks, environments, controls, control_repo, bindings),
+            bindings_factory=bindings_factory,
+            log_prefix="stack",
+            timed_out=SETTLE_TIMED_OUT,
+        )
 
     def version_text(self) -> str:
         return self._runtime.version_text or ""
@@ -848,197 +831,42 @@ class StackRunner:
         The locks pass to this call: they are released once the sequence has ended and the
         request has finished with its result, whichever is later.
         """
-        audit = current_audit()
-        run = StackRun()
-        locks = held.pop_all()
         plan.secrets = plan.secrets | plan.project.sensitive
-        task: asyncio.Future[None] = asyncio.ensure_future(self._sequence(plan, run))
-        task.add_done_callback(retrieve_exception)
-        try:
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                run.abandoned = True
-                await self._interrupted(plan, task, run)
-                raise
-            except ComposeCommandFailed as error:
-                failure = _compose_failure(
-                    error,
-                    detail=plan.operation not in _STORED_FILE_OPERATIONS
-                    or is_administrator(plan.actor),
-                )
-                audit.reason = failure.reason
-                audit.detail.update(
-                    exit_code=error.exit_code, events=len(error.events), progress=failure.progress
-                )
-                self._note_restart(plan, run, audit.detail, failed=True)
-                self._note_built(run, audit.detail)
-                await self._record_failure_state(
-                    plan,
-                    run,
-                    "outcome_unknown" if isinstance(error, ComposeTimedOut) else "failure",
-                )
-                await self._bind_completed_pulls(plan, run)
-                raise failure from None
-            except ComposeError as error:
-                self._note_restart(plan, run, audit.detail, failed=True)
-                self._note_built(run, audit.detail)
-                await self._record_failure_state(plan, run, "failure")
-                await self._bind_completed_pulls(plan, run)
-                raise compose_to_stack_error(error) from None
-            except Exception:
-                self._note_restart(plan, run, audit.detail, failed=True)
-                self._note_built(run, audit.detail)
-                await self._record_failure_state(plan, run, "failure")
-                await self._bind_completed_pulls(plan, run)
-                raise
-            return await self._commit(plan, run)
-        finally:
-            await self._release(task, locks)
-
-    async def _release(self, task: asyncio.Future[None], locks: AsyncExitStack) -> None:
-        if task.done():
-            await uninterrupted(locks.aclose())
-        else:
-            task.add_done_callback(partial(self._release_late, locks))
-
-    def _release_late(self, locks: AsyncExitStack, _task: asyncio.Future[None]) -> None:
-        future = asyncio.ensure_future(locks.aclose())
-        self._background.add(future)
-        future.add_done_callback(self._background.discard)
-
-    async def _apart[T](self, work: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Run work with no audit scope open, so it can open one on a session of its own."""
-        task = asyncio.get_running_loop().create_task(work(), context=contextvars.Context())
-        task.add_done_callback(retrieve_exception)
-        return await asyncio.shield(task)
-
-    def _scope(
-        self, recorder: ActivityRecorder, plan: StackPlan
-    ) -> AbstractAsyncContextManager[AuditState]:
-        return recorder.audit(
-            actor_of(plan.actor),
-            action=plan.action,
-            target_type="stack",
-            target_id=plan.stack.name,
-            environment_id=plan.environment_id,
+        job = StackJob(
+            plan=plan,
+            run=StackRun(),
+            sequence=self._sequence,
+            finalise=self._finalise,
+            note=self._note,
+            failure=self._failure,
+            settled_error=_settled_error,
+            pulls=_pulls_of,
+            outcome=self._outcome_of,
+            partial_result=_no_result,
         )
+        return await self._lifecycle.execute(job, held)
 
-    async def _commit(self, plan: StackPlan, run: StackRun) -> StackOutcome:
-        audit = current_audit()
-        self._note_run(plan, run, audit.detail)
-        try:
-            await retry_busy(
-                partial(
-                    in_transaction,
-                    self._db,
-                    partial(
-                        self._finalise,
-                        StackRepos(
-                            self._stacks,
-                            self._environments,
-                            self._controls,
-                            self._control_repo,
-                            self._bindings,
-                            self._git,
-                        ),
-                        plan,
-                        run,
-                        audit.detail,
-                    ),
-                )
+    def _failure(
+        self, plan: StackPlan, _run: StackRun, error: Exception
+    ) -> tuple[Exception, OutcomeKind]:
+        if isinstance(error, ComposeCommandFailed):
+            failure = _compose_failure(
+                error,
+                detail=plan.operation not in _STORED_FILE_OPERATIONS
+                or is_administrator(plan.actor),
             )
-        except asyncio.CancelledError:
-            if audit.committed:
-                await self._after_success(plan)
-            else:
-                await self._write_settled(plan, run, {**audit.detail, "interrupted": True}, None)
-            raise
-        except RECORDING_ERRORS as error:
-            logger.error(
-                "stack_finalise_retrying",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
+            audit = current_audit()
+            audit.reason = failure.reason
+            audit.detail.update(
+                exit_code=error.exit_code, events=len(error.events), progress=failure.progress
             )
-            await self._finalise_fresh(plan, run, audit.detail)
-        await self._after_success(plan)
-        return self._outcome_of(plan, run)
-
-    async def _finalise_fresh(
-        self, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]
-    ) -> None:
-        try:
-            await self._apart(partial(self._finalise_apart, plan, run, detail))
-        except RECORDING_ERRORS as error:
-            logger.error(
-                "stack_finalise_failed",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-            )
-            raise StackOperationFailed(
-                "outcome_unknown",
-                "The operation ran, but dockmin could not record the result.",
-            ) from None
-
-    async def _finalise_apart(
-        self, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]
-    ) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            repos = self._repos(db, recorder)
-            async with self._scope(recorder, plan) as state:
-                state.unchanged()
-                await retry_busy(
-                    partial(in_transaction, db, partial(self._finalise, repos, plan, run, detail))
-                )
-
-    async def _bind_completed_pulls(self, plan: StackPlan, run: StackRun) -> None:
-        """Bind the images an operation pulled before it failed; best effort."""
-        if not run.pulled or self._bindings_factory is None:
-            return
-        try:
-            await self._apart(partial(self._bind_apart, plan, run))
-        except Exception as error:
-            logger.error(
-                "stack_binding_failed",
-                extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-                exc_info=error,
-            )
-
-    async def _bind_apart(self, plan: StackPlan, run: StackRun) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            bindings = self._repos(db, recorder).bindings
-            if bindings is None:
-                return
-
-            async def record() -> None:
-                for item, observed in run.pulled:
-                    await bindings.record_pull(
-                        _binding_actor(plan),
-                        plan.environment_id,
-                        item.parsed,
-                        item.credentials,
-                        observed,
-                    )
-
-            async with self._scope(recorder, plan) as state:
-                state.unchanged()
-                await retry_busy(partial(in_transaction, db, record))
-
-    def _repos(self, db: Session, recorder: ActivityRecorder) -> StackRepos:
-        control_repo = ResourceControlRepository(db, self._clock)
-        return StackRepos(
-            stacks=StackRepository(db, self._vault, self._clock),
-            environments=EnvironmentRepository(db, self._clock),
-            controls=ResourceControlService(db=db, controls=control_repo, activity=recorder),
-            control_repo=control_repo,
-            bindings=(
-                None if self._bindings_factory is None else self._bindings_factory(db, recorder)
-            ),
-            git=StackGitSourceRepository(db, self._vault, self._clock),
-        )
+            return failure, ("outcome_unknown" if isinstance(error, ComposeTimedOut) else "failure")
+        if isinstance(error, ComposeError):
+            return compose_to_stack_error(error), "failure"
+        return error, "failure"
 
     def _note_restart(
-        self, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue], *, failed: bool
+        self, plan: StackPlan, run: StackRun, detail: Detail, *, failed: bool
     ) -> None:
         if plan.operation != "restart":
             return
@@ -1051,13 +879,12 @@ class StackRunner:
             detail["phase"] = run.phase
             detail["unstarted"] = ",".join(plan.services)
 
-    def _note_built(self, run: StackRun, detail: dict[str, DetailValue]) -> None:
+    def _note(self, plan: StackPlan, run: StackRun, detail: Detail, failed: bool) -> None:
+        self._note_restart(plan, run, detail, failed=failed)
         if run.built:
             detail["built"] = built_detail(run.built)
-
-    def _note_run(self, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]) -> None:
-        self._note_restart(plan, run, detail, failed=False)
-        self._note_built(run, detail)
+        if failed:
+            return
         if run.completed is not None:
             detail["events"] = _event_count(run)
             detail["exit_code"] = run.completed.exit_code
@@ -1070,7 +897,7 @@ class StackRunner:
         repos: StackRepos,
         plan: StackPlan,
         run: StackRun,
-        detail: dict[str, DetailValue],
+        detail: Detail,
     ) -> None:
         match plan.operation:
             case "deploy" | "redeploy":
@@ -1085,12 +912,13 @@ class StackRunner:
         repos: StackRepos,
         plan: StackPlan,
         run: StackRun,
-        detail: dict[str, DetailValue],
+        detail: Detail,
     ) -> None:
         validated = plan.validated
-        if validated is None or plan.record is None:
+        if validated is None:
             raise RuntimeError("a deployment is finalised with its validation")
         stack_id = plan.stack.id
+        git = StackGitSourceRepository(repos.db, self._vault, self._clock)
         digest = file_digest(plan.text)
         if plan.new_text is not None:
             await repos.stacks.update_file(
@@ -1098,11 +926,11 @@ class StackRunner:
             )
         if plan.snapshot is not None:
             await _store_plain_files(repos.stacks, stack_id, plan.snapshot)
-            await repos.git.record_store(stack_id, commit=plan.snapshot.commit)
+            await git.record_store(stack_id, commit=plan.snapshot.commit)
         if plan.new_variables is not None:
             await repos.stacks.replace_variables(stack_id, plan.new_variables)
             if isinstance(plan.actor, Principal) and not plan.actor.is_administrator:
-                await repos.git.record_setter(stack_id, plan.actor.user_id)
+                await git.record_setter(stack_id, plan.actor.user_id)
         await repos.stacks.record_operation(
             stack_id,
             operation=plan.record,
@@ -1110,24 +938,9 @@ class StackRunner:
             status=_status_of(run.services),
             deployed=DeployedState(digest, validated.resolved_digest),
         )
-        await _record_git_deploy(repos.git, stack_id, plan.snapshot)
+        await _record_git_deploy(git, stack_id, plan.snapshot)
         await repos.environments.record_compose_version(plan.environment_id, plan.version)
-        outcomes: list[str] = []
-        if repos.bindings is not None:
-            for item, observed in run.pulled:
-                outcomes.append(
-                    await repos.bindings.record_pull(
-                        _binding_actor(plan),
-                        plan.environment_id,
-                        item.parsed,
-                        item.credentials,
-                        observed,
-                    )
-                )
-        if outcomes:
-            detail["binding"] = ",".join(outcomes)
-        elif run.pulled:
-            detail["binding"] = "not_recorded"
+        await self._lifecycle.record_bindings(repos, plan, _pulls_of(run), detail)
         key = ResourceKey(plan.environment_id, "stack", plan.stack.name)
         members = member_refs(plan.environment_id, run)
         if run.observed:
@@ -1171,10 +984,8 @@ class StackRunner:
         return found
 
     async def _finalise_lifecycle(
-        self, repos: StackRepos, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]
+        self, repos: StackRepos, plan: StackPlan, run: StackRun, detail: Detail
     ) -> None:
-        if plan.record is None:
-            raise RuntimeError("a lifecycle operation is recorded")
         await repos.stacks.record_operation(
             plan.stack.id,
             operation=plan.record,
@@ -1190,7 +1001,7 @@ class StackRunner:
         detail["sub_resources"] = sum(1 for m in members if stack_of(m.labels) == stack_key)
 
     async def _finalise_remove(
-        self, repos: StackRepos, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]
+        self, repos: StackRepos, plan: StackPlan, run: StackRun, detail: Detail
     ) -> None:
         stack_control = await load_stack_control(
             repos.control_repo, plan.environment_id, plan.stack.name
@@ -1222,10 +1033,6 @@ class StackRunner:
             detail["volumes_in_use"] = len(run.kept_in_use)
         if run.kept_changed:
             detail["volumes_changed_since_review"] = len(run.kept_changed)
-
-    async def _after_success(self, plan: StackPlan) -> None:
-        if plan.operation == "remove":
-            await asyncio.shield(self._runtime.files.discard(plan.stack.project_directory))
 
     def _outcome_of(
         self, plan: StackPlan, run: StackRun, *, interrupted: bool = False
@@ -1268,9 +1075,7 @@ class StackRunner:
         """Run the operation under one deadline that covers pulls and every Compose command."""
         if run.abandoned:
             return
-        deadline = (
-            asyncio.get_running_loop().time() + plan.cli.operation_timeout + plan.build_seconds
-        )
+        deadline = asyncio.get_running_loop().time() + plan.timeout
         try:
             async with asyncio.timeout_at(deadline + DEADLINE_SLACK_SECONDS) as limit:
                 match plan.operation:
@@ -1502,143 +1307,3 @@ class StackRunner:
             v for v in volumes if in_project(v.labels, key) or v.name in project_volumes
         )
         run.observed = True
-
-    async def _record_failure_state(
-        self, plan: StackPlan, run: StackRun, outcome: OutcomeKind
-    ) -> None:
-        if not run.mutated or plan.record is None:
-            return
-        status: StackStatus = "partial" if outcome == "interrupted" else "error"
-        with anyio.CancelScope(shield=True):
-            try:
-                async with self._database.session() as db:
-                    repos = self._repos(db, ActivityRecorder(db, self._clock))
-                    await retry_busy(
-                        partial(
-                            in_transaction,
-                            db,
-                            partial(
-                                repos.stacks.record_operation,
-                                plan.stack.id,
-                                operation=plan.record,
-                                outcome=outcome,
-                                status=status,
-                            ),
-                        )
-                    )
-            except Exception as error:
-                logger.error(
-                    "stack_state_write_failed",
-                    extra={"environment_id": plan.environment_id, "error": type(error).__name__},
-                    exc_info=error,
-                )
-
-    async def _interrupted(
-        self, plan: StackPlan, task: asyncio.Future[None], run: StackRun
-    ) -> None:
-        audit = current_audit()
-        detail: dict[str, DetailValue] = {**audit.detail, "interrupted": True}
-        self._note_restart(plan, run, detail, failed=True)
-        self._note_built(run, detail)
-        with anyio.CancelScope(shield=True):
-            finished, error = await settled(
-                task, plan.cli.operation_timeout + plan.build_seconds + SETTLE_MARGIN_SECONDS
-            )
-            if finished and (error is None or isinstance(error, asyncio.CancelledError)):
-                if run.mutated:
-                    await self._write_settled(plan, run, detail, None)
-                return
-            if finished:
-                await self._write_settled(plan, run, detail, error)
-                return
-            await self._write_settled(plan, run, detail, None, unknown=True)
-            task.add_done_callback(partial(self._settle_late, plan, run, detail))
-
-    def _settle_late(
-        self,
-        plan: StackPlan,
-        run: StackRun,
-        detail: Mapping[str, DetailValue],
-        task: asyncio.Future[None],
-    ) -> None:
-        if task.cancelled():
-            return
-        late: dict[str, DetailValue] = {**detail, "settled_late": True}
-        self._note_restart(plan, run, late, failed=True)
-        self._note_built(run, late)
-        future = asyncio.ensure_future(self._write_settled(plan, run, late, task.exception()))
-        self._background.add(future)
-        future.add_done_callback(self._background.discard)
-
-    async def _write_settled(
-        self,
-        plan: StackPlan,
-        run: StackRun,
-        detail: dict[str, DetailValue],
-        error: BaseException | None,
-        *,
-        unknown: bool = False,
-    ) -> None:
-        """Record how an operation that its request abandoned ended, on a session of its own."""
-        try:
-            if error is None and run.finished and not unknown:
-                await self._apart(partial(self._settle_success, plan, run, detail))
-                await self._after_success(plan)
-                return
-            if unknown:
-                reason: str = "outcome_unknown"
-                message: str | None = (
-                    "The operation did not finish in time. What it did is not known."
-                )
-            else:
-                reason, message = _failure_of(error)
-            async with self._database.session() as db:
-                await ActivityRecorder(db, self._clock).record_failure(
-                    actor_of(plan.actor),
-                    action=plan.action,
-                    target_type="stack",
-                    target_id=plan.stack.name,
-                    environment_id=plan.environment_id,
-                    reason=reason,
-                    detail=detail,
-                    message=message,
-                )
-        except Exception as failure:
-            logger.error(
-                "activity_event_write_failed",
-                extra={
-                    "action": plan.action,
-                    "actor_user_id": plan.actor.user_id
-                    if isinstance(plan.actor, Principal)
-                    else None,
-                    "target_type": "stack",
-                    "environment_id": plan.environment_id,
-                    "error": type(failure).__name__,
-                },
-                exc_info=failure,
-            )
-            return
-        if run.mutated:
-            await self._record_failure_state(
-                plan,
-                run,
-                "outcome_unknown"
-                if reason == "outcome_unknown"
-                else ("interrupted" if error is None else "failure"),
-            )
-        await self._bind_completed_pulls(plan, run)
-
-    async def _settle_success(
-        self, plan: StackPlan, run: StackRun, detail: dict[str, DetailValue]
-    ) -> None:
-        async with self._database.session() as db:
-            recorder = ActivityRecorder(db, self._clock)
-            repos = self._repos(db, recorder)
-            async with self._scope(recorder, plan) as state:
-                state.detail.update(detail)
-                self._note_run(plan, run, state.detail)
-                await retry_busy(
-                    partial(
-                        in_transaction, db, partial(self._finalise, repos, plan, run, state.detail)
-                    )
-                )

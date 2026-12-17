@@ -24,6 +24,7 @@ from app.db.repositories.clocked import Clock
 from app.db.repositories.environment import EnvironmentRepository
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import ServiceSpecView
 from app.docker_engine.errors import (
     Conflict,
     EngineError,
@@ -100,7 +101,6 @@ from app.services.swarm import (
 )
 from app.services.swarm_common import (
     PinnedImage,
-    mapping_of,
     pinned_text,
     split_service_image,
 )
@@ -109,7 +109,6 @@ from app.services.swarm_service_base import (
     MAX_NAME,
     CreateRun,
     SwarmServiceBase,
-    as_list,
     binding_actor,
     clip,
     guarded,
@@ -610,12 +609,12 @@ class SwarmServiceActions(SwarmServiceBase):
                     if findings:
                         fields = {finding.key: finding.message for finding in reversed(findings)}
                         raise RestrictedService(findings, fields)
-            container = mapping_of(mapping_of(spec.get("TaskTemplate")).get("ContainerSpec"))
+            container = ServiceSpecView(spec).task.container.document
             if not isinstance(container, dict):
                 audit.reason = "changed_since_review"
                 raise ServiceChangedSinceReview()
             container["Image"] = pinned_image
-            update_config = mapping_of(spec.get("UpdateConfig"))
+            update_config = ServiceSpecView(spec).update_config
             audit.detail.update(
                 changed="image",
                 image_changed=True,
@@ -694,7 +693,7 @@ class SwarmServiceActions(SwarmServiceBase):
             name = str(document.spec.get("Name") or "")[:MAX_NAME]
             labels = {
                 key: value
-                for key, value in mapping_of(document.spec.get("Labels")).items()
+                for key, value in ServiceSpecView(document.spec).labels.items()
                 if isinstance(value, str)
             }
             audit.detail.update(trigger="refresh", provider="ecr")
@@ -1020,8 +1019,8 @@ class SwarmServiceActions(SwarmServiceBase):
     def _describe_create(self, actor: Principal, plan: Plan) -> None:
         audit = current_audit()
         spec = plan.spec
-        task = mapping_of(spec.get("TaskTemplate"))
-        container = mapping_of(task.get("ContainerSpec"))
+        built = ServiceSpecView(spec)
+        task, container = built.task, built.task.container
         view = migrate_legacy_networks(spec)
         audit.detail.update(
             name=str(spec.get("Name") or "")[:MAX_NAME],
@@ -1029,13 +1028,13 @@ class SwarmServiceActions(SwarmServiceBase):
             replicas=replicas_of(view) or 0,
             image=clip(image_of(spec), 512),
             digest_pinned=plan.pinned is not None and plan.pinned.pinned,
-            networks=len(as_list(task.get("Networks"))),
-            ports=len(as_list(mapping_of(spec.get("EndpointSpec")).get("Ports"))),
-            mounts=len(as_list(container.get("Mounts"))),
-            configs=len(as_list(container.get("Configs"))),
-            secrets=len(as_list(container.get("Secrets"))),
-            constraints=len(as_list(mapping_of(task.get("Placement")).get("Constraints"))),
-            labels=len(mapping_of(spec.get("Labels"))),
+            networks=len(task.networks),
+            ports=len(built.ports),
+            mounts=len(container.mounts),
+            configs=len(container.configs),
+            secrets=len(container.secrets),
+            constraints=len(task.constraints),
+            labels=len(built.labels),
             pinned_to_manager=plan.manager_node_id is not None
             and pinned_to(spec, plan.manager_node_id),
         )

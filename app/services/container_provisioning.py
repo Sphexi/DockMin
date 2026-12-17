@@ -20,6 +20,7 @@ from app.db.repositories.environment import Environment
 from app.db.repositories.open_recreate import OpenRecreate
 from app.db.repositories.resource_control import ResourceControlRepository
 from app.docker_engine.client import EngineClient
+from app.docker_engine.documents import mapping_of
 from app.docker_engine.errors import (
     Conflict,
     EngineError,
@@ -46,7 +47,7 @@ from app.services.container_restrictions import (
     refused_options,
     require_no_self_reach,
 )
-from app.services.container_review import as_mapping, endpoint_keys, volume_uses
+from app.services.container_review import endpoint_keys, volume_uses
 from app.services.container_spec import (
     ContainerSpec,
     FormState,
@@ -645,7 +646,7 @@ class ProvisioningBase:
             if will_pull and resolve
             else PullCredentials()
         )
-        host = as_mapping(body.get("HostConfig"))
+        host = mapping_of(body.get("HostConfig"))
         return Submission(
             environment,
             client,
@@ -690,7 +691,7 @@ class ProvisioningBase:
         hold: _HoldVolume | None = None,
     ) -> _Reach:
         reach = _Reach()
-        host = as_mapping(body.get("HostConfig"))
+        host = mapping_of(body.get("HostConfig"))
         if not is_administrator(actor):
             for name, read_only, path, field_name in volume_uses(host, slots):
                 await self._check_volume(

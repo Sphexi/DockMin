@@ -219,15 +219,15 @@ dockmin runs in a container and one of these applies ([how the container is iden
 - Its connection was changed, and the new address has not been read.
 - Its host became a Swarm manager, and has not been read as one.
 - dockmin's task was found without its service or its node.
-- The manager did not answer for its running tasks, or one of them has started and has not reported its container yet. Such a task is waited for at most 120 s, rounded up to the next look.
+- The manager did not answer for its running tasks, or one of them has started and has not reported its container yet. Such a task is waited for at most 120 s ([Task search](Administration-Instance#task-search)).
 
 Every service, Swarm stack and node of the environment then counts as protected. A manager read once stays known when it stops answering. A process outside a container is not affected.
 
 | Operation | Result |
 |---|---|
-| The service operations above, on any service | `dockmin cannot yet tell whether this is the service it runs as, so the service cannot be changed or removed. If this lasts, add the Docker host dockmin runs on as an environment.` |
-| Deploy, redeploy, remove or export of any Swarm stack. A deploy that changes no existing service is allowed | `dockmin cannot yet tell whether the stack {name} contains the service it runs as, so the stack cannot be changed, removed or exported. If this lasts, add the Docker host dockmin runs on as an environment.` |
-| Drain, removal, role change or label change of any node | `dockmin cannot yet tell whether it runs on this node, so the node cannot be drained or removed, and its role and labels cannot be changed. If this lasts, add the Docker host dockmin runs on as an environment.` |
+| The service operations above, on any service | `dockmin cannot yet tell whether this is the service it runs as, so the service cannot be changed or removed. If this lasts, add the local Docker socket as an environment.` |
+| Deploy, redeploy, remove or export of any Swarm stack. A deploy that changes no existing service is allowed | `dockmin cannot yet tell whether the stack {name} contains the service it runs as, so the stack cannot be changed, removed or exported. If this lasts, add the local Docker socket as an environment.` |
+| Drain, removal, role change or label change of any node | `dockmin cannot yet tell whether it runs on this node, so the node cannot be drained or removed, and its role and labels cannot be changed. If this lasts, add the local Docker socket as an environment.` |
 | Automations | Skipped, `self_identity_incomplete` |
 | Create a service; containers and Compose stacks | Not affected |
 
@@ -237,7 +237,7 @@ A refusal is recorded with the reason `self_identity_incomplete`.
 |---|---|
 | Wait | dockmin looks again after 5 s, doubling the wait up to 5 minutes |
 | Test the environment's connection, or restore a host that did not answer | A new look at once, or when a status refresh finds that the host answers again |
-| Add the Docker host dockmin runs on as an environment, by local socket or TLS | That host says which Swarm task the container is, or that it is none. A manager is then asked about that one task, or about none |
+| Add the [local Docker socket](Usage-Environments-Local-Socket) as an environment | The host says which Swarm task the container is, or that it is none. A manager whose tasks cannot be searched is then asked about that one task, or not asked. A host over TLS is not believed on this |
 | Make the change with the Docker command line | Works in every case |
 
 The manager must still answer for dockmin's container id. While it is unreachable, [fix the connection](Troubleshooting-Environments).
